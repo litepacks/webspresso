@@ -4,6 +4,81 @@ Webspresso provides a lightweight, SSR-integrated, strongly-typed client behavio
 
 ---
 
+## Quick Decision Table: Which Primitive Should I Use?
+
+| Need | Use | Example |
+| :--- | :--- | :--- |
+| Derived value from `state` or `tasks` | `computed` | `hasResults: ({ tasks }) => Boolean(tasks.search.data?.length)` |
+| User interaction / DOM event | `actions` | `data-w-on:click="applyFilter"` |
+| Side effect when state changes (debounced search, sync) | `watch` | `watch: { 'draft.search': { handler: ..., debounce: 250 } }` |
+| Server-rendered HTML region refreshed on mutation | `fragment` | `defineFragment({ dependsOn: ['notes'] })` + `ctx.fragment('list').refresh()` |
+| Tracked async operation (`loading`, `refreshing`, `error`, `cancel`) | `tasks` | `tasks: { insights: { get: '/api/todos/insights', staleTime: '10s' } }` |
+| One-off HTTP call without task state tracking | `api` | `await ctx.api.post('/api/notes/archive', { id })` |
+
+### Simplest End-to-End Flow (Form + Fragment + Task)
+
+1. **Server Fragment (`pages/notes.js`)**:
+   ```js
+   const { defineFragment } = require('webspresso');
+   module.exports = {
+     fragments: {
+       list: defineFragment({
+         template: 'partials/notes-list.njk',
+         dependsOn: ['notes'],
+         load: async ({ db }) => ({ notes: await db.getRepository('Note').find() }),
+       }),
+     },
+   };
+   ```
+2. **Server Mutation (`pages/api/notes.post.js`)**:
+   ```js
+   const { defineApi, apiResult } = require('webspresso');
+   module.exports = defineApi({
+     schema: ({ z }) => ({ body: z.object({ title: z.string().min(2) }) }),
+     handler: async (req) => {
+       const note = await req.db.getRepository('Note').create(req.input.body);
+       return apiResult(note, { status: 201, invalidate: ['notes'] });
+     },
+   });
+   ```
+3. **HTML (`pages/notes.njk`)**:
+   ```html
+   <main data-w-controller="notes">
+     <form action="/api/notes" method="post" data-w-form="create-note" data-w-clear="true">
+       <input name="title" type="text" required>
+       <span data-w-error="title"></span>
+       <button type="submit">Add Note</button>
+       <p data-w-form-error></p>
+     </form>
+     {{ fsy.fragment('list') }}
+     <button type="button" data-w-on:click="loadStats" data-w-disabled="tasks.stats.pending">Load Stats</button>
+     <span data-w-show="tasks.stats.loading">Loading...</span>
+     <span data-w-show="tasks.stats.refreshing">Refreshing...</span>
+   </main>
+   ```
+4. **Client Controller (`pages/notes.client.ts`)**:
+   ```ts
+   import { defineController } from 'webspresso/client';
+   export default defineController({
+     tasks: {
+       stats: { get: '/api/notes/stats', staleTime: '10s', refetchOnWindowFocus: true },
+     },
+     actions: {
+       loadStats: ({ tasks }) => tasks.stats.run(),
+     },
+   });
+   ```
+
+### Guide Roadmap
+- **Getting Started & Architecture**: [Section 1](#1-core-architectural-model), [Section 2](#2-client--server-file-separation--naming)
+- **Controller (`state`, `actions`, `computed`, `watch`, `tasks`)**: [Section 3](#3-defining-controllers-definecontroller), [Section 14](#14-vue-style-reactive-watchers-watch)
+- **Data, Concurrency, Cancellation & 3-Level Errors**: [Section 4](#4-typed-api-client--webspressoapidts), [Section 12](#12-client-resilience--fault-tolerance)
+- **SSR Fragments & Invalidation**: [Section 6](#6-ssr-fragments-invalidation--error-semantics)
+- **Forms, Validation, Drafts & Upload**: [Section 5](#5-native-html-forms-data-w-form), [Section 13](#13-client-storage--state-persistence-coreclientstorage)
+- **Reference, Aliases & Guarantees**: [Section 18](#18-core-runtime-contracts--edge-case-guarantees), [Section 15 (DevTools)](#15-development-mode-client-devtools-dock-mountdevtool)
+
+---
+
 ## 1. Core Architectural Model
 
 Webspresso's client layer follows a strict **HTML-first** ownership model:
@@ -91,7 +166,7 @@ All reactive bindings are mediated through `core/client/adapter/datastar.js` usi
 | :--- | :--- | :--- |
 | `data-w-controller` | Mounts a controller instance on the element | `data-w-controller="notes"` |
 | `data-w-target` | Marks a scoped child element for `ctx.target(name)` / `ctx.targets(name)` | `data-w-target="counter"` |
-| `data-w-on:<event>` / `data-w-click` | Binds a DOM event (or click shorthand) to a controller action | `data-w-on:click="loadStats"` / `data-w-click="loadStats"` |
+| `data-w-on:<event>` / `data-w-click` | Binds a DOM event (or click shorthand) to a controller action. Supports modifiers: `.prevent`, `.stop`, `.self`, `.once`, `.debounce-<ms>`, `.throttle-<ms>`, key modifiers (`.enter`, `.escape`/`.esc`, `.tab`, `.space`, `.up`, `.down`, `.left`, `.right`, `.backspace`, `.delete`), and system keys (`.ctrl`, `.shift`, `.alt`, `.meta`). | `data-w-on:keydown.escape="clearSearch"` / `data-w-on:keydown.ctrl.enter.prevent="save"` |
 | `data-w-submit` | Binds a `<form>` submit event with automatic `preventDefault()` | `data-w-submit="submitPrompt"` |
 | `data-w-text` | Binds element `textContent` to controller state or computed getter | `data-w-text="totalNotes"` |
 | `data-w-show` | Toggles element `hidden` state from a boolean expression or computed path | `data-w-show="statsLoaded && !hasError"` |
@@ -174,13 +249,19 @@ computed: {
 - **Instance Isolated**: Backed by Datastar signals scoped per controller instance.
 
 ### 3.5 Lifecycle-Bound Async Tasks (`tasks` / `ctx.task`)
-Centralizes loading states, stale response guards, and abort controllers into a clean task:
+Centralizes loading states, stale response guards, and `AbortSignal` cancellation into a reactive task handle:
+
+**Shorthand for `GET` requests (recommended for common queries):**
 ```ts
 tasks: {
-  insights: ({ api }) => ({
-    run: () => api.get('/api/todos/insights'),
-    concurrency: 'latest', // 'latest' | 'drop' | 'queue'
-  }),
+  insights: {
+    get: '/api/todos/insights',
+    // Dynamic query/params functions are evaluated at run() time so current state is read:
+    query: ({ state }) => (state.applied.category ? { category: state.applied.category } : undefined),
+    staleTime: '10s',
+    refetchOnMount: true,
+    refetchOnWindowFocus: true,
+  },
 },
 actions: {
   async loadInsights({ tasks }) {
@@ -188,9 +269,52 @@ actions: {
   },
 }
 ```
-- Provides reactive signals: `pending`, `data`, `error`, `stale`, `run()`, `cancel()`, `dispose()`.
-- Easily bound in HTML: `data-w-disabled="tasks.insights.pending"`, `data-w-show="hasInsights"`.
-- Older requests never prematurely reset `pending` of a newer running request.
+
+**Function form (for custom logic, `POST`/mutations, or multi-step flows):**
+```ts
+tasks: {
+  insights: ({ api }) => ({
+    run: (category?: string) =>
+      api.get('/api/todos/insights', category ? { query: { category } } : undefined),
+    concurrency: 'latest', // 'latest' (default) | 'drop' | 'queue' | 'parallel'
+    staleTime: '10s',
+  }),
+},
+```
+
+- **Derived Loading vs Background Refresh States**:
+  - `loading`: `true` while running **before** the first successful result has been committed (tracked via an internal `hasLoaded` flag — not by `data` truthiness, so `null`, `undefined`, `false`, `0`, or `[]` responses still count as loaded).
+  - `refreshing`: `true` while running **after** a previous successful result has been committed.
+  - `pending`: Overall running state (`loading || refreshing`).
+  - Also provides `data`, `error`, `stale`, `status`, `signal`, `run()`, `cancel()`, `reset()`, and `dispose()`.
+- **HTML Bindings**: `data-w-disabled="tasks.insights.pending"`, `data-w-show="tasks.insights.loading"`, `data-w-show="tasks.insights.refreshing"`, `data-w-show="hasInsights"`.
+- **Automatic `AbortSignal` Propagation**: `ctx.api.*` calls invoked inside `run()` automatically receive the task's `AbortSignal`, so `tasks.insights.cancel()` or a newer `'latest'` run aborts the underlying HTTP `fetch()`. For async functions that `await` before calling `api.*`, pass `{ signal: tasks.insights.signal }`.
+- **No Automatic Tag Invalidation on Tasks**: `apiResult(..., { invalidate: [...] })` invalidates active SSR **fragments** (`dependsOn`), not client `tasks`. Tasks revalidate via `staleTime`, `refetchOn*`, or explicit `tasks.<name>.run()`.
+
+#### Debounced Search / Filter Example (with Cancellation & Stale-Response Guard)
+Combine `watch` (debounce) + `tasks` (`concurrency: 'latest'`) so rapid typing cancels in-flight requests and older responses never overwrite newer results:
+```ts
+export default defineController({
+  state: () => ({
+    searchQuery: '',
+  }),
+  tasks: {
+    search: {
+      get: '/api/notes/search',
+      query: ({ state }) => ({ q: state.searchQuery }),
+      concurrency: 'latest', // aborts previous in-flight search & discards stale responses
+    },
+  },
+  watch: {
+    searchQuery: {
+      debounce: 250,
+      handler(_val, _old, { tasks }) {
+        tasks.search.run().catch(() => {}); // canceled/superseded runs resolve to undefined
+      },
+    },
+  },
+});
+```
 
 ### 3.6 Lifecycle & Automatic Cleanup
 - **Instance Isolation**: Multiple instances of the same controller on a page have completely isolated `state` objects and signal namespaces.
@@ -239,15 +363,28 @@ actions: {
 - **Wire Serialization (`WireSerialize<T>`)**: `Date` objects become ISO `string`s, `undefined` properties are omitted, and `BigInt`/`Map`/`Set` are flagged as unserializable unless transformed.
 - **Raw & Streaming Escape Hatches**: Endpoints returning SSE, streams, downloads, or redirects use `api.raw(path, init)` or `api.stream(path, options)`.
 
-### 4.2 Request Concurrency Policies & Error Classification
-- **Concurrency Policies (`concurrency: 'latest' | 'drop' | 'queue' | 'parallel'`)**:
-  - `'latest'` (default for `GET` / fragment refreshes with a `key`): Aborts any in-flight request with the same key when a newer request starts.
-  - `'drop'`: Drops new requests while a request with the same `key` is already in flight.
-  - `'queue'`: Serializes requests with the same `key` in FIFO order.
-  - `'parallel'`: Runs all requests concurrently.
+### 4.2 Request Concurrency Policies & Task/API Contract
+- **Layer Responsibilities**:
+  - **`api` layer** (`ctx.api.*`): Defaults to `'parallel'`. Concurrency maps (`latestMap`, `inFlightMap`, `queueMap`) are scoped **per `api` client instance** (i.e. per controller instance). Default `key` is `${METHOD}:${basePath}` (query string excluded).
+  - **`tasks` layer** (`ctx.tasks.*`): Defaults to `'latest'`. Task concurrency governs `task.run()` lifecycle, `pending`/`loading`/`refreshing` state, and `AbortSignal` propagation into `ctx.api.*`.
+  - **Policy Interaction**: Task and API policies are intentionally separate. A `'latest'` task aborts its previous `task.signal` (canceling the in-flight `api` `fetch()`), while a `'parallel'` task with an `'latest'` `api` call lets the API layer abort duplicate keys and return `ClientRequestError(kind: 'canceled')` (which the task treats as a non-error `undefined` resolution).
+- **Caller Semantics**:
+  - `'latest'`: On `task.run()`, superseded runs resolve to `undefined` without setting `task.error`. On direct `api.*()`, superseded calls reject with `ClientRequestError` (`kind: 'canceled'`, `code: 'REQUEST_SUPERSEDED'`, `isSuperseded: true`).
+  - `'drop'`: On `task.run()`, dropped calls resolve to `undefined`. On direct `api.*()`, dropped calls reject with `ClientRequestError` (`kind: 'canceled'`, `code: 'REQUEST_DROPPED'`, `isDropped: true`).
+  - `'queue'`: Serializes calls in FIFO order; each call resolves with its own result or rejects with its own error without stalling subsequent queued items.
+  - **`cancel()` & Unmount**: `task.cancel()` aborts `task.signal`, increments the run version (preventing stale writes even for non-abortable promises), and clears `pending`. On controller unmount, `lifecycleAbort` aborts all in-flight `api` requests and `task.dispose()` cleans up timers/listeners.
 - **Zero Automatic Mutation Retries**: `POST`, `PUT`, `PATCH`, and `DELETE` requests are never automatically retried unless `retryMutations: true` is explicitly specified.
-- **Error Classification (`ClientRequestError`)**:
-  - `err.kind`: `'validation'` (400/422 with `fieldErrors`), `'http'` (4xx/5xx), `'network'` (offline/DNS), `'timeout'` (408 / `REQUEST_TIMED_OUT`), or `'canceled'` (`AbortController` / dropped / superseded).
+
+### 4.3 Three-Level Error Model
+1. **Level 1 — Form Field & Validation Errors (`data-w-error` / `data-w-form-error`)**:
+   - HTTP `400`/`422` validation responses produce `ClientRequestError` with `kind: 'validation'`, `fieldErrors`, and `formError`. `data-w-form` automatically maps these to matching `[data-w-error="<field>"]` and `[data-w-form-error]` elements.
+2. **Level 2 — Task & Operation Errors (`task.error` / `ClientRequestError`)**:
+   - `err.kind`: `'validation' | 'http' | 'network' | 'timeout' | 'canceled'`.
+   - **Mutation Succeeded, Fragment Refresh Failed**: `api.post()` / `form.submit()` resolves with `mutationSucceeded: true` (the mutation is **never** repeated). Refresh failure is routed to `onRefreshError` and can be safely retried via `ctx.fragments.retryFailed()`.
+   - **Connection Dropped Mid-Flight (`outcomeUnknown`)**: When a mutation request was dispatched (`dispatched: true`) and the network drops or times out before a response arrives, `err.outcomeUnknown === true`. Show a cautious message (*"Connection lost — your change may have been saved; please refresh before retrying"*).
+   - **Canceled or Superseded Search**: `err.kind === 'canceled'` (`err.isCanceled === true`, `err.isSuperseded === true`). Safe to ignore silently in UI; `tasks.search` resolves superseded runs to `undefined` without setting `task.error`.
+3. **Level 3 — Unexpected Controller & Application Errors (`onError` Boundary)**:
+   - Unhandled errors in actions, watchers, or tasks are caught by `defineController({ onError(err, ctx, meta) })` and `ctx.onError(...)` so one failing controller never crashes the page.
 
 ---
 
@@ -399,6 +536,17 @@ API routes declare invalidated tags using `apiResult(data, { invalidate })` or `
 - **Two-Phase Mutation vs Refresh Error Separation**:
   - Once the mutation HTTP request succeeds (`2xx`), `api.post()` / `form.submit()` resolves with `mutationSucceeded: true`.
   - If the subsequent `/__webspresso/fragments` refresh fails (e.g. transient network drop), the mutation is **never** marked as failed or re-posted. Instead, `onRefreshError` is notified and `fragments.retryFailed()` retries only the fragment refresh.
+- **Progressive Enhancement (No-JS) Boundaries**:
+  - A JSON-only `pages/api/*.post.js` endpoint returns JSON when JavaScript is disabled. Do **not** assume automatic HTML redirect behavior from a JSON-only API route.
+  - To support full no-JS form submission, inspect `req.headers['x-requested-with']` and `req.headers.accept` in the handler and redirect back on HTML form posts:
+    ```js
+    const isAjax = req.headers['x-requested-with'] === 'XMLHttpRequest' || req.headers.accept?.includes('application/json');
+    if (!isAjax && req.headers.accept?.includes('text/html')) {
+      return res.redirect(303, '/todos');
+    }
+    return apiResult(created, { status: 201, invalidate: ['todos'] });
+    ```
+    (Note: `defineApi` schema validation still returns JSON 400/422 by default; for no-JS validation error re-rendering with `res.withOldInput()`, use a page-level POST handler.)
 
 ### 6.3 Initial Load & Refresh Cost Guarantees
 - **Request-Scoped Memoization (`ctx.memo(key, fn)`)**: Shared queries executed during a single SSR render or a single batched `/__webspresso/fragments` request run only once per HTTP request and are garbage-collected immediately when the request ends.
@@ -1526,6 +1674,17 @@ bootClient({
 
 4. **Service & UI Host Ownership (`created: true` vs Layout Host)**:
    - `mountHost(key)` marks `host.created = true` when creating a new `<div data-w-host="<key>">` container and `host.created = false` when attaching to an existing layout element.
+
+### 18.1 Recommended Canonical APIs & Compatibility Aliases
+To keep application code consistent, prefer one primary form per operation; legacy aliases remain supported for backwards compatibility:
+
+| Primary Recommended API | Compatibility Alias(es) | Notes |
+| :--- | :--- | :--- |
+| `ctx.forms.get('name')` | `ctx.forms('name')` | Both return the same `ClientFormHandle`. |
+| `ctx.fragment('name').refresh(...)` | `ctx.refresh('name', ...)` | Both trigger fragment refresh with the same options. |
+| `onError` (forms / controller) | — | `defineController({ onError })`, `ctx.onError(fn)`, `form.onError(fn)`. |
+| `onFailure` / `onError` (fragment refresh) | `onError` is fallback | In `fragment.refresh({ onFailure, onError })`, `onFailure` takes precedence if both are passed. |
+| `onSettled` / `onComplete` (fragment refresh) | `onComplete` is fallback | In `fragment.refresh({ onSettled, onComplete })`, `onSettled` takes precedence if both are passed. |
    - `runtime.destroy()` removes runtime-created host elements (`created: true`) and restores layout-inherited host elements (`created: false`) to their original attributes (`id`, `className`, custom attributes) without detaching them from the layout.
 
 5. **Persistence Restore Priority & SSR Reconciliation**:

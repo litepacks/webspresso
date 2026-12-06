@@ -44,6 +44,11 @@ export default defineController({
       if (!data) return '';
       return `Completion: ${data.percentCompleted}% (${data.completed}/${data.total}) • Top Category: ${data.topCategory}`;
     },
+    insightsStatusLabel: ({ tasks }) => {
+      if (tasks.insights?.loading) return 'Loading initial insights...';
+      if (tasks.insights?.refreshing) return 'Refreshing insights in background...';
+      return '';
+    },
     insightsErrorText: ({ tasks }) => {
       const err = tasks.insights?.error as { message?: string } | null;
       return err && err.message ? err.message : '';
@@ -51,14 +56,13 @@ export default defineController({
   },
 
   tasks: {
-    insights: ({ api }) => ({
-      run: (category?: string) =>
-        api.get('/api/todos/insights', category ? { query: { category } } : undefined),
-      concurrency: 'latest',
+    insights: {
+      get: '/api/todos/insights',
+      query: (_ctx, category?: string) => (category ? { category } : undefined),
       staleTime: '10s',
       refetchOnWindowFocus: true,
       refetchOnReconnect: true,
-    }),
+    },
   },
 
   connect({ forms, state, el }) {

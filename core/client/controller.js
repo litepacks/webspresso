@@ -607,6 +607,7 @@ function createControllerRuntime(options = {}) {
     const instanceId = `ctrl_${controllerName}_${++instanceSeq}`;
     let connected = true;
     const lifecycleAbort = new AbortController();
+    const activeTaskSignalStack = [];
 
     const isConnected = () => connected && rootEl.isConnected !== false;
 
@@ -614,6 +615,7 @@ function createControllerRuntime(options = {}) {
     const scopedApi = createApiClient({
       ...baseApiConfig,
       lifecycleSignal: lifecycleAbort.signal,
+      getTaskSignal: () => activeTaskSignalStack[activeTaskSignalStack.length - 1] || null,
       isConnected,
       debug,
       onInvalidate: fragments ? (tags, meta) => fragments.invalidate(tags, meta) : baseApiConfig.onInvalidate,
@@ -820,6 +822,7 @@ function createControllerRuntime(options = {}) {
         !isMutationTask && parseRefetchMode(taskOpts.refetchIntervalInBackground, false) === true;
 
       let currentRunVersion = 0;
+      let canceledBeforeVersion = 0;
       let activeRuns = 0;
       let inFlightAbort = null;
       let queuedPromise = Promise.resolve();
@@ -829,12 +832,14 @@ function createControllerRuntime(options = {}) {
       const taskCleanupListeners = [];
 
       datastar.engine.signals.setValue(`${signalPrefix}.pending`, false);
+      datastar.engine.signals.setValue(`${signalPrefix}.hasLoaded`, false);
       datastar.engine.signals.setValue(`${signalPrefix}.data`, null);
       datastar.engine.signals.setValue(`${signalPrefix}.error`, null);
       datastar.engine.signals.setValue(`${signalPrefix}.stale`, false);
       datastar.engine.signals.setValue(`${signalPrefix}.status`, 'idle');
 
       let _pending = false;
+      let _hasLoaded = false;
       let _data = null;
       let _error = null;
       let _stale = false;
@@ -918,8 +923,8 @@ function createControllerRuntime(options = {}) {
 
         if (policy === 'queue') {
           const wait = queuedPromise;
-          const nextRun = wait.then(() => executeRun(...effectiveArgs)).catch(() => {});
-          queuedPromise = nextRun;
+          const nextRun = wait.then(() => executeRun(...effectiveArgs));
+          queuedPromise = nextRun.catch(() => {});
           return nextRun;
         }
 
@@ -943,29 +948,46 @@ function createControllerRuntime(options = {}) {
         _pending = true;
         updateSignal('pending', true);
         syncRequestState('pending');
-        if (_data !== null) {
+        if (_hasLoaded) {
           _stale = true;
           updateSignal('stale', true);
         }
 
         try {
-          const result = await runFn(...args);
+          let runPromise;
+          activeTaskSignalStack.push(abortCtrl.signal);
+          try {
+            runPromise = runFn(...args);
+          } finally {
+            activeTaskSignalStack.pop();
+          }
+          const result = await runPromise;
 
-          if (!isConnected() || (policy !== 'parallel' && runVersion !== currentRunVersion)) {
+          if (
+            !isConnected() ||
+            runVersion <= canceledBeforeVersion ||
+            (policy !== 'parallel' && runVersion !== currentRunVersion)
+          ) {
             return undefined;
           }
 
           _data = result;
+          _hasLoaded = true;
           _error = null;
           _stale = false;
           _lastUpdatedAt = Date.now();
+          updateSignal('hasLoaded', true);
           updateSignal('data', result);
           updateSignal('error', null);
           updateSignal('stale', false);
           syncRequestState('success', { data: result });
           return result;
         } catch (err) {
-          if (!isConnected() || (policy !== 'parallel' && runVersion !== currentRunVersion)) {
+          if (
+            !isConnected() ||
+            runVersion <= canceledBeforeVersion ||
+            (policy !== 'parallel' && runVersion !== currentRunVersion)
+          ) {
             return undefined;
           }
           if (err && (err.isCanceled || err.name === 'AbortError')) {
@@ -1000,6 +1022,8 @@ function createControllerRuntime(options = {}) {
       }
 
       function cancel() {
+        currentRunVersion += 1;
+        canceledBeforeVersion = currentRunVersion;
         if (inFlightAbort) {
           try {
             inFlightAbort.abort();
@@ -1019,6 +1043,19 @@ function createControllerRuntime(options = {}) {
         get pending() {
           datastar.engine.signals.value(`${signalPrefix}.pending`);
           return _pending;
+        },
+        get loading() {
+          datastar.engine.signals.value(`${signalPrefix}.pending`);
+          datastar.engine.signals.value(`${signalPrefix}.hasLoaded`);
+          return _pending && !_hasLoaded;
+        },
+        get refreshing() {
+          datastar.engine.signals.value(`${signalPrefix}.pending`);
+          datastar.engine.signals.value(`${signalPrefix}.hasLoaded`);
+          return _pending && _hasLoaded;
+        },
+        get signal() {
+          return inFlightAbort ? inFlightAbort.signal : null;
         },
         get status() {
           datastar.engine.signals.value(`${signalPrefix}.status`);
@@ -1047,10 +1084,12 @@ function createControllerRuntime(options = {}) {
         cancel,
         reset() {
           cancel();
+          _hasLoaded = false;
           _data = null;
           _error = null;
           _lastUpdatedAt = 0;
           if (isConnected()) {
+            updateSignal('hasLoaded', false);
             updateSignal('data', null);
             updateSignal('error', null);
           }
@@ -1486,6 +1525,74 @@ function createControllerRuntime(options = {}) {
           }
         } else if (tDef && typeof tDef === 'object' && isFn(tDef.run)) {
           taskInst = createTaskInstance(tDef.run, { key: name, ...tDef });
+        } else if (tDef && typeof tDef === 'object' && (typeof tDef.get === 'string' || isFn(tDef.get))) {
+          const shorthandTaskOpts = {
+            key: name,
+            concurrency: tDef.concurrency,
+            policy: tDef.policy,
+            mutation: tDef.mutation,
+            kind: tDef.kind,
+            staleTime: tDef.staleTime,
+            refetchOnMount: tDef.refetchOnMount,
+            refetchOnVisit: tDef.refetchOnVisit,
+            refetchOnWindowFocus: tDef.refetchOnWindowFocus,
+            refetchOnFocus: tDef.refetchOnFocus,
+            refetchOnReconnect: tDef.refetchOnReconnect,
+            refetchInterval: tDef.refetchInterval,
+            refetchIntervalInBackground: tDef.refetchIntervalInBackground,
+            syncState: tDef.syncState,
+            stateKey: tDef.stateKey,
+            pendingKey: tDef.pendingKey,
+            dataKey: tDef.dataKey,
+            errorKey: tDef.errorKey,
+          };
+          const reqOptKeys = new Set(['query', 'params', 'headers', 'timeout', 'retry', 'raw', 'credentials']);
+          const runGetShorthand = (...args) => {
+            const url = isFn(tDef.get) ? tDef.get(ctx, ...args) : tDef.get;
+            if (typeof url !== 'string' || !url) {
+              throw new TypeError(`Task "${name}" shorthand \`get\` must resolve to a non-empty URL string.`);
+            }
+            const baseQuery = isFn(tDef.query) ? tDef.query(ctx, ...args) : tDef.query;
+            const baseParams = isFn(tDef.params) ? tDef.params(ctx, ...args) : tDef.params;
+            const reqOpts = {};
+            if (baseQuery !== undefined) reqOpts.query = baseQuery;
+            if (baseParams !== undefined) reqOpts.params = baseParams;
+            if (tDef.headers !== undefined) reqOpts.headers = tDef.headers;
+            if (tDef.timeout !== undefined) reqOpts.timeout = tDef.timeout;
+            if (tDef.retry !== undefined) reqOpts.retry = tDef.retry;
+            if (tDef.raw !== undefined) reqOpts.raw = tDef.raw;
+            if (tDef.credentials !== undefined) reqOpts.credentials = tDef.credentials;
+
+            if (args.length === 1 && args[0] && typeof args[0] === 'object' && !isArray(args[0])) {
+              const callArg = args[0];
+              const hasReqKey = Object.keys(callArg).some((k) => reqOptKeys.has(k));
+              if (hasReqKey) {
+                if (callArg.query !== undefined) {
+                  reqOpts.query = reqOpts.query && typeof reqOpts.query === 'object'
+                    ? { ...reqOpts.query, ...callArg.query }
+                    : callArg.query;
+                }
+                if (callArg.params !== undefined) {
+                  reqOpts.params = reqOpts.params && typeof reqOpts.params === 'object'
+                    ? { ...reqOpts.params, ...callArg.params }
+                    : callArg.params;
+                }
+                if (callArg.headers !== undefined) {
+                  reqOpts.headers = reqOpts.headers && typeof reqOpts.headers === 'object'
+                    ? { ...reqOpts.headers, ...callArg.headers }
+                    : callArg.headers;
+                }
+                if (callArg.timeout !== undefined) reqOpts.timeout = callArg.timeout;
+                if (callArg.retry !== undefined) reqOpts.retry = callArg.retry;
+                if (callArg.raw !== undefined) reqOpts.raw = callArg.raw;
+                if (callArg.credentials !== undefined) reqOpts.credentials = callArg.credentials;
+              } else if (tDef.query === undefined && !isFn(tDef.get)) {
+                reqOpts.query = callArg;
+              }
+            }
+            return scopedApi.get(url, reqOpts);
+          };
+          taskInst = createTaskInstance(runGetShorthand, shorthandTaskOpts);
         }
         if (taskInst) {
           scopedTasks[name] = taskInst;

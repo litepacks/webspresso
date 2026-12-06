@@ -1500,6 +1500,44 @@ function createDatastarAdapter(options = {}) {
     return result;
   }
 
+  const KEY_MODIFIER_ALIASES = {
+    enter: 'enter',
+    esc: 'escape',
+    escape: 'escape',
+    tab: 'tab',
+    space: ' ',
+    up: 'arrowup',
+    down: 'arrowdown',
+    left: 'arrowleft',
+    right: 'arrowright',
+    backspace: 'backspace',
+    delete: 'delete',
+  };
+
+  function matchesEventModifiers(event, el, modifiers) {
+    if (!modifiers || modifiers.size === 0) return true;
+    if (modifiers.has('self') && event.target !== el) return false;
+    if (modifiers.has('ctrl') && !event.ctrlKey) return false;
+    if (modifiers.has('shift') && !event.shiftKey) return false;
+    if (modifiers.has('alt') && !event.altKey) return false;
+    if (modifiers.has('meta') && !event.metaKey) return false;
+
+    const requiredKeys = [];
+    for (const mod of modifiers) {
+      if (Object.prototype.hasOwnProperty.call(KEY_MODIFIER_ALIASES, mod)) {
+        requiredKeys.push(KEY_MODIFIER_ALIASES[mod]);
+      }
+    }
+    if (requiredKeys.length > 0) {
+      const actualKey = String(event.key || '').toLowerCase();
+      const matched = requiredKeys.some((expected) =>
+        expected === ' ' ? actualKey === ' ' || actualKey === 'spacebar' : actualKey === expected
+      );
+      if (!matched) return false;
+    }
+    return true;
+  }
+
   function parseEventScheduleModifiers(modifiers) {
     let mode = null;
     let waitMs = 250;
@@ -1992,8 +2030,12 @@ function createDatastarAdapter(options = {}) {
           if (!schedule) {
             const listener = (event) => {
               if (!isConnected() || el.isConnected === false) return;
+              if (!matchesEventModifiers(event, el, binding.modifiers)) return;
               if (binding.modifiers.has('prevent')) event.preventDefault();
               if (binding.modifiers.has('stop')) event.stopPropagation();
+              if (binding.modifiers.has('once') && isFn(el.removeEventListener)) {
+                el.removeEventListener(binding.eventName, listener);
+              }
               const res = invokeAction(binding.actionName, event, el);
               if (res && isFn(res.catch)) {
                 res.catch(() => {});
@@ -2032,8 +2074,12 @@ function createDatastarAdapter(options = {}) {
 
           const listener = (event) => {
             if (!isConnected() || el.isConnected === false) return;
+            if (!matchesEventModifiers(event, el, binding.modifiers)) return;
             if (binding.modifiers.has('prevent')) event.preventDefault();
             if (binding.modifiers.has('stop')) event.stopPropagation();
+            if (binding.modifiers.has('once') && isFn(el.removeEventListener)) {
+              el.removeEventListener(binding.eventName, listener);
+            }
             if (
               (event.isComposing || isEventComposing) &&
               (binding.eventName === 'input' || binding.eventName === 'keydown' || binding.eventName === 'keyup')

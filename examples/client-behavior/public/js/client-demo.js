@@ -1,4 +1,5 @@
 (function() {
+  var process = (typeof globalThis !== 'undefined' && globalThis.process) || { env: { NODE_ENV: 'development' } };
   var modules = {
     "./utils": function(module, exports, require) {
 'use strict';
@@ -144,6 +145,7 @@ const NOOP_DEBUGGER = Object.freeze({
   },
   recordChainRefresh() {},
   recordChainPatch() {},
+  recordChainConflict() {},
   recordEvent() {},
   trackLog() {},
   getSnapshot() {
@@ -693,6 +695,7 @@ const NOOP_DEBUGGER = Object.freeze({
   },
   recordChainRefresh() {},
   recordChainPatch() {},
+  recordChainConflict() {},
   recordEvent() {},
   trackLog() {},
   getSnapshot() {
@@ -2601,6 +2604,44 @@ function createDatastarAdapter(options = {}) {
     return result;
   }
 
+  const KEY_MODIFIER_ALIASES = {
+    enter: 'enter',
+    esc: 'escape',
+    escape: 'escape',
+    tab: 'tab',
+    space: ' ',
+    up: 'arrowup',
+    down: 'arrowdown',
+    left: 'arrowleft',
+    right: 'arrowright',
+    backspace: 'backspace',
+    delete: 'delete',
+  };
+
+  function matchesEventModifiers(event, el, modifiers) {
+    if (!modifiers || modifiers.size === 0) return true;
+    if (modifiers.has('self') && event.target !== el) return false;
+    if (modifiers.has('ctrl') && !event.ctrlKey) return false;
+    if (modifiers.has('shift') && !event.shiftKey) return false;
+    if (modifiers.has('alt') && !event.altKey) return false;
+    if (modifiers.has('meta') && !event.metaKey) return false;
+
+    const requiredKeys = [];
+    for (const mod of modifiers) {
+      if (Object.prototype.hasOwnProperty.call(KEY_MODIFIER_ALIASES, mod)) {
+        requiredKeys.push(KEY_MODIFIER_ALIASES[mod]);
+      }
+    }
+    if (requiredKeys.length > 0) {
+      const actualKey = String(event.key || '').toLowerCase();
+      const matched = requiredKeys.some((expected) =>
+        expected === ' ' ? actualKey === ' ' || actualKey === 'spacebar' : actualKey === expected
+      );
+      if (!matched) return false;
+    }
+    return true;
+  }
+
   function parseEventScheduleModifiers(modifiers) {
     let mode = null;
     let waitMs = 250;
@@ -3093,8 +3134,12 @@ function createDatastarAdapter(options = {}) {
           if (!schedule) {
             const listener = (event) => {
               if (!isConnected() || el.isConnected === false) return;
+              if (!matchesEventModifiers(event, el, binding.modifiers)) return;
               if (binding.modifiers.has('prevent')) event.preventDefault();
               if (binding.modifiers.has('stop')) event.stopPropagation();
+              if (binding.modifiers.has('once') && isFn(el.removeEventListener)) {
+                el.removeEventListener(binding.eventName, listener);
+              }
               const res = invokeAction(binding.actionName, event, el);
               if (res && isFn(res.catch)) {
                 res.catch(() => {});
@@ -3133,8 +3178,12 @@ function createDatastarAdapter(options = {}) {
 
           const listener = (event) => {
             if (!isConnected() || el.isConnected === false) return;
+            if (!matchesEventModifiers(event, el, binding.modifiers)) return;
             if (binding.modifiers.has('prevent')) event.preventDefault();
             if (binding.modifiers.has('stop')) event.stopPropagation();
+            if (binding.modifiers.has('once') && isFn(el.removeEventListener)) {
+              el.removeEventListener(binding.eventName, listener);
+            }
             if (
               (event.isComposing || isEventComposing) &&
               (binding.eventName === 'input' || binding.eventName === 'keydown' || binding.eventName === 'keyup')
@@ -4106,6 +4155,7 @@ function createApiClient(config = {}) {
     config.fetch || (isFn(globalThis.fetch) ? globalThis.fetch.bind(globalThis) : null);
   const baseUrl = config.baseUrl ? trimTrailingSlashes(String(config.baseUrl)) : '';
   const lifecycleSignal = config.lifecycleSignal || null;
+  const getTaskSignal = isFn(config.getTaskSignal) ? config.getTaskSignal : null;
   const isConnected = isFn(config.isConnected) ? config.isConnected : () => true;
   const debug = config.debug || null;
   const onInvalidate = isFn(config.onInvalidate) ? config.onInvalidate : null;
@@ -4139,6 +4189,10 @@ function createApiClient(config = {}) {
 
     const upperMethod = String(method || 'GET').toUpperCase();
     const policy = resolvePolicy(options.policy || options.concurrency);
+    const callerSignal = options.signal || (getTaskSignal ? getTaskSignal() : null);
+    const effectiveOptions = callerSignal && callerSignal !== options.signal
+      ? { ...options, signal: callerSignal }
+      : options;
     const requestUrl = buildRequestUrl(
       baseUrl ? `${baseUrl}${urlTemplate}` : urlTemplate,
       options.params,
@@ -4207,7 +4261,7 @@ function createApiClient(config = {}) {
             attempt <= retryConfig.count &&
             isConnected() &&
             (!lifecycleSignal || !lifecycleSignal.aborted) &&
-            (!options.signal || !options.signal.aborted) &&
+            (!effectiveOptions.signal || !effectiveOptions.signal.aborted) &&
             isRetryableError(err, retryConfig.statusCodes);
 
           if (!canRetry) {
@@ -4234,7 +4288,7 @@ function createApiClient(config = {}) {
             });
           }
 
-          const activeSignals = [options.signal, lifecycleSignal].filter(Boolean);
+          const activeSignals = [effectiveOptions.signal, lifecycleSignal].filter(Boolean);
           try {
             await abortableSleep(delayMs, activeSignals);
           } catch (_sleepErr) {
@@ -4259,7 +4313,7 @@ function createApiClient(config = {}) {
         .catch(() => {})
         .then(() =>
           executeWithRetry((subReqId) =>
-            runSingleRequest(upperMethod, requestUrl, body, options, requestKey, subReqId, 'queue')
+            runSingleRequest(upperMethod, requestUrl, body, effectiveOptions, requestKey, subReqId, 'queue')
           )
         );
       const tailPromise = nextTask
@@ -4274,7 +4328,7 @@ function createApiClient(config = {}) {
     }
 
     return executeWithRetry((subReqId) =>
-      runSingleRequest(upperMethod, requestUrl, body, options, requestKey, subReqId, policy)
+      runSingleRequest(upperMethod, requestUrl, body, effectiveOptions, requestKey, subReqId, policy)
     );
   }
 
@@ -4675,6 +4729,7 @@ function createApiClient(config = {}) {
               url: requestUrl,
               requestId,
               tags: invalidate,
+              status,
             })
           : null;
 
@@ -8623,16 +8678,66 @@ function mountDevtool(runtime, options = {}) {
           causalChains.length > 0
             ? `
           <div style="margin-bottom:14px;">
-            <div style="font-size:11px;font-weight:700;color:#a78bfa;margin-bottom:6px;">CAUSAL CHAINS (MUTATION ➔ REFRESH ➔ PATCH)</div>
+            <div style="font-size:11px;font-weight:700;color:#a78bfa;margin-bottom:6px;">CAUSAL CHAINS (MUTATION ➔ INVALIDATION ➔ REFRESH ➔ PATCH)</div>
             ${causalChains
-              .map(
-                (c) => `
-              <div class="ws-card" style="padding:10px;margin-bottom:6px;">
-                <div style="font-weight:600;color:#f4f4f5;font-size:11px;">Chain: ${escapeHtml(c.chainId)}</div>
-                <div class="ws-code-block" style="margin-top:4px;padding:6px;">${formatJsonHtml(c)}</div>
+              .slice(-8)
+              .reverse()
+              .map((c) => {
+                const mut = c.mutation || {};
+                const tags = (c.invalidation && c.invalidation.tags) || [];
+                const ref = c.refresh || null;
+                const patches = Array.isArray(c.patch) ? c.patch : [];
+                const warnings = Array.isArray(c.ownershipWarnings) ? c.ownershipWarnings : [];
+                const matched = (ref && Array.isArray(ref.matchedFragments) ? ref.matchedFragments : []);
+                const noMatch = ref && ref.status === 'skipped-no-matching-fragment';
+                const refError = ref && ref.error ? ref.error : null;
+                const activeTags = (ref && Array.isArray(ref.activeFragmentTags) ? ref.activeFragmentTags : []);
+                const skippedLazy = (ref && Array.isArray(ref.skippedFragments) ? ref.skippedFragments : []);
+                return `
+              <div class="ws-card" style="padding:10px;margin-bottom:6px;font-size:11px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <span>
+                    <span class="ws-badge ws-badge-${mut.ok === false ? 'danger' : 'success'}">${escapeHtml(mut.method || 'POST')} ${escapeHtml(mut.httpStatus || '')}</span>
+                    <strong style="color:#f4f4f5;margin-left:6px;">${escapeHtml(mut.url || '')}</strong>
+                  </span>
+                  <span style="font-size:10px;color:#71717a;">${escapeHtml(c.chainId)}</span>
+                </div>
+                <div style="color:#d4d4d8;margin-bottom:3px;">
+                  Invalidate tags: <code>${escapeHtml(tags.join(', ') || 'none')}</code>
+                </div>
+                ${
+                  noMatch
+                    ? `<div style="color:#fbbf24;background:rgba(251,191,36,0.1);padding:4px 6px;border-radius:4px;margin:4px 0;">
+                        No active fragment matched [${escapeHtml(tags.join(', '))}].
+                        ${activeTags.length > 0 ? `Active dependsOn tags: <code>${escapeHtml(activeTags.join(', '))}</code>.` : 'No dependsOn tags active on page.'}
+                        ${skippedLazy.length > 0 ? `Deferred lazy fragments: ${escapeHtml(skippedLazy.map((s) => s.name || s.instanceId).join(', '))}.` : ''}
+                      </div>`
+                    : `<div style="color:#d4d4d8;margin-bottom:3px;">
+                        Matched fragments: ${matched.length > 0 ? matched.map((m) => `<code>${escapeHtml(m.name || m.instanceId)}</code>`).join(', ') : (ref ? escapeHtml((ref.fragmentIds || []).join(', ') || 'pending') : 'pending...')}
+                      </div>`
+                }
+                ${
+                  refError
+                    ? `<div style="color:#fb7185;background:rgba(251,113,133,0.1);padding:4px 6px;border-radius:4px;margin:4px 0;">
+                        Refresh error (mutation succeeded): ${escapeHtml(refError)}
+                      </div>`
+                    : ''
+                }
+                ${
+                  patches.length > 0
+                    ? `<div style="color:#34d399;">Patched: ${patches.map((p) => `${escapeHtml(p.fragmentName || p.instanceId)} (${escapeHtml(p.patchMs)}ms)`).join(', ')}</div>`
+                    : ''
+                }
+                ${
+                  warnings.length > 0
+                    ? `<div style="color:#fbbf24;background:rgba(251,191,36,0.12);padding:4px 6px;border-radius:4px;margin-top:4px;">
+                        Ownership conflict warning: ${warnings.map((w) => `${escapeHtml(w.fragmentName || w.instanceId)} has [${escapeHtml((w.attributes || []).join(', '))}]`).join('; ')}
+                      </div>`
+                    : ''
+                }
               </div>
-            `
-              )
+            `;
+              })
               .join('')}
           </div>
         `
@@ -9864,6 +9969,7 @@ function createControllerRuntime(options = {}) {
     const instanceId = `ctrl_${controllerName}_${++instanceSeq}`;
     let connected = true;
     const lifecycleAbort = new AbortController();
+    const activeTaskSignalStack = [];
 
     const isConnected = () => connected && rootEl.isConnected !== false;
 
@@ -9871,6 +9977,7 @@ function createControllerRuntime(options = {}) {
     const scopedApi = createApiClient({
       ...baseApiConfig,
       lifecycleSignal: lifecycleAbort.signal,
+      getTaskSignal: () => activeTaskSignalStack[activeTaskSignalStack.length - 1] || null,
       isConnected,
       debug,
       onInvalidate: fragments ? (tags, meta) => fragments.invalidate(tags, meta) : baseApiConfig.onInvalidate,
@@ -10077,6 +10184,7 @@ function createControllerRuntime(options = {}) {
         !isMutationTask && parseRefetchMode(taskOpts.refetchIntervalInBackground, false) === true;
 
       let currentRunVersion = 0;
+      let canceledBeforeVersion = 0;
       let activeRuns = 0;
       let inFlightAbort = null;
       let queuedPromise = Promise.resolve();
@@ -10086,12 +10194,14 @@ function createControllerRuntime(options = {}) {
       const taskCleanupListeners = [];
 
       datastar.engine.signals.setValue(`${signalPrefix}.pending`, false);
+      datastar.engine.signals.setValue(`${signalPrefix}.hasLoaded`, false);
       datastar.engine.signals.setValue(`${signalPrefix}.data`, null);
       datastar.engine.signals.setValue(`${signalPrefix}.error`, null);
       datastar.engine.signals.setValue(`${signalPrefix}.stale`, false);
       datastar.engine.signals.setValue(`${signalPrefix}.status`, 'idle');
 
       let _pending = false;
+      let _hasLoaded = false;
       let _data = null;
       let _error = null;
       let _stale = false;
@@ -10175,8 +10285,8 @@ function createControllerRuntime(options = {}) {
 
         if (policy === 'queue') {
           const wait = queuedPromise;
-          const nextRun = wait.then(() => executeRun(...effectiveArgs)).catch(() => {});
-          queuedPromise = nextRun;
+          const nextRun = wait.then(() => executeRun(...effectiveArgs));
+          queuedPromise = nextRun.catch(() => {});
           return nextRun;
         }
 
@@ -10200,29 +10310,46 @@ function createControllerRuntime(options = {}) {
         _pending = true;
         updateSignal('pending', true);
         syncRequestState('pending');
-        if (_data !== null) {
+        if (_hasLoaded) {
           _stale = true;
           updateSignal('stale', true);
         }
 
         try {
-          const result = await runFn(...args);
+          let runPromise;
+          activeTaskSignalStack.push(abortCtrl.signal);
+          try {
+            runPromise = runFn(...args);
+          } finally {
+            activeTaskSignalStack.pop();
+          }
+          const result = await runPromise;
 
-          if (!isConnected() || (policy !== 'parallel' && runVersion !== currentRunVersion)) {
+          if (
+            !isConnected() ||
+            runVersion <= canceledBeforeVersion ||
+            (policy !== 'parallel' && runVersion !== currentRunVersion)
+          ) {
             return undefined;
           }
 
           _data = result;
+          _hasLoaded = true;
           _error = null;
           _stale = false;
           _lastUpdatedAt = Date.now();
+          updateSignal('hasLoaded', true);
           updateSignal('data', result);
           updateSignal('error', null);
           updateSignal('stale', false);
           syncRequestState('success', { data: result });
           return result;
         } catch (err) {
-          if (!isConnected() || (policy !== 'parallel' && runVersion !== currentRunVersion)) {
+          if (
+            !isConnected() ||
+            runVersion <= canceledBeforeVersion ||
+            (policy !== 'parallel' && runVersion !== currentRunVersion)
+          ) {
             return undefined;
           }
           if (err && (err.isCanceled || err.name === 'AbortError')) {
@@ -10257,6 +10384,8 @@ function createControllerRuntime(options = {}) {
       }
 
       function cancel() {
+        currentRunVersion += 1;
+        canceledBeforeVersion = currentRunVersion;
         if (inFlightAbort) {
           try {
             inFlightAbort.abort();
@@ -10276,6 +10405,19 @@ function createControllerRuntime(options = {}) {
         get pending() {
           datastar.engine.signals.value(`${signalPrefix}.pending`);
           return _pending;
+        },
+        get loading() {
+          datastar.engine.signals.value(`${signalPrefix}.pending`);
+          datastar.engine.signals.value(`${signalPrefix}.hasLoaded`);
+          return _pending && !_hasLoaded;
+        },
+        get refreshing() {
+          datastar.engine.signals.value(`${signalPrefix}.pending`);
+          datastar.engine.signals.value(`${signalPrefix}.hasLoaded`);
+          return _pending && _hasLoaded;
+        },
+        get signal() {
+          return inFlightAbort ? inFlightAbort.signal : null;
         },
         get status() {
           datastar.engine.signals.value(`${signalPrefix}.status`);
@@ -10304,10 +10446,12 @@ function createControllerRuntime(options = {}) {
         cancel,
         reset() {
           cancel();
+          _hasLoaded = false;
           _data = null;
           _error = null;
           _lastUpdatedAt = 0;
           if (isConnected()) {
+            updateSignal('hasLoaded', false);
             updateSignal('data', null);
             updateSignal('error', null);
           }
@@ -10743,6 +10887,74 @@ function createControllerRuntime(options = {}) {
           }
         } else if (tDef && typeof tDef === 'object' && isFn(tDef.run)) {
           taskInst = createTaskInstance(tDef.run, { key: name, ...tDef });
+        } else if (tDef && typeof tDef === 'object' && (typeof tDef.get === 'string' || isFn(tDef.get))) {
+          const shorthandTaskOpts = {
+            key: name,
+            concurrency: tDef.concurrency,
+            policy: tDef.policy,
+            mutation: tDef.mutation,
+            kind: tDef.kind,
+            staleTime: tDef.staleTime,
+            refetchOnMount: tDef.refetchOnMount,
+            refetchOnVisit: tDef.refetchOnVisit,
+            refetchOnWindowFocus: tDef.refetchOnWindowFocus,
+            refetchOnFocus: tDef.refetchOnFocus,
+            refetchOnReconnect: tDef.refetchOnReconnect,
+            refetchInterval: tDef.refetchInterval,
+            refetchIntervalInBackground: tDef.refetchIntervalInBackground,
+            syncState: tDef.syncState,
+            stateKey: tDef.stateKey,
+            pendingKey: tDef.pendingKey,
+            dataKey: tDef.dataKey,
+            errorKey: tDef.errorKey,
+          };
+          const reqOptKeys = new Set(['query', 'params', 'headers', 'timeout', 'retry', 'raw', 'credentials']);
+          const runGetShorthand = (...args) => {
+            const url = isFn(tDef.get) ? tDef.get(ctx, ...args) : tDef.get;
+            if (typeof url !== 'string' || !url) {
+              throw new TypeError(`Task "${name}" shorthand \`get\` must resolve to a non-empty URL string.`);
+            }
+            const baseQuery = isFn(tDef.query) ? tDef.query(ctx, ...args) : tDef.query;
+            const baseParams = isFn(tDef.params) ? tDef.params(ctx, ...args) : tDef.params;
+            const reqOpts = {};
+            if (baseQuery !== undefined) reqOpts.query = baseQuery;
+            if (baseParams !== undefined) reqOpts.params = baseParams;
+            if (tDef.headers !== undefined) reqOpts.headers = tDef.headers;
+            if (tDef.timeout !== undefined) reqOpts.timeout = tDef.timeout;
+            if (tDef.retry !== undefined) reqOpts.retry = tDef.retry;
+            if (tDef.raw !== undefined) reqOpts.raw = tDef.raw;
+            if (tDef.credentials !== undefined) reqOpts.credentials = tDef.credentials;
+
+            if (args.length === 1 && args[0] && typeof args[0] === 'object' && !isArray(args[0])) {
+              const callArg = args[0];
+              const hasReqKey = Object.keys(callArg).some((k) => reqOptKeys.has(k));
+              if (hasReqKey) {
+                if (callArg.query !== undefined) {
+                  reqOpts.query = reqOpts.query && typeof reqOpts.query === 'object'
+                    ? { ...reqOpts.query, ...callArg.query }
+                    : callArg.query;
+                }
+                if (callArg.params !== undefined) {
+                  reqOpts.params = reqOpts.params && typeof reqOpts.params === 'object'
+                    ? { ...reqOpts.params, ...callArg.params }
+                    : callArg.params;
+                }
+                if (callArg.headers !== undefined) {
+                  reqOpts.headers = reqOpts.headers && typeof reqOpts.headers === 'object'
+                    ? { ...reqOpts.headers, ...callArg.headers }
+                    : callArg.headers;
+                }
+                if (callArg.timeout !== undefined) reqOpts.timeout = callArg.timeout;
+                if (callArg.retry !== undefined) reqOpts.retry = callArg.retry;
+                if (callArg.raw !== undefined) reqOpts.raw = callArg.raw;
+                if (callArg.credentials !== undefined) reqOpts.credentials = callArg.credentials;
+              } else if (tDef.query === undefined && !isFn(tDef.get)) {
+                reqOpts.query = callArg;
+              }
+            }
+            return scopedApi.get(url, reqOpts);
+          };
+          taskInst = createTaskInstance(runGetShorthand, shorthandTaskOpts);
         }
         if (taskInst) {
           scopedTasks[name] = taskInst;
@@ -12705,6 +12917,18 @@ function createFragmentCoordinator(options = {}) {
     }
 
     if (debug) {
+      if (isFn(debug.recordChainConflict) && inst.el && isFn(inst.el.getAttribute)) {
+        const ownershipAttrs = ['data-w-text', 'data-w-html', 'data-w-model', 'data-w-show'];
+        const foundAttrs = ownershipAttrs.filter((attr) => inst.el.hasAttribute(attr));
+        if (foundAttrs.length > 0) {
+          debug.recordChainConflict(chainId, {
+            fragmentName: inst.name,
+            instanceId: inst.instanceId,
+            reason: 'client-directive-on-fragment-root',
+            attributes: foundAttrs,
+          });
+        }
+      }
       debug.recordChainPatch(chainId, {
         instanceId: inst.instanceId,
         fragmentName: inst.name,
@@ -13057,6 +13281,7 @@ function createFragmentCoordinator(options = {}) {
       if (debug) {
         debug.recordChainRefresh(cid, {
           fragmentIds: refreshedIds,
+          matchedFragments: targets.map((t) => ({ name: t.name, instanceId: t.instanceId })),
           status: batchErrors.length > 0 ? (refreshedIds.length > 0 ? 'partial-error' : 'error') : allSuperseded ? 'superseded' : 'ok',
           error: batchErrors[0] || null,
           loadMs: totalLoadMs,
@@ -13131,6 +13356,7 @@ function createFragmentCoordinator(options = {}) {
 
     // Find all mounted fragment instances whose `dependsOn` intersects `tagsToFlush`
     const matchingInstances = [];
+    const skippedLazyFragments = [];
     for (const inst of instances.values()) {
       let matched = false;
       for (const tag of tagsToFlush) {
@@ -13143,6 +13369,7 @@ function createFragmentCoordinator(options = {}) {
         if (inst.lazy && inst.lazyState === 'idle') {
           // Do not fetch off-screen unloaded lazy fragments on invalidation; mark stale for when visible
           inst.staleWhileUnloaded = true;
+          skippedLazyFragments.push({ name: inst.name, instanceId: inst.instanceId, reason: 'lazy-idle' });
         } else {
           matchingInstances.push(inst);
         }
@@ -13151,10 +13378,17 @@ function createFragmentCoordinator(options = {}) {
 
     // If no active fragment on the open page matches, send ZERO network requests!
     if (matchingInstances.length === 0) {
+      const activeTagSet = new Set();
+      for (const inst of instances.values()) {
+        for (const t of inst.dependsOn) activeTagSet.add(t);
+      }
       for (const cid of chainsToFlush) {
         if (debug) {
           debug.recordChainRefresh(cid, {
             fragmentIds: [],
+            matchedFragments: [],
+            skippedFragments: skippedLazyFragments,
+            activeFragmentTags: Array.from(activeTagSet),
             status: 'skipped-no-matching-fragment',
           });
         }
@@ -13806,7 +14040,7 @@ function createActiveDebugger(options = {}) {
     },
 
     // --- Causal chain: mutation -> invalidation -> refresh -> patch ---
-    startCausalChain({ method, url, requestId, tags }) {
+    startCausalChain({ method, url, requestId, tags, status }) {
       const chainId = `chain_${++chainSeq}_${Date.now()}`;
       const chain = {
         chainId,
@@ -13815,6 +14049,8 @@ function createActiveDebugger(options = {}) {
           requestId: requestId || null,
           method: String(method || 'POST').toUpperCase(),
           url: url || null,
+          httpStatus: isNumber(status) ? status : null,
+          ok: true,
           completedAt: Date.now(),
         },
         invalidation: {
@@ -13823,6 +14059,7 @@ function createActiveDebugger(options = {}) {
         },
         refresh: null,
         patch: null,
+        ownershipWarnings: [],
       };
       causalChains.set(chainId, chain);
       if (causalChains.size > maxEvents) {
@@ -13838,10 +14075,26 @@ function createActiveDebugger(options = {}) {
       return chainId;
     },
 
-    recordChainRefresh(chainId, { fragmentIds, status, loadMs, renderMs, totalServerMs, error }) {
+    recordChainRefresh(
+      chainId,
+      {
+        fragmentIds,
+        matchedFragments,
+        skippedFragments,
+        activeFragmentTags,
+        status,
+        loadMs,
+        renderMs,
+        totalServerMs,
+        error,
+      }
+    ) {
       const chain = chainId ? causalChains.get(chainId) : null;
       const refreshData = {
         fragmentIds: isArray(fragmentIds) ? [...fragmentIds] : [],
+        matchedFragments: isArray(matchedFragments) ? [...matchedFragments] : [],
+        skippedFragments: isArray(skippedFragments) ? [...skippedFragments] : [],
+        activeFragmentTags: isArray(activeFragmentTags) ? [...activeFragmentTags] : [],
         status: status || 'ok',
         loadMs: isNumber(loadMs) ? loadMs : null,
         renderMs: isNumber(renderMs) ? renderMs : null,
@@ -13853,6 +14106,22 @@ function createActiveDebugger(options = {}) {
         chain.refresh = refreshData;
       }
       pushEvent('chain:refresh', { chainId: chainId || null, ...refreshData });
+    },
+
+    recordChainConflict(chainId, conflict) {
+      const chain = chainId ? causalChains.get(chainId) : null;
+      const entry = {
+        fragmentName: conflict && conflict.fragmentName ? conflict.fragmentName : null,
+        instanceId: conflict && conflict.instanceId ? conflict.instanceId : null,
+        reason: conflict && conflict.reason ? conflict.reason : 'ownership-conflict',
+        attributes: isArray(conflict && conflict.attributes) ? [...conflict.attributes] : [],
+        timestamp: Date.now(),
+      };
+      if (chain) {
+        if (!isArray(chain.ownershipWarnings)) chain.ownershipWarnings = [];
+        chain.ownershipWarnings.push(entry);
+      }
+      pushEvent('chain:ownership-conflict', { chainId: chainId || null, ...entry });
     },
 
     recordChainPatch(chainId, { instanceId, fragmentName, patchMs, loadMs, renderMs }) {
@@ -13991,6 +14260,9 @@ function createClientDebugger(options = {}) {
       recordChainPatch(id, args) {
         if (activeInstance) activeInstance.recordChainPatch(id, args);
       },
+      recordChainConflict(id, args) {
+        if (activeInstance) activeInstance.recordChainConflict(id, args);
+      },
       recordEvent(t, d) {
         return activeInstance ? activeInstance.recordEvent(t, d) : null;
       },
@@ -14051,6 +14323,456 @@ module.exports = {
   summarizePayloadSafely,
 };
 
+
+},
+    "./sync": function(module, exports, require) {
+'use strict';
+
+/**
+ * Cross-Tab Synchronization Bus (`core/client/sync.js`).
+ *
+ * Uses native `BroadcastChannel` when available, falling back to `window.storage`
+ * events. Guarantees:
+ * - Echo-loop prevention via unique per-runtime `tabId`.
+ * - Clean `close()` / `removeEventListener()` teardown on `destroy()`.
+ * - Safe JSON serialization and prototype-pollution key filtering.
+ */
+
+const { isFn, uid } = require('./utils');
+
+const DEFAULT_CHANNEL_NAME = 'webspresso:sync';
+const STORAGE_BRIDGE_KEY = '__ws_tab_sync__';
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizePayload(val, depth = 0) {
+  if (depth > 8 || val === null || val === undefined) return val;
+  const t = typeof val;
+  if (t === 'string' || t === 'number' || t === 'boolean') return val;
+  if (t !== 'object') return undefined;
+  if (Array.isArray(val)) return val.map((item) => sanitizePayload(item, depth + 1));
+  const out = {};
+  for (const k of Object.keys(val)) {
+    if (FORBIDDEN_KEYS.has(k)) continue;
+    const clean = sanitizePayload(val[k], depth + 1);
+    if (clean !== undefined) out[k] = clean;
+  }
+  return out;
+}
+
+/**
+ * Create a cross-tab synchronization bus instance.
+ * @param {object} [options={}]
+ * @param {string} [options.channelName='webspresso:sync']
+ * @param {object} [options.root]
+ * @param {Function} [options.BroadcastChannel] - Optional constructor override (useful in tests)
+ */
+function createCrossTabSync(options = {}) {
+  const channelName = options.channelName || DEFAULT_CHANNEL_NAME;
+  const tabId = uid('tab');
+  const listeners = new Set();
+  let destroyed = false;
+
+  const doc =
+    options.root && options.root.nodeType === 9
+      ? options.root
+      : (options.root && options.root.ownerDocument) || (typeof document !== 'undefined' ? document : null);
+  const win = (doc && doc.defaultView) || (typeof window !== 'undefined' ? window : null);
+
+  const BCCtor =
+    options.BroadcastChannel ||
+    (win && isFn(win.BroadcastChannel) ? win.BroadcastChannel : null);
+
+  let bc = null;
+
+  function dispatchIncoming(raw) {
+    if (destroyed || !raw || typeof raw !== 'object') return;
+    if (raw.v !== 1 || !raw.senderId || raw.senderId === tabId) return;
+    const msg = {
+      kind: raw.kind,
+      topic: raw.topic,
+      payload: sanitizePayload(raw.payload),
+      senderId: raw.senderId,
+    };
+    for (const fn of Array.from(listeners)) {
+      try {
+        fn(msg);
+      } catch (_e) {
+        // Isolate subscriber errors
+      }
+    }
+  }
+
+  const onBcMessage = (event) => {
+    dispatchIncoming(event && event.data);
+  };
+
+  const storageKey = `${STORAGE_BRIDGE_KEY}:${channelName}`;
+  const onStorage = (event) => {
+    if (!event || event.key !== storageKey || !event.newValue) return;
+    try {
+      dispatchIncoming(JSON.parse(event.newValue));
+    } catch (_e) {}
+  };
+
+  if (BCCtor) {
+    try {
+      bc = new BCCtor(channelName);
+      if (bc && isFn(bc.addEventListener)) {
+        bc.addEventListener('message', onBcMessage);
+      } else if (bc) {
+        bc.onmessage = onBcMessage;
+      }
+    } catch (_e) {
+      bc = null;
+    }
+  }
+
+  if (!bc && win && isFn(win.addEventListener)) {
+    win.addEventListener('storage', onStorage);
+  }
+
+  function publish(kind, topic, payload) {
+    if (destroyed) return false;
+    const envelope = {
+      v: 1,
+      senderId: tabId,
+      kind: String(kind || 'event'),
+      topic: String(topic || ''),
+      payload: sanitizePayload(payload),
+      ts: Date.now(),
+    };
+
+    if (bc && isFn(bc.postMessage)) {
+      try {
+        bc.postMessage(envelope);
+        return true;
+      } catch (_e) {}
+    }
+
+    if (win && win.localStorage && isFn(win.localStorage.setItem)) {
+      try {
+        win.localStorage.setItem(storageKey, JSON.stringify(envelope));
+        return true;
+      } catch (_e) {}
+    }
+
+    return false;
+  }
+
+  function subscribe(handler) {
+    if (!isFn(handler) || destroyed) return () => {};
+    listeners.add(handler);
+    return () => {
+      listeners.delete(handler);
+    };
+  }
+
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    listeners.clear();
+    if (bc) {
+      try {
+        if (isFn(bc.removeEventListener)) {
+          bc.removeEventListener('message', onBcMessage);
+        }
+        if (isFn(bc.close)) {
+          bc.close();
+        }
+      } catch (_e) {}
+      bc = null;
+    }
+    if (win && isFn(win.removeEventListener)) {
+      try {
+        win.removeEventListener('storage', onStorage);
+      } catch (_e) {}
+    }
+  }
+
+  return {
+    tabId,
+    channelName,
+    publish,
+    subscribe,
+    destroy,
+  };
+}
+
+module.exports = {
+  createCrossTabSync,
+  DEFAULT_CHANNEL_NAME,
+};
+
+
+},
+    "./context": function(module, exports, require) {
+'use strict';
+
+/**
+ * Safe, CSP-compliant Client Context & Route Provider (`core/client/context.js`).
+ *
+ * Security invariants:
+ * - Explicit opt-in only: nothing from server/process state is serialized automatically.
+ * - Optional positive `allow` list and/or `schema` (Zod-compatible `.parse`) for strict filtering.
+ * - Parses JSON only from `<script type="application/json" id="__webspresso_context__">` (no eval / inline JS).
+ * - Uses null-prototype maps and strips `__proto__` / `constructor` / `prototype` keys.
+ * - Deep-freezes exposed `route` and `context` objects so controllers cannot mutate shared values.
+ */
+
+const CONTEXT_ELEMENT_ID = '__webspresso_context__';
+const PROTO_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isPlainObject(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  const proto = Object.getPrototypeOf(val);
+  return proto === Object.prototype || proto === null;
+}
+
+function sanitizeValue(value, seen = new WeakSet(), depth = 0) {
+  if (depth > 12) return undefined;
+  if (value === null || value === undefined) return value;
+
+  const t = typeof value;
+  if (t === 'string' || t === 'number' || t === 'boolean') {
+    return value;
+  }
+  if (t === 'function' || t === 'symbol' || t === 'bigint') {
+    return undefined;
+  }
+
+  if (typeof value === 'object') {
+    if (seen.has(value)) return undefined;
+    seen.add(value);
+
+    if (Array.isArray(value)) {
+      const out = [];
+      for (let i = 0; i < value.length; i++) {
+        const clean = sanitizeValue(value[i], seen, depth + 1);
+        if (clean !== undefined) out.push(clean);
+      }
+      return out;
+    }
+
+    if (!isPlainObject(value)) {
+      return undefined;
+    }
+
+    const out = Object.create(null);
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (PROTO_POLLUTION_KEYS.has(k)) continue;
+      const clean = sanitizeValue(value[k], seen, depth + 1);
+      if (clean !== undefined) {
+        out[k] = clean;
+      }
+    }
+    return out;
+  }
+
+  return undefined;
+}
+
+function applyAllowAndSchema(obj, options = {}) {
+  if (!obj || typeof obj !== 'object') return Object.create(null);
+
+  let source = obj;
+  if (Array.isArray(options.allow)) {
+    const allowed = new Set(options.allow);
+    const picked = Object.create(null);
+    for (const k of Object.keys(source)) {
+      if (allowed.has(k)) {
+        picked[k] = source[k];
+      }
+    }
+    source = picked;
+  }
+
+  if (options.schema && typeof options.schema.parse === 'function') {
+    source = options.schema.parse(source);
+  }
+
+  return sanitizeValue(source) || Object.create(null);
+}
+
+function deepFreeze(obj, seen = new WeakSet()) {
+  if (!obj || typeof obj !== 'object' || seen.has(obj)) return obj;
+  seen.add(obj);
+  const keys = Object.keys(obj);
+  for (let i = 0; i < keys.length; i++) {
+    deepFreeze(obj[keys[i]], seen);
+  }
+  return Object.freeze(obj);
+}
+
+function parseQueryString(search) {
+  const out = Object.create(null);
+  if (!search || typeof search !== 'string') return out;
+  const clean = search.startsWith('?') ? search.slice(1) : search;
+  if (!clean) return out;
+  const pairs = clean.split('&');
+  for (let i = 0; i < pairs.length; i++) {
+    const part = pairs[i];
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    const rawKey = eq === -1 ? part : part.slice(0, eq);
+    const rawVal = eq === -1 ? '' : part.slice(eq + 1);
+    try {
+      const k = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+      if (PROTO_POLLUTION_KEYS.has(k)) continue;
+      out[k] = decodeURIComponent(rawVal.replace(/\+/g, ' '));
+    } catch (_e) {
+      // Ignore malformed URI components
+    }
+  }
+  return out;
+}
+
+function readDomClientContext(root) {
+  const doc =
+    root && root.nodeType === 9
+      ? root
+      : (root && root.ownerDocument) || (typeof document !== 'undefined' ? document : null);
+  if (!doc || typeof doc.getElementById !== 'function') return null;
+
+  const el = doc.getElementById(CONTEXT_ELEMENT_ID);
+  if (!el || !el.textContent) return null;
+
+  try {
+    const parsed = JSON.parse(el.textContent);
+    return isPlainObject(parsed) ? sanitizeValue(parsed) : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function resolveBrowserRoute(root, domRoute) {
+  const doc =
+    root && root.nodeType === 9
+      ? root
+      : (root && root.ownerDocument) || (typeof document !== 'undefined' ? document : null);
+  const win = (doc && doc.defaultView) || (typeof window !== 'undefined' ? window : null);
+  const loc = win && win.location ? win.location : null;
+
+  const basePath = (domRoute && typeof domRoute.path === 'string' && domRoute.path) || (loc && loc.pathname) || '/';
+  const pattern = (domRoute && typeof domRoute.pattern === 'string' && domRoute.pattern) || basePath;
+  const params = (domRoute && isPlainObject(domRoute.params) && domRoute.params) || Object.create(null);
+  const query =
+    (domRoute && isPlainObject(domRoute.query) && domRoute.query) ||
+    parseQueryString(loc ? loc.search : '');
+
+  return {
+    path: basePath,
+    pattern,
+    params,
+    query,
+  };
+}
+
+function getByDotPath(obj, key, fallback = undefined) {
+  if (!obj || typeof key !== 'string' || !key) return fallback;
+  if (PROTO_POLLUTION_KEYS.has(key)) return fallback;
+  if (Object.prototype.hasOwnProperty.call(obj, key)) {
+    return obj[key];
+  }
+  const parts = key.split('.');
+  let cur = obj;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (PROTO_POLLUTION_KEYS.has(part) || !cur || typeof cur !== 'object' || !(part in cur)) {
+      return fallback;
+    }
+    cur = cur[part];
+  }
+  return cur === undefined ? fallback : cur;
+}
+
+/**
+ * Create a mutable-builder -> frozen-snapshot client context store.
+ */
+function createClientContextStore(options = {}) {
+  const domPayload = readDomClientContext(options.root);
+  const domRoute = domPayload && isPlainObject(domPayload.route) ? domPayload.route : null;
+  const initialRoute = resolveBrowserRoute(
+    options.root,
+    isPlainObject(options.route) ? { ...domRoute, ...options.route } : domRoute
+  );
+
+  const data = Object.create(null);
+  const mergeIntoData = (src, filterOpts = {}) => {
+    const clean = applyAllowAndSchema(src, filterOpts);
+    for (const k of Object.keys(clean)) {
+      if (k === 'route' && domPayload && src === domPayload) continue;
+      data[k] = clean[k];
+    }
+  };
+
+  const filterOpts = { allow: options.allow, schema: options.schema };
+  if (domPayload) mergeIntoData(domPayload, filterOpts);
+  if (isPlainObject(options.context)) mergeIntoData(options.context, filterOpts);
+  if (isPlainObject(options.provide)) mergeIntoData(options.provide, filterOpts);
+
+  let frozenContext = deepFreeze({ ...data });
+  const frozenRoute = deepFreeze(initialRoute);
+
+  return {
+    get route() {
+      return frozenRoute;
+    },
+    get context() {
+      return frozenContext;
+    },
+    inject(key, fallback = undefined) {
+      if (key === 'route') return frozenRoute;
+      return getByDotPath(frozenContext, key, fallback);
+    },
+    provide(keyOrMap, value) {
+      if (typeof keyOrMap === 'string') {
+        if (!keyOrMap || PROTO_POLLUTION_KEYS.has(keyOrMap)) {
+          return frozenContext;
+        }
+        const clean = sanitizeValue(value);
+        if (clean !== undefined) {
+          data[keyOrMap] = clean;
+          frozenContext = deepFreeze({ ...data });
+        }
+      } else if (isPlainObject(keyOrMap)) {
+        mergeIntoData(keyOrMap, filterOpts);
+        frozenContext = deepFreeze({ ...data });
+      }
+      return frozenContext;
+    },
+  };
+}
+
+/**
+ * Escape JSON safely for embedding inside `<script type="application/json">`.
+ */
+function escapeJsonForHtml(payload) {
+  return JSON.stringify(payload)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+/**
+ * Build an HTML `<script type="application/json" id="__webspresso_context__">` tag for SSR templates.
+ */
+function renderClientContextTag(payload = {}, options = {}) {
+  const clean = applyAllowAndSchema(payload, options);
+  return `<script type="application/json" id="${CONTEXT_ELEMENT_ID}">${escapeJsonForHtml(clean)}</script>`;
+}
+
+module.exports = {
+  CONTEXT_ELEMENT_ID,
+  createClientContextStore,
+  readDomClientContext,
+  renderClientContextTag,
+  sanitizeValue,
+  deepFreeze,
+};
 
 },
     "../../core/client": function(module, exports, require) {
@@ -18371,19 +19093,26 @@ exports.default = (0, client_1.defineController)({
                 return '';
             return `Completion: ${data.percentCompleted}% (${data.completed}/${data.total}) • Top Category: ${data.topCategory}`;
         },
+        insightsStatusLabel: ({ tasks }) => {
+            if (tasks.insights?.loading)
+                return 'Loading initial insights...';
+            if (tasks.insights?.refreshing)
+                return 'Refreshing insights in background...';
+            return '';
+        },
         insightsErrorText: ({ tasks }) => {
             const err = tasks.insights?.error;
             return err && err.message ? err.message : '';
         },
     },
     tasks: {
-        insights: ({ api }) => ({
-            run: (category) => api.get('/api/todos/insights', category ? { query: { category } } : undefined),
-            concurrency: 'latest',
+        insights: {
+            get: '/api/todos/insights',
+            query: (_ctx, category) => (category ? { category } : undefined),
             staleTime: '10s',
             refetchOnWindowFocus: true,
             refetchOnReconnect: true,
-        }),
+        },
     },
     connect({ forms, state, el }) {
         const createForm = forms.get('create-todo', {

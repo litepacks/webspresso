@@ -181,7 +181,7 @@ function createActiveDebugger(options = {}) {
     },
 
     // --- Causal chain: mutation -> invalidation -> refresh -> patch ---
-    startCausalChain({ method, url, requestId, tags }) {
+    startCausalChain({ method, url, requestId, tags, status }) {
       const chainId = `chain_${++chainSeq}_${Date.now()}`;
       const chain = {
         chainId,
@@ -190,6 +190,8 @@ function createActiveDebugger(options = {}) {
           requestId: requestId || null,
           method: String(method || 'POST').toUpperCase(),
           url: url || null,
+          httpStatus: isNumber(status) ? status : null,
+          ok: true,
           completedAt: Date.now(),
         },
         invalidation: {
@@ -198,6 +200,7 @@ function createActiveDebugger(options = {}) {
         },
         refresh: null,
         patch: null,
+        ownershipWarnings: [],
       };
       causalChains.set(chainId, chain);
       if (causalChains.size > maxEvents) {
@@ -213,10 +216,26 @@ function createActiveDebugger(options = {}) {
       return chainId;
     },
 
-    recordChainRefresh(chainId, { fragmentIds, status, loadMs, renderMs, totalServerMs, error }) {
+    recordChainRefresh(
+      chainId,
+      {
+        fragmentIds,
+        matchedFragments,
+        skippedFragments,
+        activeFragmentTags,
+        status,
+        loadMs,
+        renderMs,
+        totalServerMs,
+        error,
+      }
+    ) {
       const chain = chainId ? causalChains.get(chainId) : null;
       const refreshData = {
         fragmentIds: isArray(fragmentIds) ? [...fragmentIds] : [],
+        matchedFragments: isArray(matchedFragments) ? [...matchedFragments] : [],
+        skippedFragments: isArray(skippedFragments) ? [...skippedFragments] : [],
+        activeFragmentTags: isArray(activeFragmentTags) ? [...activeFragmentTags] : [],
         status: status || 'ok',
         loadMs: isNumber(loadMs) ? loadMs : null,
         renderMs: isNumber(renderMs) ? renderMs : null,
@@ -228,6 +247,22 @@ function createActiveDebugger(options = {}) {
         chain.refresh = refreshData;
       }
       pushEvent('chain:refresh', { chainId: chainId || null, ...refreshData });
+    },
+
+    recordChainConflict(chainId, conflict) {
+      const chain = chainId ? causalChains.get(chainId) : null;
+      const entry = {
+        fragmentName: conflict && conflict.fragmentName ? conflict.fragmentName : null,
+        instanceId: conflict && conflict.instanceId ? conflict.instanceId : null,
+        reason: conflict && conflict.reason ? conflict.reason : 'ownership-conflict',
+        attributes: isArray(conflict && conflict.attributes) ? [...conflict.attributes] : [],
+        timestamp: Date.now(),
+      };
+      if (chain) {
+        if (!isArray(chain.ownershipWarnings)) chain.ownershipWarnings = [];
+        chain.ownershipWarnings.push(entry);
+      }
+      pushEvent('chain:ownership-conflict', { chainId: chainId || null, ...entry });
     },
 
     recordChainPatch(chainId, { instanceId, fragmentName, patchMs, loadMs, renderMs }) {
@@ -365,6 +400,9 @@ function createClientDebugger(options = {}) {
       },
       recordChainPatch(id, args) {
         if (activeInstance) activeInstance.recordChainPatch(id, args);
+      },
+      recordChainConflict(id, args) {
+        if (activeInstance) activeInstance.recordChainConflict(id, args);
       },
       recordEvent(t, d) {
         return activeInstance ? activeInstance.recordEvent(t, d) : null;

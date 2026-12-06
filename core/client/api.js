@@ -753,6 +753,7 @@ function createApiClient(config = {}) {
     config.fetch || (isFn(globalThis.fetch) ? globalThis.fetch.bind(globalThis) : null);
   const baseUrl = config.baseUrl ? trimTrailingSlashes(String(config.baseUrl)) : '';
   const lifecycleSignal = config.lifecycleSignal || null;
+  const getTaskSignal = isFn(config.getTaskSignal) ? config.getTaskSignal : null;
   const isConnected = isFn(config.isConnected) ? config.isConnected : () => true;
   const debug = config.debug || null;
   const onInvalidate = isFn(config.onInvalidate) ? config.onInvalidate : null;
@@ -786,6 +787,10 @@ function createApiClient(config = {}) {
 
     const upperMethod = String(method || 'GET').toUpperCase();
     const policy = resolvePolicy(options.policy || options.concurrency);
+    const callerSignal = options.signal || (getTaskSignal ? getTaskSignal() : null);
+    const effectiveOptions = callerSignal && callerSignal !== options.signal
+      ? { ...options, signal: callerSignal }
+      : options;
     const requestUrl = buildRequestUrl(
       baseUrl ? `${baseUrl}${urlTemplate}` : urlTemplate,
       options.params,
@@ -854,7 +859,7 @@ function createApiClient(config = {}) {
             attempt <= retryConfig.count &&
             isConnected() &&
             (!lifecycleSignal || !lifecycleSignal.aborted) &&
-            (!options.signal || !options.signal.aborted) &&
+            (!effectiveOptions.signal || !effectiveOptions.signal.aborted) &&
             isRetryableError(err, retryConfig.statusCodes);
 
           if (!canRetry) {
@@ -881,7 +886,7 @@ function createApiClient(config = {}) {
             });
           }
 
-          const activeSignals = [options.signal, lifecycleSignal].filter(Boolean);
+          const activeSignals = [effectiveOptions.signal, lifecycleSignal].filter(Boolean);
           try {
             await abortableSleep(delayMs, activeSignals);
           } catch (_sleepErr) {
@@ -906,7 +911,7 @@ function createApiClient(config = {}) {
         .catch(() => {})
         .then(() =>
           executeWithRetry((subReqId) =>
-            runSingleRequest(upperMethod, requestUrl, body, options, requestKey, subReqId, 'queue')
+            runSingleRequest(upperMethod, requestUrl, body, effectiveOptions, requestKey, subReqId, 'queue')
           )
         );
       const tailPromise = nextTask
@@ -921,7 +926,7 @@ function createApiClient(config = {}) {
     }
 
     return executeWithRetry((subReqId) =>
-      runSingleRequest(upperMethod, requestUrl, body, options, requestKey, subReqId, policy)
+      runSingleRequest(upperMethod, requestUrl, body, effectiveOptions, requestKey, subReqId, policy)
     );
   }
 
@@ -1322,6 +1327,7 @@ function createApiClient(config = {}) {
               url: requestUrl,
               requestId,
               tags: invalidate,
+              status,
             })
           : null;
 

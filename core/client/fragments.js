@@ -929,6 +929,18 @@ function createFragmentCoordinator(options = {}) {
     }
 
     if (debug) {
+      if (isFn(debug.recordChainConflict) && inst.el && isFn(inst.el.getAttribute)) {
+        const ownershipAttrs = ['data-w-text', 'data-w-html', 'data-w-model', 'data-w-show'];
+        const foundAttrs = ownershipAttrs.filter((attr) => inst.el.hasAttribute(attr));
+        if (foundAttrs.length > 0) {
+          debug.recordChainConflict(chainId, {
+            fragmentName: inst.name,
+            instanceId: inst.instanceId,
+            reason: 'client-directive-on-fragment-root',
+            attributes: foundAttrs,
+          });
+        }
+      }
       debug.recordChainPatch(chainId, {
         instanceId: inst.instanceId,
         fragmentName: inst.name,
@@ -1281,6 +1293,7 @@ function createFragmentCoordinator(options = {}) {
       if (debug) {
         debug.recordChainRefresh(cid, {
           fragmentIds: refreshedIds,
+          matchedFragments: targets.map((t) => ({ name: t.name, instanceId: t.instanceId })),
           status: batchErrors.length > 0 ? (refreshedIds.length > 0 ? 'partial-error' : 'error') : allSuperseded ? 'superseded' : 'ok',
           error: batchErrors[0] || null,
           loadMs: totalLoadMs,
@@ -1355,6 +1368,7 @@ function createFragmentCoordinator(options = {}) {
 
     // Find all mounted fragment instances whose `dependsOn` intersects `tagsToFlush`
     const matchingInstances = [];
+    const skippedLazyFragments = [];
     for (const inst of instances.values()) {
       let matched = false;
       for (const tag of tagsToFlush) {
@@ -1367,6 +1381,7 @@ function createFragmentCoordinator(options = {}) {
         if (inst.lazy && inst.lazyState === 'idle') {
           // Do not fetch off-screen unloaded lazy fragments on invalidation; mark stale for when visible
           inst.staleWhileUnloaded = true;
+          skippedLazyFragments.push({ name: inst.name, instanceId: inst.instanceId, reason: 'lazy-idle' });
         } else {
           matchingInstances.push(inst);
         }
@@ -1375,10 +1390,17 @@ function createFragmentCoordinator(options = {}) {
 
     // If no active fragment on the open page matches, send ZERO network requests!
     if (matchingInstances.length === 0) {
+      const activeTagSet = new Set();
+      for (const inst of instances.values()) {
+        for (const t of inst.dependsOn) activeTagSet.add(t);
+      }
       for (const cid of chainsToFlush) {
         if (debug) {
           debug.recordChainRefresh(cid, {
             fragmentIds: [],
+            matchedFragments: [],
+            skippedFragments: skippedLazyFragments,
+            activeFragmentTags: Array.from(activeTagSet),
             status: 'skipped-no-matching-fragment',
           });
         }

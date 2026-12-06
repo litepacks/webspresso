@@ -44,6 +44,8 @@ function buildBrowserDemoBundle(rootDir) {
     './controller': path.join(repoRoot, 'core/client/controller.js'),
     './fragments': path.join(repoRoot, 'core/client/fragments.js'),
     './debug': path.join(repoRoot, 'core/client/debug.js'),
+    './sync': path.join(repoRoot, 'core/client/sync.js'),
+    './context': path.join(repoRoot, 'core/client/context.js'),
     '../../core/client': path.join(repoRoot, 'core/client/index.js'),
     '../../../core/client': path.join(repoRoot, 'core/client/index.js'),
     '../../index': path.join(repoRoot, 'core/client/index.js'),
@@ -78,6 +80,7 @@ function buildBrowserDemoBundle(rootDir) {
   }
 
   const bundleSource = `(function() {
+  var process = (typeof globalThis !== 'undefined' && globalThis.process) || { env: { NODE_ENV: 'development' } };
   var modules = {
     ${compiledModules.join(',\n    ')}
   };

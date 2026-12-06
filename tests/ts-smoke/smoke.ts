@@ -302,16 +302,30 @@ const sampleController = defineController({
   }),
   computed: {
     titleLength: ({ state }) => state.draft.title.length,
+    isShortLoading: ({ tasks }) => tasks.shortInsights.loading,
   },
   tasks: {
     loadData: ({ api }) => ({
       run: () => api.get('/api/test'),
       concurrency: 'latest',
     }),
+    shortInsights: {
+      get: '/api/test',
+      query: ({ state }) => ({ q: state.draft.title }),
+      staleTime: '10s',
+      refetchOnMount: true,
+      refetchOnWindowFocus: true,
+    },
   },
-  connect({ state, forms }) {
+  connect({ state, forms, tasks }) {
     const _len: number = state.titleLength;
+    const _isLoading: boolean = tasks.shortInsights.loading;
+    const _isRefreshing: boolean = tasks.shortInsights.refreshing;
+    const _sig: AbortSignal | null = tasks.shortInsights.signal;
     void _len;
+    void _isLoading;
+    void _isRefreshing;
+    void _sig;
     const form = forms.get('test');
     if (form) form.clearErrors();
   },
@@ -324,6 +338,7 @@ const sampleController = defineController({
       const res = await api.get('/api/test');
       void res;
       if (tasks.loadData) await tasks.loadData.run();
+      await tasks.shortInsights.run();
       if (actionEl) {
         actionEl.getAttribute('data-id');
         actionEl.data('id');

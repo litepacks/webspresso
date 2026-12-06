@@ -141,6 +141,7 @@ const NOOP_DEBUGGER = Object.freeze({
   },
   recordChainRefresh() {},
   recordChainPatch() {},
+  recordChainConflict() {},
   recordEvent() {},
   trackLog() {},
   getSnapshot() {

@@ -6481,6 +6481,9 @@ export interface ClientTaskStateSyncOptions<TState extends Record<string, any> =
 
 export interface ClientTask<TData = any, TArgs extends unknown[] = any[]> {
   readonly pending: boolean;
+  readonly loading: boolean;
+  readonly refreshing: boolean;
+  readonly signal: AbortSignal | null;
   readonly status: ClientRequestStatus;
   readonly data: TData | null;
   readonly error: ClientRequestError | Error | null;
@@ -7082,8 +7085,26 @@ export interface ControllerContext<
 
 export type ControllerComputedGetter<
   TState extends Record<string, any> = Record<string, any>,
-  TResult = any
-> = (ctx: { state: Readonly<TState>; el: HTMLElement; tasks: Record<string, ClientTask> }) => TResult;
+  TResult = any,
+  TTasks extends Record<string, ClientTask> = Record<string, ClientTask>
+> = (ctx: { state: Readonly<TState>; el: HTMLElement; tasks: TTasks }) => TResult;
+
+export interface ClientTaskGetShorthand<
+  P extends string = string,
+  TState extends Record<string, any> = Record<string, any>,
+  TServices = AppClientServices,
+  TQuery = P extends keyof AppApiRouteMap['GET'] ? AppApiRouteMap['GET'][P]['input']['query'] : Record<string, unknown>,
+  TParams = P extends keyof AppApiRouteMap['GET'] ? AppApiRouteMap['GET'][P]['input']['params'] : Record<string, string | number>
+> extends ClientTaskOptions {
+  get: P | ((ctx: ControllerContext<TState, Record<string, ClientTask>, TServices>, ...args: any[]) => string);
+  query?: TQuery | ((ctx: ControllerContext<TState, Record<string, ClientTask>, TServices>, ...args: any[]) => TQuery);
+  params?: TParams | ((ctx: ControllerContext<TState, Record<string, ClientTask>, TServices>, ...args: any[]) => TParams);
+  headers?: Record<string, string>;
+  timeout?: number;
+  retry?: number | ClientRetryOptions;
+  raw?: boolean;
+  credentials?: RequestCredentials;
+}
 
 export type ControllerTaskFactory<
   TState extends Record<string, any> = Record<string, any>,
@@ -7092,8 +7113,46 @@ export type ControllerTaskFactory<
 > =
   | ((
       ctx: ControllerContext<TState, Record<string, ClientTask>, TServices>
-    ) => ClientTask<TData> | ({ run: (...args: any[]) => Promise<TData> } & ClientTaskOptions))
-  | ({ run: (...args: any[]) => Promise<TData> } & ClientTaskOptions);
+    ) =>
+      | ClientTask<TData>
+      | ({ run: (...args: any[]) => Promise<TData> } & ClientTaskOptions)
+      | ((...args: any[]) => Promise<TData>))
+  | ({ run: (...args: any[]) => Promise<TData> } & ClientTaskOptions)
+  | (ClientTaskOptions & {
+      get: string | ((ctx: ControllerContext<TState, Record<string, ClientTask>, TServices>, ...args: any[]) => string);
+      query?:
+        | Record<string, unknown>
+        | ((ctx: ControllerContext<TState, Record<string, ClientTask>, TServices>, ...args: any[]) => Record<string, unknown>);
+      params?:
+        | Record<string, string | number>
+        | ((ctx: ControllerContext<TState, Record<string, ClientTask>, TServices>, ...args: any[]) => Record<string, string | number>);
+      headers?: Record<string, string>;
+      timeout?: number;
+      retry?: number | ClientRetryOptions;
+      raw?: boolean;
+      credentials?: RequestCredentials;
+    });
+
+export type InferControllerTask<T> =
+  T extends { get: infer P extends string }
+    ? ClientTask<P extends keyof AppApiRouteMap['GET'] ? AppApiRouteMap['GET'][P]['response'] : unknown>
+    : T extends { get: (...args: any[]) => string }
+      ? ClientTask<unknown>
+      : T extends (...args: any[]) => infer R
+        ? R extends ClientTask<infer D, infer A>
+          ? ClientTask<D, A>
+          : R extends { run: (...args: infer A) => Promise<infer D> }
+            ? ClientTask<D, A>
+            : R extends (...args: infer A) => Promise<infer D>
+              ? ClientTask<D, A>
+              : ClientTask
+        : T extends { run: (...args: infer A) => Promise<infer D> }
+          ? ClientTask<D, A>
+          : ClientTask;
+
+export type ResolvedControllerTasks<TTasks extends Record<string, any>> = {
+  [K in keyof TTasks]: InferControllerTask<TTasks[K]>;
+};
 
 export interface ControllerElement extends HTMLElement {
   data(): Record<string, unknown>;
@@ -7114,8 +7173,15 @@ export type ControllerActionHandler<
 
 export interface ControllerDefinition<
   TState extends Record<string, any> = Record<string, any>,
-  TComputed extends Record<string, ControllerComputedGetter<TState>> = Record<string, ControllerComputedGetter<TState>>,
-  TTasks extends Record<string, ControllerTaskFactory<TState, any, TServices>> = Record<string, ControllerTaskFactory<TState, any, any>>,
+  TComputed extends Record<
+    string,
+    ControllerComputedGetter<
+      TState,
+      any,
+      ResolvedControllerTasks<[TTasks][TTasks extends any ? 0 : never]>
+    >
+  > = Record<string, ControllerComputedGetter<TState>>,
+  TTasks extends Record<string, ControllerTaskFactory<[TState][TState extends any ? 0 : never], any, [TServices][TServices extends any ? 0 : never]>> = Record<string, ControllerTaskFactory<TState, any, any>>,
   TServices = AppClientServices
 > {
   name?: string;
@@ -7125,21 +7191,21 @@ export interface ControllerDefinition<
   connect?: (
     ctx: ControllerContext<
       [TState][TState extends any ? 0 : never] & { readonly [K in keyof TComputed]: ReturnType<TComputed[K]> },
-      Record<string, ClientTask>,
+      ResolvedControllerTasks<TTasks>,
       TServices
     >
   ) => void | (() => void);
   disconnect?: (
     ctx: ControllerContext<
       [TState][TState extends any ? 0 : never] & { readonly [K in keyof TComputed]: ReturnType<TComputed[K]> },
-      Record<string, ClientTask>,
+      ResolvedControllerTasks<TTasks>,
       TServices
     >
   ) => void;
   beforePatch?: (
     ctx: ControllerContext<
       [TState][TState extends any ? 0 : never] & { readonly [K in keyof TComputed]: ReturnType<TComputed[K]> },
-      Record<string, ClientTask>,
+      ResolvedControllerTasks<TTasks>,
       TServices
     >,
     meta: FragmentPatchHookMeta
@@ -7147,14 +7213,14 @@ export interface ControllerDefinition<
   afterPatch?: (
     ctx: ControllerContext<
       [TState][TState extends any ? 0 : never] & { readonly [K in keyof TComputed]: ReturnType<TComputed[K]> },
-      Record<string, ClientTask>,
+      ResolvedControllerTasks<TTasks>,
       TServices
     >,
     meta: FragmentPatchHookMeta
   ) => void | Promise<void>;
   onError?: ControllerErrorHandler<
     [TState][TState extends any ? 0 : never] & { readonly [K in keyof TComputed]: ReturnType<TComputed[K]> },
-    Record<string, ClientTask>,
+    ResolvedControllerTasks<TTasks>,
     TServices
   >;
   persist?: ControllerPersistConfig<TState> | (keyof TState & string)[] | 'local' | 'session' | null;
@@ -7162,7 +7228,7 @@ export interface ControllerDefinition<
   actions?: {
     [actionName: string]: ControllerActionHandler<
       [TState][TState extends any ? 0 : never] & { readonly [K in keyof TComputed]: ReturnType<TComputed[K]> },
-      Record<string, ClientTask>,
+      ResolvedControllerTasks<TTasks>,
       TServices
     >;
   };
@@ -7170,8 +7236,15 @@ export interface ControllerDefinition<
 
 export function defineController<
   TState extends Record<string, any> = Record<string, any>,
-  TComputed extends Record<string, ControllerComputedGetter<TState>> = Record<string, ControllerComputedGetter<TState>>,
-  TTasks extends Record<string, ControllerTaskFactory<TState, any, TServices>> = Record<string, ControllerTaskFactory<TState, any, any>>,
+  TComputed extends Record<
+    string,
+    ControllerComputedGetter<
+      TState,
+      any,
+      ResolvedControllerTasks<[TTasks][TTasks extends any ? 0 : never]>
+    >
+  > = Record<string, ControllerComputedGetter<TState>>,
+  TTasks extends Record<string, ControllerTaskFactory<[TState][TState extends any ? 0 : never], any, [TServices][TServices extends any ? 0 : never]>> = Record<string, ControllerTaskFactory<TState, any, any>>,
   TServices = AppClientServices
 >(
   definition: ControllerDefinition<TState, TComputed, TTasks, TServices>

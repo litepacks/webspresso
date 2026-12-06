@@ -717,16 +717,66 @@ function mountDevtool(runtime, options = {}) {
           causalChains.length > 0
             ? `
           <div style="margin-bottom:14px;">
-            <div style="font-size:11px;font-weight:700;color:#a78bfa;margin-bottom:6px;">CAUSAL CHAINS (MUTATION ➔ REFRESH ➔ PATCH)</div>
+            <div style="font-size:11px;font-weight:700;color:#a78bfa;margin-bottom:6px;">CAUSAL CHAINS (MUTATION ➔ INVALIDATION ➔ REFRESH ➔ PATCH)</div>
             ${causalChains
-              .map(
-                (c) => `
-              <div class="ws-card" style="padding:10px;margin-bottom:6px;">
-                <div style="font-weight:600;color:#f4f4f5;font-size:11px;">Chain: ${escapeHtml(c.chainId)}</div>
-                <div class="ws-code-block" style="margin-top:4px;padding:6px;">${formatJsonHtml(c)}</div>
+              .slice(-8)
+              .reverse()
+              .map((c) => {
+                const mut = c.mutation || {};
+                const tags = (c.invalidation && c.invalidation.tags) || [];
+                const ref = c.refresh || null;
+                const patches = Array.isArray(c.patch) ? c.patch : [];
+                const warnings = Array.isArray(c.ownershipWarnings) ? c.ownershipWarnings : [];
+                const matched = (ref && Array.isArray(ref.matchedFragments) ? ref.matchedFragments : []);
+                const noMatch = ref && ref.status === 'skipped-no-matching-fragment';
+                const refError = ref && ref.error ? ref.error : null;
+                const activeTags = (ref && Array.isArray(ref.activeFragmentTags) ? ref.activeFragmentTags : []);
+                const skippedLazy = (ref && Array.isArray(ref.skippedFragments) ? ref.skippedFragments : []);
+                return `
+              <div class="ws-card" style="padding:10px;margin-bottom:6px;font-size:11px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <span>
+                    <span class="ws-badge ws-badge-${mut.ok === false ? 'danger' : 'success'}">${escapeHtml(mut.method || 'POST')} ${escapeHtml(mut.httpStatus || '')}</span>
+                    <strong style="color:#f4f4f5;margin-left:6px;">${escapeHtml(mut.url || '')}</strong>
+                  </span>
+                  <span style="font-size:10px;color:#71717a;">${escapeHtml(c.chainId)}</span>
+                </div>
+                <div style="color:#d4d4d8;margin-bottom:3px;">
+                  Invalidate tags: <code>${escapeHtml(tags.join(', ') || 'none')}</code>
+                </div>
+                ${
+                  noMatch
+                    ? `<div style="color:#fbbf24;background:rgba(251,191,36,0.1);padding:4px 6px;border-radius:4px;margin:4px 0;">
+                        No active fragment matched [${escapeHtml(tags.join(', '))}].
+                        ${activeTags.length > 0 ? `Active dependsOn tags: <code>${escapeHtml(activeTags.join(', '))}</code>.` : 'No dependsOn tags active on page.'}
+                        ${skippedLazy.length > 0 ? `Deferred lazy fragments: ${escapeHtml(skippedLazy.map((s) => s.name || s.instanceId).join(', '))}.` : ''}
+                      </div>`
+                    : `<div style="color:#d4d4d8;margin-bottom:3px;">
+                        Matched fragments: ${matched.length > 0 ? matched.map((m) => `<code>${escapeHtml(m.name || m.instanceId)}</code>`).join(', ') : (ref ? escapeHtml((ref.fragmentIds || []).join(', ') || 'pending') : 'pending...')}
+                      </div>`
+                }
+                ${
+                  refError
+                    ? `<div style="color:#fb7185;background:rgba(251,113,133,0.1);padding:4px 6px;border-radius:4px;margin:4px 0;">
+                        Refresh error (mutation succeeded): ${escapeHtml(refError)}
+                      </div>`
+                    : ''
+                }
+                ${
+                  patches.length > 0
+                    ? `<div style="color:#34d399;">Patched: ${patches.map((p) => `${escapeHtml(p.fragmentName || p.instanceId)} (${escapeHtml(p.patchMs)}ms)`).join(', ')}</div>`
+                    : ''
+                }
+                ${
+                  warnings.length > 0
+                    ? `<div style="color:#fbbf24;background:rgba(251,191,36,0.12);padding:4px 6px;border-radius:4px;margin-top:4px;">
+                        Ownership conflict warning: ${warnings.map((w) => `${escapeHtml(w.fragmentName || w.instanceId)} has [${escapeHtml((w.attributes || []).join(', '))}]`).join('; ')}
+                      </div>`
+                    : ''
+                }
               </div>
-            `
-              )
+            `;
+              })
               .join('')}
           </div>
         `

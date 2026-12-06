@@ -283,14 +283,22 @@ async selectTodoForEdit({ state, forms, api }, _event, actionEl) {
 
 ## 8. Lifecycle-Bound Async Tasks (`tasks`)
 
-Centralize `loading`, `error`, `data`, stale response guards, and abort controllers into a declarative task:
+Centralize `loading`, `refreshing`, `pending`, `error`, `data`, stale response guards, and `AbortSignal` cancellation into a declarative task:
 
 ```ts
 export default defineController({
   tasks: {
-    insights: ({ api }) => ({
-      run: () => api.get('/api/todos/insights'),
-      concurrency: 'latest', // 'latest' | 'drop' | 'queue' | 'parallel'
+    // Shorthand for GET queries (evaluates dynamic query/params at run() time):
+    insights: {
+      get: '/api/todos/insights',
+      staleTime: '10s',
+      refetchOnMount: true,
+      refetchOnWindowFocus: true,
+    },
+    // Function form for mutations or custom multi-step flows:
+    saveItem: ({ api }) => ({
+      run: (payload: { title: string }) => api.post('/api/todos', payload),
+      concurrency: 'latest', // 'latest' (default) | 'drop' | 'queue' | 'parallel'
     }),
   },
   computed: {
@@ -306,8 +314,10 @@ export default defineController({
 ```
 
 ### Task Invariants:
-- Exposes reactive signals: `pending`, `running`, `data`, `error`, `stale`, `run()`, `cancel()`, `dispose()`.
-- HTML template binding: `data-w-disabled="tasks.insights.pending"`, `data-w-show="hasInsights"`.
+- Exposes reactive signals: `pending`, `loading` (`pending && !hasLoaded`), `refreshing` (`pending && hasLoaded`), `data`, `error`, `stale`, `signal`, `run()`, `cancel()`, `reset()`, `dispose()`.
+- `hasLoaded` tracks whether any run has succeeded (not `data` truthiness), so `null`, `undefined`, `false`, `0`, or `[]` responses accurately transition from `loading` to `refreshing` on subsequent runs.
+- `ctx.api.*` calls invoked synchronously inside `run()` automatically inherit the task's `AbortSignal`, so `task.cancel()` and `'latest'` superseding abort the underlying `fetch()`.
+- HTML template binding: `data-w-disabled="tasks.insights.pending"`, `data-w-show="tasks.insights.loading"`, `data-w-show="tasks.insights.refreshing"`.
 - Older request completing never prematurely clears `pending` of a newer running request.
 - Automatically disposed on controller unmount.
 

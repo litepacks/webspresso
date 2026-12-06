@@ -16,8 +16,14 @@ module.exports = defineApi({
       notes: z.string().trim().max(500).optional().default(''),
     }),
   }),
-  async handler(req) {
+  async handler(req, res) {
     const created = createTodo(req.input.body);
+    const isAjax =
+      req.headers['x-requested-with'] === 'XMLHttpRequest' ||
+      (req.headers.accept && req.headers.accept.includes('application/json'));
+    if (!isAjax && req.headers.accept && req.headers.accept.includes('text/html')) {
+      return res.redirect(303, '/todos');
+    }
     return apiResult(created, {
       status: 201,
       invalidate: ['todos'],
