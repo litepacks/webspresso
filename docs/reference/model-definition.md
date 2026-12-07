@@ -22,6 +22,8 @@ description: defineModel and zdb column builder API, relations, scopes, soft del
 | **`softDelete`** | `boolean \| { column?: string }` | `false` | Enable soft delete scoping (`deletedAt`). |
 | **`hidden`** | `string[]` | `[]` | Field names to automatically exclude from JSON serialization. |
 | **`cache`** | `boolean \| 'auto' \| 'smart'` | `false` | Enable query-level caching for model reads. |
+| **`optimisticLock`** | `boolean \| { column?: string }` | `false` | Enable version-based optimistic locking (`OptimisticLockError` on conflict). |
+| **`versionColumn`** | `string` | `'version'` | Custom version column name when `optimisticLock` is enabled. |
 | **`queryLimits`** | `QueryLimitsConfig` | `{}` | Maximum allowed query limits and includes for DoS protection. |
 
 ---
@@ -51,5 +53,9 @@ description: defineModel and zdb column builder API, relations, scopes, soft del
 | **`create()`** | `(data: DeepPartial<T>) => Promise<T>` | Insert a new record. |
 | **`update()`** | `(id: number \| string, data: DeepPartial<T>) => Promise<T>` | Update existing record. |
 | **`delete()`** | `(id: number \| string) => Promise<boolean>` | Delete record (or soft delete if enabled). |
-| **`paginate()`** | `(opts: PaginationOptions) => Promise<PaginatedResult<T>>` | Perform paginated query with metadata. |
-| **`query()`** | `() => Knex.QueryBuilder` | Access underlying Knex query builder bound to ambient transaction. |
+| **`increment()` / `decrement()`** | `(id, column, amount?) => Promise<T \| null>` | Atomically increment or decrement a numeric column. |
+| **`findOrCreate()`** | `(conditions, defaults?) => Promise<T>` | Find matching record or create it safely on race. |
+| **`updateOrCreate()`** | `(conditions, values?) => Promise<T>` | Update matching record or create a new one. |
+| **`exists()`** | `(conditions?) => Promise<boolean>` | Fast existence check using `LIMIT 1`. |
+| **`paginate()`** | `(opts: PaginationOptions) => Promise<PaginatedResult<T>>` | Perform offset-paginated query with metadata. |
+| **`query()`** | `() => QueryBuilder<T>` | Access fluent `QueryBuilder` (`cursorPaginate`, `withCount`, `whereHas`, `chunk`, `pluck`, `value`, `forceDelete`). |

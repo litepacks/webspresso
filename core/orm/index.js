@@ -153,6 +153,38 @@ function createDatabase(config) {
   }
 }
 
+  // Optional slow query observability hook
+  const slowThresholdMs =
+    typeof config.slowQueryThresholdMs === 'number' && config.slowQueryThresholdMs > 0
+      ? config.slowQueryThresholdMs
+      : 0;
+  const onSlowQuery = typeof config.onSlowQuery === 'function' ? config.onSlowQuery : null;
+  if ((slowThresholdMs > 0 || onSlowQuery) && knexInstance && typeof knexInstance.on === 'function') {
+    const queryStartTimes = new Map();
+    knexInstance.on('query', (q) => {
+      if (q && q.__knexQueryUid) {
+        queryStartTimes.set(q.__knexQueryUid, Date.now());
+      }
+    });
+    const recordEnd = (q) => {
+      if (!q || !q.__knexQueryUid) return;
+      const started = queryStartTimes.get(q.__knexQueryUid);
+      queryStartTimes.delete(q.__knexQueryUid);
+      if (started === undefined) return;
+      const durationMs = Date.now() - started;
+      if (slowThresholdMs === 0 || durationMs >= slowThresholdMs) {
+        const info = { sql: q.sql, durationMs, method: q.method || null };
+        if (onSlowQuery) {
+          try { onSlowQuery(info); } catch (_) {}
+        } else {
+          console.warn(`[webspresso:orm] Slow query (${durationMs}ms): ${q.sql}`);
+        }
+      }
+    };
+    knexInstance.on('query-response', (_res, q) => recordEnd(q));
+    knexInstance.on('query-error', (_err, q) => recordEnd(q));
+  }
+
   // Create migration manager
   const migrationConfig = config.migrations || {};
   const migrate = createMigrationManager(knexInstance, migrationConfig);
@@ -484,6 +516,13 @@ module.exports = {
   loadRelation: require('./eager-loader').loadRelation,
   parseRelationTree: require('./eager-loader').parseRelationTree,
   clearRelationTreeCache: require('./eager-loader').clearRelationTreeCache,
+  // Semantic Database Errors
+  OrmError: require('./errors').OrmError,
+  UniqueConstraintError: require('./errors').UniqueConstraintError,
+  ForeignKeyError: require('./errors').ForeignKeyError,
+  NotNullError: require('./errors').NotNullError,
+  OptimisticLockError: require('./errors').OptimisticLockError,
+  normalizeDbError: require('./errors').normalizeDbError,
   // Query Complexity & DoS Protection
   QueryComplexityError: require('./complexity').QueryComplexityError,
   validateQueryComplexity: require('./complexity').validateQueryComplexity,

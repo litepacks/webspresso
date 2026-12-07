@@ -1,3 +1,8 @@
+---
+title: Client Behavior Layer, SSR Fragments & Typed Forms
+description: HTML-first client controllers, SSR fragments, typed forms, reactive tasks, and DevTools diagnostics.
+---
+
 # Client Behavior Layer, SSR Fragments & Typed Forms
 
 Webspresso provides a lightweight, SSR-integrated, strongly-typed client behavior layer built on top of HTML, server fragments, and an isolated Datastar reactivity adapter (`core/client`).
@@ -70,12 +75,12 @@ Webspresso provides a lightweight, SSR-integrated, strongly-typed client behavio
    ```
 
 ### Guide Roadmap
-- **Getting Started & Architecture**: [Section 1](#1-core-architectural-model), [Section 2](#2-client--server-file-separation--naming)
+- **Getting Started & Architecture**: [Section 1](#1-core-architectural-model), [Section 2](#2-client-server-file-separation-naming)
 - **Controller (`state`, `actions`, `computed`, `watch`, `tasks`)**: [Section 3](#3-defining-controllers-definecontroller), [Section 14](#14-vue-style-reactive-watchers-watch)
-- **Data, Concurrency, Cancellation & 3-Level Errors**: [Section 4](#4-typed-api-client--webspressoapidts), [Section 12](#12-client-resilience--fault-tolerance)
-- **SSR Fragments & Invalidation**: [Section 6](#6-ssr-fragments-invalidation--error-semantics)
-- **Forms, Validation, Drafts & Upload**: [Section 5](#5-native-html-forms-data-w-form), [Section 13](#13-client-storage--state-persistence-coreclientstorage)
-- **Reference, Aliases & Guarantees**: [Section 18](#18-core-runtime-contracts--edge-case-guarantees), [Section 15 (DevTools)](#15-development-mode-client-devtools-dock-mountdevtool)
+- **Data, Concurrency, Cancellation & 3-Level Errors**: [Section 4](#4-typed-api-client-webspressoapidts), [Section 12](#12-client-resilience-fault-tolerance)
+- **SSR Fragments & Invalidation**: [Section 6](#6-ssr-fragments-invalidation-error-semantics)
+- **Forms, Validation, Drafts & Upload**: [Section 5](#5-native-html-forms-data-w-form), [Section 13](#13-client-storage-state-persistence-coreclientstorage)
+- **Reference, Aliases & Guarantees**: [Section 18](#18-core-runtime-contracts-edge-case-guarantees), [Section 15 (DevTools)](#15-development-mode-client-devtools-dock-mountdevtool)
 
 ---
 
@@ -176,6 +181,7 @@ All reactive bindings are mediated through `core/client/adapter/datastar.js` usi
 | `data-w-disabled` | Toggles `disabled` property/attribute from a boolean state or task signal | `data-w-disabled="tasks.stats.pending"` |
 | `data-w-model` | Two-way binding between form control (`input`/`select`/`textarea`) and state | `data-w-model="draft.search"` |
 | `data-w-form` | Binds native HTML `<form>` enhancement, validation, and submission lifecycle | `data-w-form="create-note"` |
+| `data-w-confirm` | Guards an action or `<form>` submit with confirmation (`window.confirm`, `bootClient({ confirm })`, `'confirm'` service, or native `<dialog>` via `data-w-confirm-modal`) | `data-w-confirm="Delete this item?"` |
 | `data-w-error` / `data-w-form-error` | Displays accessible field-level or form-level validation errors | `<span data-w-error="title"></span>` |
 | `data-w-persist-draft` | Auto-saves & restores unsubmitted form drafts (`session` or `local`) | `data-w-persist-draft="session"` |
 | `data-w-persist-input` | Persists SSR fragment filter/pagination input (`session` or `local`) | `data-w-persist-input="session"` |
@@ -286,8 +292,8 @@ tasks: {
   - `loading`: `true` while running **before** the first successful result has been committed (tracked via an internal `hasLoaded` flag — not by `data` truthiness, so `null`, `undefined`, `false`, `0`, or `[]` responses still count as loaded).
   - `refreshing`: `true` while running **after** a previous successful result has been committed.
   - `pending`: Overall running state (`loading || refreshing`).
-  - Also provides `data`, `error`, `stale`, `status`, `signal`, `run()`, `cancel()`, `reset()`, and `dispose()`.
-- **HTML Bindings**: `data-w-disabled="tasks.insights.pending"`, `data-w-show="tasks.insights.loading"`, `data-w-show="tasks.insights.refreshing"`, `data-w-show="hasInsights"`.
+  - Also provides `data`, `error`, `errorMessage` (`string`, `''` when no error), `stale`, `status`, `signal`, `run()`, `cancel()`, `reset()`, and `dispose()`.
+- **HTML Bindings**: `data-w-disabled="tasks.insights.pending"`, `data-w-show="tasks.insights.loading"`, `data-w-show="tasks.insights.refreshing"`, `data-w-text="tasks.insights.errorMessage"`, `data-w-show="hasInsights"`.
 - **Automatic `AbortSignal` Propagation**: `ctx.api.*` calls invoked inside `run()` automatically receive the task's `AbortSignal`, so `tasks.insights.cancel()` or a newer `'latest'` run aborts the underlying HTTP `fetch()`. For async functions that `await` before calling `api.*`, pass `{ signal: tasks.insights.signal }`.
 - **No Automatic Tag Invalidation on Tasks**: `apiResult(..., { invalidate: [...] })` invalidates active SSR **fragments** (`dependsOn`), not client `tasks`. Tasks revalidate via `staleTime`, `refetchOn*`, or explicit `tasks.<name>.run()`.
 
@@ -1685,6 +1691,10 @@ To keep application code consistent, prefer one primary form per operation; lega
 | `onError` (forms / controller) | — | `defineController({ onError })`, `ctx.onError(fn)`, `form.onError(fn)`. |
 | `onFailure` / `onError` (fragment refresh) | `onError` is fallback | In `fragment.refresh({ onFailure, onError })`, `onFailure` takes precedence if both are passed. |
 | `onSettled` / `onComplete` (fragment refresh) | `onComplete` is fallback | In `fragment.refresh({ onSettled, onComplete })`, `onSettled` takes precedence if both are passed. |
+
+### 18.2 Realtime Invalidation & MPA Transitions (`connectRealtime`, `rescan`)
+- **`runtime.connectRealtime(client, { event = 'invalidate', mapPayload, onError })`**: Bridges `core/realtime`, Socket.IO, or `EventSource` invalidation messages directly to `fragments.invalidate(...)`, automatically unsubscribing on `runtime.destroy()`. You can also pass `bootClient({ realtime: rtClient })`.
+- **`runtime.rescan(targetRoot?)`**: Prunes detached controller/fragment instances and mounts newly swapped DOM nodes (useful after Swup or View Transitions swaps).
    - `runtime.destroy()` removes runtime-created host elements (`created: true`) and restores layout-inherited host elements (`created: false`) to their original attributes (`id`, `className`, custom attributes) without detaching them from the layout.
 
 5. **Persistence Restore Priority & SSR Reconciliation**:

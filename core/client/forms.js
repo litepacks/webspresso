@@ -1,7 +1,7 @@
 'use strict';
 
 const { defaultStorage } = require('./storage');
-const { isArray, setElementBusyState, isFn } = require('./utils');
+const { isArray, setElementBusyState, isFn, resolveConfirmation } = require('./utils');
 
 /**
  * Webspresso Native HTML Form Layer & Typed Form Handle
@@ -1024,6 +1024,23 @@ function createFormHandle(formEl, options = {}) {
     // Prevent double submit while pending
     if (pending) {
       return { submitted: false, reason: 'pending' };
+    }
+
+    // 0. Built-in `data-w-confirm` guard (supports submitter or form attribute, sync or async modal)
+    const submitterEl =
+      (event && event.submitter) || submitOptions.submitter || null;
+    const confirmTarget =
+      submitterEl && isFn(submitterEl.getAttribute) && submitterEl.getAttribute('data-w-confirm')
+        ? submitterEl
+        : formEl;
+    if (confirmTarget && isFn(confirmTarget.getAttribute) && confirmTarget.getAttribute('data-w-confirm')) {
+      const confirmed = await resolveConfirmation(confirmTarget, {
+        confirm: submitOptions.confirm || options.confirm,
+        services: options.services,
+      });
+      if (!confirmed) {
+        return { submitted: false, reason: 'canceled' };
+      }
     }
 
     // 1. Native HTML5 constraint validation first

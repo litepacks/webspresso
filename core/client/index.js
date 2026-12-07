@@ -274,6 +274,7 @@ function createClientRuntime(options = {}) {
     debug,
     syncBus,
     onError: options.onError,
+    confirm: options.confirm,
     contextStore,
     apiConfig,
     services,
@@ -288,6 +289,99 @@ function createClientRuntime(options = {}) {
   }
 
   let observer = null;
+  const realtimeUnsubscribers = new Set();
+
+  function extractRealtimeTags(payload, mapPayload) {
+    if (isFn(mapPayload)) {
+      const mapped = mapPayload(payload);
+      return isArray(mapped) ? mapped : mapped ? [mapped] : [];
+    }
+    let raw = payload;
+    if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string') {
+      try {
+        raw = JSON.parse(raw.data);
+      } catch (_e) {
+        raw = raw.data;
+      }
+    }
+    if (typeof raw === 'string') return raw ? [raw] : [];
+    if (isArray(raw)) return raw.filter((t) => typeof t === 'string' && t);
+    if (raw && typeof raw === 'object') {
+      const list = raw.tags || raw.invalidate || raw.payload?.tags || raw.payload?.invalidate;
+      if (isArray(list)) return list.filter((t) => typeof t === 'string' && t);
+      if (typeof list === 'string' && list) return [list];
+    }
+    return [];
+  }
+
+  /**
+   * Bridge a realtime client (`core/realtime`, Socket.IO, EventSource, or EventEmitter)
+   * to fragment invalidation. Automatically unsubscribes on `runtime.destroy()`.
+   */
+  function connectRealtime(client, rtOptions = {}) {
+    if (!client || typeof client !== 'object') {
+      throw new TypeError('connectRealtime(client) requires a realtime client or EventTarget.');
+    }
+    const eventName = rtOptions.event || 'invalidate';
+    const mapPayload = isFn(rtOptions.mapPayload) ? rtOptions.mapPayload : null;
+    const onError = isFn(rtOptions.onError) ? rtOptions.onError : null;
+
+    const handler = (payload) => {
+      try {
+        const tags = extractRealtimeTags(payload, mapPayload);
+        if (tags.length > 0) {
+          Promise.resolve(
+            fragments.invalidate(tags, { source: 'realtime', event: eventName })
+          ).catch((err) => {
+            if (onError) onError(err);
+          });
+        }
+      } catch (err) {
+        if (onError) onError(err);
+      }
+    };
+
+    let unsub = null;
+    if (isFn(client.on)) {
+      const ret = client.on(eventName, handler);
+      unsub = isFn(ret)
+        ? ret
+        : () => {
+            if (isFn(client.off)) client.off(eventName, handler);
+            else if (isFn(client.removeListener)) client.removeListener(eventName, handler);
+          };
+    } else if (isFn(client.addEventListener)) {
+      client.addEventListener(eventName, handler);
+      unsub = () => {
+        if (isFn(client.removeEventListener)) client.removeEventListener(eventName, handler);
+      };
+    } else if (isFn(client.subscribe)) {
+      const ret = client.subscribe(eventName, handler);
+      unsub = isFn(ret) ? ret : () => {};
+    } else {
+      throw new TypeError('Realtime client must implement `.on()`, `.addEventListener()`, or `.subscribe()`.');
+    }
+
+    const wrappedUnsub = () => {
+      if (!realtimeUnsubscribers.has(wrappedUnsub)) return;
+      realtimeUnsubscribers.delete(wrappedUnsub);
+      try {
+        unsub();
+      } catch (_e) {}
+    };
+    realtimeUnsubscribers.add(wrappedUnsub);
+    return wrappedUnsub;
+  }
+
+  /**
+   * Rescan a DOM root (e.g. after Swup or View Transitions swap) to prune detached
+   * instances and mount new controllers, forms, and fragments.
+   */
+  async function rescan(targetRoot) {
+    const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
+    fragments.syncDomInstances(root);
+    return controllers.mountSubtree(root);
+  }
 
   async function mount(targetRoot) {
     const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
@@ -342,6 +436,10 @@ function createClientRuntime(options = {}) {
     if (syncBus) {
       syncBus.destroy();
     }
+    for (const unsub of Array.from(realtimeUnsubscribers)) {
+      unsub();
+    }
+    realtimeUnsubscribers.clear();
     if (runtime && runtime.devtool && isFn(runtime.devtool.destroy)) {
       try {
         runtime.devtool.destroy();
@@ -370,9 +468,11 @@ function createClientRuntime(options = {}) {
     getContext: () => contextStore.context,
     getRoute: () => contextStore.route,
     mount,
+    rescan,
     unmount,
     destroy,
     dispose: destroy,
+    connectRealtime,
     getControllerInstance: (el, name) => controllers.getInstanceForElement(el, name),
     getController: (el, name) => controllers.getInstanceForElement(el, name),
     invalidate: (tags, meta) => fragments.invalidate(tags, meta),
@@ -396,10 +496,15 @@ function createClientRuntime(options = {}) {
           datastar,
           debug,
           services,
+          confirm: options.confirm,
           ...formOpts,
         }),
     },
   };
+
+  if (options.realtime) {
+    connectRealtime(options.realtime, options.realtimeOptions || {});
+  }
 
   if (typeof window !== 'undefined') {
     window.__WEBSPRESSO_CLIENT__ = runtime;

@@ -41,6 +41,8 @@ function defineModel(options) {
     softDelete: softDeleteOpt,
     softDeletes: softDeletesOpt,
     rls: rlsOpt,
+    optimisticLock: optimisticLockOpt,
+    versionColumn: versionColumnOpt,
     options: nestedOptions = {},
   } = options;
 
@@ -75,8 +77,26 @@ function defineModel(options) {
                 ? nestedOptions.softDeletes
                 : scopes.softDelete)));
 
+  const optimisticLockConfig = optimisticLockOpt !== undefined
+    ? optimisticLockOpt
+    : nestedOptions.optimisticLock;
+  const resolvedVersionCol =
+    (typeof optimisticLockConfig === 'object' && optimisticLockConfig !== null && optimisticLockConfig.column) ||
+    versionColumnOpt ||
+    'version';
+  const isOptimisticLockEnabled = Boolean(optimisticLockConfig);
+
   const isPlainObject = typeof schema.parse !== 'function';
   const injectedFields = {};
+
+  if (isOptimisticLockEnabled) {
+    const hasVersion = isPlainObject
+      ? schema[resolvedVersionCol] !== undefined
+      : (schema.shape && schema.shape[resolvedVersionCol] !== undefined);
+    if (!hasVersion && zdb) {
+      injectedFields[resolvedVersionCol] = zdb.integer().default(1).optional();
+    }
+  }
 
   if (timestampsConfig) {
     const isSnake = typeof timestampsConfig === 'object'
@@ -260,6 +280,8 @@ function defineModel(options) {
     _deletedCol: resolvedDeletedCol,
     _createdCol: resolvedCreatedCol,
     _updatedCol: resolvedUpdatedCol,
+    _versionCol: resolvedVersionCol,
+    optimisticLock: isOptimisticLockEnabled,
     relations: normalizedRelations,
     scopes: {
       softDelete: Boolean(softDeleteConfig),

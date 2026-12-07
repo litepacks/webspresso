@@ -314,7 +314,7 @@ export default defineController({
 ```
 
 ### Task Invariants:
-- Exposes reactive signals: `pending`, `loading` (`pending && !hasLoaded`), `refreshing` (`pending && hasLoaded`), `data`, `error`, `stale`, `signal`, `run()`, `cancel()`, `reset()`, `dispose()`.
+- Exposes reactive signals: `pending`, `loading` (`pending && !hasLoaded`), `refreshing` (`pending && hasLoaded`), `data`, `error`, `errorMessage`, `stale`, `signal`, `run()`, `cancel()`, `reset()`, `dispose()`.
 - `hasLoaded` tracks whether any run has succeeded (not `data` truthiness), so `null`, `undefined`, `false`, `0`, or `[]` responses accurately transition from `loading` to `refreshing` on subsequent runs.
 - `ctx.api.*` calls invoked synchronously inside `run()` automatically inherit the task's `AbortSignal`, so `task.cancel()` and `'latest'` superseding abort the underlying `fetch()`.
 - HTML template binding: `data-w-disabled="tasks.insights.pending"`, `data-w-show="tasks.insights.loading"`, `data-w-show="tasks.insights.refreshing"`.

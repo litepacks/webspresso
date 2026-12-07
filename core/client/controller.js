@@ -26,7 +26,7 @@ const {
   decorateElement,
   parseDurationMs,
   parseRefetchMode,
-  setElementBusyState, isFn, setByPath, NOOP_LOGGER } = require('./utils');
+  setElementBusyState, isFn, setByPath, NOOP_LOGGER, resolveConfirmation } = require('./utils');
 
 function getClientLoggerFactory() {
   if (process.env.NODE_ENV !== 'production') {
@@ -488,6 +488,7 @@ function createControllerRuntime(options = {}) {
   const debug = options.debug || null;
   const syncBus = options.syncBus || null;
   const runtimeOnError = isFn(options.onError) ? options.onError : null;
+  const runtimeConfirm = isFn(options.confirm) ? options.confirm : null;
   const contextStore =
     options.contextStore ||
     createClientContextStore({
@@ -1069,6 +1070,12 @@ function createControllerRuntime(options = {}) {
           datastar.engine.signals.value(`${signalPrefix}.error`);
           return _error;
         },
+        get errorMessage() {
+          datastar.engine.signals.value(`${signalPrefix}.error`);
+          if (!_error) return '';
+          if (typeof _error === 'string') return _error;
+          return _error.message ? String(_error.message) : String(_error);
+        },
         get stale() {
           datastar.engine.signals.value(`${signalPrefix}.stale`);
           return _stale || (_lastUpdatedAt > 0 && staleTimeMs > 0 && Date.now() - _lastUpdatedAt >= staleTimeMs);
@@ -1496,6 +1503,7 @@ function createControllerRuntime(options = {}) {
         datastar,
         debug,
         services,
+        confirm: runtimeConfirm,
         ...formOptions,
       });
       scopedForms.set(handle.name, handle);
@@ -1968,15 +1976,69 @@ function createControllerRuntime(options = {}) {
         return undefined;
       }
 
-      // Built-in `data-w-confirm` guard
+      const executeAction = () => {
+        const decoratedEl = decorateElement(actionEl);
+        currentActionEl = decoratedEl || null;
+        const prevContext = activeControllerContext;
+        activeControllerContext = ctx;
+        try {
+          const res = fn(ctx, event, decoratedEl);
+          if (res && isFn(res.then)) {
+            setActionBusy(actionName, 1);
+            setElementBusyState(actionEl, true);
+            return res.then(
+              (val) => {
+                setActionBusy(actionName, -1);
+                setElementBusyState(actionEl, false);
+                return val;
+              },
+              (err) => {
+                setActionBusy(actionName, -1);
+                setElementBusyState(actionEl, false);
+                // Ignore canceled/superseded request errors on disconnected or superseded instances
+                if (err && err.isCanceled) return undefined;
+                handleControllerError(err, {
+                  action: actionName,
+                  event,
+                  actionEl: decoratedEl,
+                  phase: 'action',
+                });
+                throw err;
+              }
+            );
+          }
+          return res;
+        } catch (err) {
+          if (err && err.isCanceled) return undefined;
+          handleControllerError(err, {
+            action: actionName,
+            event,
+            actionEl: decoratedEl,
+            phase: 'action',
+          });
+          throw err;
+        } finally {
+          currentActionEl = null;
+          activeControllerContext = prevContext;
+        }
+      };
+
+      // Built-in `data-w-confirm` guard (supports sync window.confirm and async modal/service)
       if (actionEl && isFn(actionEl.getAttribute)) {
         const confirmMsg = actionEl.getAttribute('data-w-confirm');
         if (confirmMsg !== null && confirmMsg !== '') {
-          const confirmFn =
-            typeof window !== 'undefined' && isFn(window.confirm)
-              ? window.confirm.bind(window)
-              : null;
-          if (confirmFn && !confirmFn(confirmMsg)) {
+          const confirmRes = resolveConfirmation(actionEl, {
+            confirm: runtimeConfirm,
+            services,
+            message: confirmMsg,
+          });
+          if (confirmRes && isFn(confirmRes.then)) {
+            if (event && isFn(event.preventDefault)) {
+              event.preventDefault();
+            }
+            return confirmRes.then((ok) => (ok ? executeAction() : undefined));
+          }
+          if (!confirmRes) {
             if (event && isFn(event.preventDefault)) {
               event.preventDefault();
             }
@@ -1985,50 +2047,7 @@ function createControllerRuntime(options = {}) {
         }
       }
 
-      const decoratedEl = decorateElement(actionEl);
-      currentActionEl = decoratedEl || null;
-      const prevContext = activeControllerContext;
-      activeControllerContext = ctx;
-      try {
-        const res = fn(ctx, event, decoratedEl);
-        if (res && isFn(res.then)) {
-          setActionBusy(actionName, 1);
-          setElementBusyState(actionEl, true);
-          return res.then(
-            (val) => {
-              setActionBusy(actionName, -1);
-              setElementBusyState(actionEl, false);
-              return val;
-            },
-            (err) => {
-              setActionBusy(actionName, -1);
-              setElementBusyState(actionEl, false);
-              // Ignore canceled/superseded request errors on disconnected or superseded instances
-              if (err && err.isCanceled) return undefined;
-              handleControllerError(err, {
-                action: actionName,
-                event,
-                actionEl: decoratedEl,
-                phase: 'action',
-              });
-              throw err;
-            }
-          );
-        }
-        return res;
-      } catch (err) {
-        if (err && err.isCanceled) return undefined;
-        handleControllerError(err, {
-          action: actionName,
-          event,
-          actionEl: decoratedEl,
-          phase: 'action',
-        });
-        throw err;
-      } finally {
-        currentActionEl = null;
-        activeControllerContext = prevContext;
-      }
+      return executeAction();
     }
 
     // 7b. Cross-tab selective state sync (`sync: ['theme']` or `sync: { keys: ['theme'], channel: '...' }`)
@@ -2429,6 +2448,7 @@ function createControllerRuntime(options = {}) {
           datastar,
           debug,
           services,
+          confirm: runtimeConfirm,
         });
         standaloneForms.set(formEl, handle);
         activeStandaloneForms.add(handle);

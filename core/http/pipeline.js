@@ -732,6 +732,7 @@ async function executePagePipeline(params) {
             status: 200,
             loadingTemplate: pageDef.loadingTemplate || descriptor.loadingTemplate,
             layouts: pageDef.layouts || descriptor.layouts,
+            transformHtml: (html) => resolvePendingSsrFragments(html, req),
           });
         }
 

@@ -7,6 +7,19 @@
 
 const { Readable } = require('stream');
 
+function escapeHtmlAttr(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeCommentText(str) {
+  return String(str || '').replace(/--!?>/g, '--&gt;');
+}
+
 /**
  * Creates a readable HTML stream for Nunjucks templates supporting deferred data slots
  * @param {Object} options
@@ -26,9 +39,11 @@ function createHtmlStream(options = {}) {
     loadingTemplate,
     layouts = [],
     signal: optionSignal,
+    transformHtml = null,
   } = options;
   const signal = optionSignal || context.signal || null;
-  const nonce = optionNonce || context.nonce || context.cspNonce || '';
+  const rawNonce = optionNonce || context.nonce || context.cspNonce || '';
+  const nonce = rawNonce ? escapeHtmlAttr(rawNonce) : '';
   const scriptTag = nonce ? `<script nonce="${nonce}">` : '<script>';
 
   if (!env) {
@@ -65,6 +80,9 @@ function createHtmlStream(options = {}) {
         if (layouts && layouts.length > 0) {
           const { applyCascadingLayouts } = require('../../src/routing/cascading');
           html = applyCascadingLayouts(env, layouts, html, context);
+        }
+        if (typeof transformHtml === 'function') {
+          html = await transformHtml(html);
         }
         if (!stream.destroyed) {
           stream.push(html);
@@ -127,6 +145,10 @@ function createHtmlStream(options = {}) {
         shellHtml = applyCascadingLayouts(env, layouts, shellHtml, shellContext);
       }
 
+      if (typeof transformHtml === 'function') {
+        shellHtml = await transformHtml(shellHtml);
+      }
+
       // Check if template contains streaming slot markers, or split at first slot
       // We push the initial shell chunk immediately to start browser TTFB & CSS download
       if (!stream.destroyed) {
@@ -169,17 +191,23 @@ function createHtmlStream(options = {}) {
           let slotHtml = '';
           if (slotTemplate) {
             slotHtml = env.render(slotTemplate, { ...context, [key]: resolvedData });
+            if (typeof transformHtml === 'function') {
+              slotHtml = await transformHtml(slotHtml);
+            }
           } else {
             slotHtml = typeof resolvedData === 'string' ? resolvedData : JSON.stringify(resolvedData);
           }
 
+          const safeKeyAttr = escapeHtmlAttr(key);
+          const safeKeyJs = JSON.stringify(String(key));
           // Push an out-of-order streaming chunk with inline replacement script or comment
           const slotChunk = `
-<template data-stream-slot="${key}">${slotHtml}</template>
+<template data-stream-slot="${safeKeyAttr}">${slotHtml}</template>
 ${scriptTag}
 (function(){
-  var t = document.querySelector('template[data-stream-slot="${key}"]');
-  var target = document.querySelector('[data-stream-target="${key}"]') || document.getElementById('stream-target-${key}');
+  var k = ${safeKeyJs};
+  var t = document.querySelector('template[data-stream-slot="' + k + '"]');
+  var target = document.querySelector('[data-stream-target="' + k + '"]') || document.getElementById('stream-target-' + k);
   if (t && target) {
     target.innerHTML = '';
     target.appendChild(t.content.cloneNode(true));
@@ -203,20 +231,23 @@ ${scriptTag}
             } catch (_) {}
           }
 
+          const safeKeyAttr = escapeHtmlAttr(key);
+          const safeKeyJs = JSON.stringify(String(key));
           const errorChunk = errorHtml ? `
-<template data-stream-slot="${key}">${errorHtml}</template>
+<template data-stream-slot="${safeKeyAttr}">${errorHtml}</template>
 ${scriptTag}
 (function(){
-  var t = document.querySelector('template[data-stream-slot="${key}"]');
-  var target = document.querySelector('[data-stream-target="${key}"]') || document.getElementById('stream-target-${key}');
+  var k = ${safeKeyJs};
+  var t = document.querySelector('template[data-stream-slot="' + k + '"]');
+  var target = document.querySelector('[data-stream-target="' + k + '"]') || document.getElementById('stream-target-' + k);
   if (t && target) {
     target.innerHTML = '';
     target.appendChild(t.content.cloneNode(true));
   }
 })();
 </script>` : `
-<template data-stream-slot="${key}">
-  <!-- Slot Error (${key}): ${slotErr.message} -->
+<template data-stream-slot="${safeKeyAttr}">
+  <!-- Slot Error (${escapeCommentText(key)}): ${escapeCommentText(slotErr.message)} -->
 </template>`;
           if (!stream.destroyed) {
             stream.push(errorChunk);
@@ -264,6 +295,7 @@ function renderStream(res, templatePath, context = {}, options = {}) {
       loadingTemplate,
       layouts,
       signal: optionSignal,
+      transformHtml = null,
     } = options;
 
     const req = options.req || res?.req || context?.req;
@@ -302,6 +334,7 @@ function renderStream(res, templatePath, context = {}, options = {}) {
       loadingTemplate,
       layouts,
       signal,
+      transformHtml,
     });
 
     let finished = false;

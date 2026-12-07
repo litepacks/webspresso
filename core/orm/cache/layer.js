@@ -195,7 +195,9 @@ class OrmCacheLayer {
     const hasRaw = state.wheres.some((w) => w.raw) ||
       (state.groupBys && state.groupBys.some((g) => g.raw)) ||
       (state.havings && state.havings.some((h) => h.raw)) ||
-      (state.orderBys && state.orderBys.some((o) => o.raw));
+      (state.orderBys && state.orderBys.some((o) => o.raw)) ||
+      (state.withCounts && state.withCounts.length > 0) ||
+      (state.whereHas && state.whereHas.length > 0);
     if (hasRaw) return { cacheable: false, kind: 'collection' };
 
     if (state.withs.length > 0) return { cacheable: true, kind: 'collection' };

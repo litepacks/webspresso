@@ -1,3 +1,8 @@
+---
+title: Enterprise Security Shield
+description: Zero-dependency WAF, security headers, IP firewall, auto-ban, honeypots, and brute-force defense.
+---
+
 # Enterprise Security Shield & Threat Defense
 
 Webspresso provides an enterprise-grade, zero-dependency **Security Shield Plugin** (`securityPlugin`) featuring a native WAF, HTTP security headers engine (Helmet alternative), intelligent IP firewall & auto-ban, honeypot traps, LFI/path traversal protection, brute-force defense, and a Mithril.js Admin Panel Security Cockpit.

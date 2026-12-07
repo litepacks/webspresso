@@ -2182,6 +2182,8 @@ export interface ModelOptions<TSchema = ZodObject<Record<string, ZodTypeAny>>> {
   searchable?: string[];
   cache?: boolean | 'auto' | 'smart' | { strategy: 'auto' | 'smart' };
   rls?: ModelRlsConfig<any> | ModelRlsRuleCallback<any> | null;
+  optimisticLock?: boolean | { column?: string };
+  versionColumn?: string;
 }
 
 export interface ModelDefinition<TModel = Record<string, any>> {
@@ -2226,7 +2228,43 @@ export interface ModelDefinition<TModel = Record<string, any>> {
   hooks: Record<string, unknown>;
   cache?: boolean | 'auto' | 'smart' | { strategy: 'auto' | 'smart' };
   rls?: ModelRlsConfig<any> | ModelRlsRuleCallback<any> | null;
+  optimisticLock?: boolean | { column?: string };
+  versionColumn?: string;
 }
+
+export declare class OrmError extends WebspressoError {
+  model: string | null;
+  constructor(message: string, details?: Record<string, unknown>);
+}
+
+export declare class UniqueConstraintError extends ConflictError {
+  model: string | null;
+  column: string | null;
+  constraint: string | null;
+  constructor(message?: string, details?: Record<string, unknown>);
+}
+
+export declare class ForeignKeyError extends BadRequestError {
+  model: string | null;
+  column: string | null;
+  constraint: string | null;
+  constructor(message?: string, details?: Record<string, unknown>);
+}
+
+export declare class NotNullError extends BadRequestError {
+  model: string | null;
+  column: string | null;
+  constructor(message?: string, details?: Record<string, unknown>);
+}
+
+export declare class OptimisticLockError extends ConflictError {
+  model: string | null;
+  recordId: string | number | null;
+  expectedVersion: number | null;
+  constructor(message?: string, details?: Record<string, unknown>);
+}
+
+export function normalizeDbError(err: Error, modelName?: string | null): Error;
 
 export function defineModel<TSchema = ZodObject<any>>(
   options: ModelOptions<TSchema>
@@ -2294,6 +2332,22 @@ export interface SearchOptions {
   boolean?: 'and' | 'or';
 }
 
+export interface CursorPaginateOptions<T = Record<string, any>> {
+  after?: string | number | null;
+  before?: string | number | null;
+  limit?: number;
+  cursorColumn?: (keyof T & string) | string;
+  direction?: 'asc' | 'desc';
+}
+
+export interface CursorPaginatedResult<T = Record<string, any>> {
+  data: T[];
+  nextCursor: string | number | null;
+  prevCursor: string | number | null;
+  hasMore: boolean;
+  limit: number;
+}
+
 export interface QueryBuilder<T = Record<string, any>> {
   select(...columns: (keyof T | string)[]): this;
   distinct(...columns: (keyof T | string)[]): this;
@@ -2333,6 +2387,8 @@ export interface QueryBuilder<T = Record<string, any>> {
   offset(n: number): this;
   with(...relations: string[]): this;
   include(...relations: string[]): this;
+  withCount(...relations: (string | string[])[]): this;
+  whereHas(relation: string, callback?: (qb: QueryBuilder<any>) => void): this;
   withTrashed(): this;
   onlyTrashed(): this;
   forUser(user: Record<string, any> | null): this;
@@ -2347,10 +2403,19 @@ export interface QueryBuilder<T = Record<string, any>> {
   count(): Promise<number>;
   paginate(page?: number, perPage?: number): Promise<PaginatedResult<T>>;
   paginate(options: { page?: number; perPage?: number; limit?: number }): Promise<PaginatedResult<T>>;
+  cursorPaginate(options?: CursorPaginateOptions<T>): Promise<CursorPaginatedResult<T>>;
+  chunk(size: number, callback: (rows: T[], chunkIndex: number) => Promise<boolean | void> | boolean | void): Promise<void>;
+  pluck<K extends keyof T & string>(column: K): Promise<T[K][]>;
+  pluck(column: string): Promise<unknown[]>;
+  value<K extends keyof T & string>(column: K): Promise<T[K] | null>;
+  value(column: string): Promise<unknown>;
+  increment(column: (keyof T & string) | string, amount?: number): Promise<number>;
+  decrement(column: (keyof T & string) | string, amount?: number): Promise<number>;
   exists(): Promise<boolean>;
   clone(): QueryBuilder<T>;
   getWiths(): string[];
   delete(): Promise<number>;
+  forceDelete(): Promise<number>;
   update(data: Partial<T> | Record<string, unknown>): Promise<number>;
   [key: string]: unknown;
 }
@@ -2392,6 +2457,10 @@ export interface Repository<T = Record<string, any>> {
   ): Promise<T[]>;
   update(id: string | number, data: Partial<T> | Record<string, unknown>): Promise<T | null>;
   updateWhere(conditions: Partial<T> | Record<string, unknown>, data: Partial<T> | Record<string, unknown>): Promise<number>;
+  increment(id: string | number, column: (keyof T & string) | string, amount?: number): Promise<T | null>;
+  decrement(id: string | number, column: (keyof T & string) | string, amount?: number): Promise<T | null>;
+  findOrCreate(conditions: Partial<T> | Record<string, unknown>, defaults?: Partial<T> | Record<string, unknown>): Promise<T>;
+  updateOrCreate(conditions: Partial<T> | Record<string, unknown>, values?: Partial<T> | Record<string, unknown>): Promise<T>;
   delete(id: string | number, options?: { cascade?: boolean; deletedAt?: Date }): Promise<boolean>;
   forceDelete(id: string | number, options?: { cascade?: boolean }): Promise<boolean>;
   restore(id: string | number, options?: { cascade?: boolean; allChildren?: boolean }): Promise<T | null>;
@@ -2444,6 +2513,8 @@ export interface DatabaseConfig {
   pool?: Record<string, unknown>;
   useNullAsDefault?: boolean;
   cache?: boolean | OrmDatabaseCacheConfig;
+  slowQueryThresholdMs?: number;
+  onSlowQuery?: (info: { sql: string; durationMs: number; method: string | null }) => void;
   [key: string]: unknown;
 }
 
@@ -2512,6 +2583,7 @@ export interface WebspressoServiceCaller {
 export interface TransactionContext {
   trx: Knex.Transaction;
   getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
+  getRepository<T = Record<string, any>>(model: ModelDefinition<T>, scopeContext?: ScopeContext): Repository<T>;
   getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
   createRepository<T = Record<string, any>>(model: ModelDefinition<T>, scopeContext?: ScopeContext): Repository<T>;
   forTenant(tenantId: unknown): this;
@@ -2528,6 +2600,7 @@ export interface DatabaseInstance {
   getAllModels(): ModelDefinition<any>[];
   registerModel<T = Record<string, any>>(model: ModelDefinition<T>): void;
   getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
+  getRepository<T = Record<string, any>>(model: ModelDefinition<T>, scopeContext?: ScopeContext): Repository<T>;
   getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
   createRepository<T = Record<string, any>>(model: ModelDefinition<T>, scopeContext?: ScopeContext): Repository<T>;
   query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
@@ -6487,6 +6560,7 @@ export interface ClientTask<TData = any, TArgs extends unknown[] = any[]> {
   readonly status: ClientRequestStatus;
   readonly data: TData | null;
   readonly error: ClientRequestError | Error | null;
+  readonly errorMessage: string;
   readonly stale: boolean;
   readonly lastUpdatedAt: number;
   readonly lastArgs: TArgs;
@@ -7349,6 +7423,9 @@ export interface ClientRuntimeOptions<TServices extends Record<string, any> = Ap
   refetchInterval?: number | string | false;
   refetchIntervalInBackground?: boolean;
   lazyLoader?: (name: string, el: Element) => Promise<any>;
+  confirm?: (info: { message: string; title: string | null; okText: string | null; cancelText: string | null; element: Element | null }) => boolean | Promise<boolean>;
+  realtime?: any;
+  realtimeOptions?: { event?: string; mapPayload?: (payload: any) => string | string[]; onError?: (err: unknown) => void };
   controllers?: Record<string, any>;
   services?: TServices;
   [key: string]: unknown;
@@ -7365,9 +7442,14 @@ export interface ClientRuntime<TServices = AppClientServices> {
   register(name: string, definition: any, meta?: Record<string, unknown>): any;
   registerService<TDef>(name: string, definition: TDef): ClientServiceDefinition<InferClientService<TDef>>;
   mount(targetRoot?: Document | Element): Promise<any[]>;
+  rescan(targetRoot?: Document | Element): Promise<any[]>;
   unmount(targetRoot?: Document | Element): void;
   destroy(): void;
   dispose(): void;
+  connectRealtime(
+    client: any,
+    options?: { event?: string; mapPayload?: (payload: any) => string | string[]; onError?: (err: unknown) => void }
+  ): () => void;
   getControllerInstance(el: Element, name?: string): any;
   getController(el: Element, name?: string): any;
   invalidate(tags: string | string[], meta?: Record<string, unknown>): Promise<any>;

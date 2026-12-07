@@ -135,6 +135,10 @@ function createViewEngine(paths = {}) {
     }
 
     if (enableCache) {
+      if (templateCache.size >= 512) {
+        const oldest = templateCache.keys().next().value;
+        if (oldest !== undefined) templateCache.delete(oldest);
+      }
       templateCache.set(cacheKey, template);
     }
 

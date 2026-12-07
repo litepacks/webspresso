@@ -23,6 +23,7 @@ const {
 const { ensureArray } = require('./utils');
 const { ModelEvents, createEventContext, Hooks, HookCancellationError } = require('./events');
 const { getJsonColumns, serializeJsonFields, deserializeJsonFields } = require('./json-fields');
+const { normalizeDbError, OptimisticLockError, UniqueConstraintError } = require('./errors');
 const { getAmbientTransaction, hasAmbientTransaction, runTransaction } = require('./transaction');
 const { calculateSafeChunkSize, chunkArray } = require('./batch');
 
@@ -89,6 +90,35 @@ function getPartialSchema(model) {
     model._partialSchema = partial;
   }
   return partial;
+}
+
+const CONSTRAINT_ERROR_CODES = new Set([
+  '23505', // Postgres unique_violation
+  '23503', // Postgres foreign_key_violation
+  '23502', // Postgres not_null_violation
+  '23514', // Postgres check_violation
+  'SQLITE_CONSTRAINT',
+  'SQLITE_CONSTRAINT_UNIQUE',
+  'SQLITE_CONSTRAINT_PRIMARYKEY',
+  'SQLITE_CONSTRAINT_FOREIGNKEY',
+  'SQLITE_CONSTRAINT_NOTNULL',
+  'SQLITE_CONSTRAINT_CHECK',
+  'ER_DUP_ENTRY',
+  'ER_NO_REFERENCED_ROW',
+  'ER_NO_REFERENCED_ROW_2',
+  'ER_ROW_IS_REFERENCED',
+  'ER_ROW_IS_REFERENCED_2',
+  'ER_BAD_NULL_ERROR',
+]);
+
+function isConstraintDbError(err) {
+  if (!err) return false;
+  if (err.code && CONSTRAINT_ERROR_CODES.has(String(err.code))) return true;
+  if (err.errno && (err.errno === 19 || err.errno === 1062 || err.errno === 1451 || err.errno === 1452 || err.errno === 1048)) {
+    return true;
+  }
+  const msg = String(err.message || '');
+  return /UNIQUE constraint|FOREIGN KEY constraint|NOT NULL constraint|CHECK constraint|duplicate key value|Duplicate entry/i.test(msg);
 }
 
 /**
@@ -408,6 +438,13 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     let insertData = applyInsertModifiers(validated, scopeContext, model);
     insertData = await applyInsertRls(insertData, scopeContext, model);
 
+    if (model.optimisticLock) {
+      const versionCol = model._versionCol || 'version';
+      if (insertData[versionCol] === undefined || insertData[versionCol] === null) {
+        insertData[versionCol] = 1;
+      }
+    }
+
     // Serialize JSON fields
     if (hasJson) {
       insertData = serializeJsonFields(insertData, jsonColumns);
@@ -419,11 +456,21 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
 
     try {
       insertedResult = await getActiveKnex()(model.table).insert(insertData).returning('*');
-    } catch (_) {
+    } catch (insertErr) {
+      if (isConstraintDbError(insertErr)) {
+        throw normalizeDbError(insertErr, model.name);
+      }
       try {
         insertedResult = await getActiveKnex()(model.table).insert(insertData).returning(model.primaryKey);
-      } catch (_2) {
-        insertedResult = await getActiveKnex()(model.table).insert(insertData);
+      } catch (fallbackErr) {
+        if (isConstraintDbError(fallbackErr)) {
+          throw normalizeDbError(fallbackErr, model.name);
+        }
+        try {
+          insertedResult = await getActiveKnex()(model.table).insert(insertData);
+        } catch (finalErr) {
+          throw normalizeDbError(finalErr, model.name);
+        }
       }
     }
 
@@ -542,11 +589,17 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
         try {
           insertedResult = await activeKnex(model.table).insert(chunk).returning('*');
         } catch (insertErr) {
+          if (isConstraintDbError(insertErr)) throw normalizeDbError(insertErr, model.name);
           try {
             const ids = await activeKnex(model.table).insert(chunk).returning(model.primaryKey);
             insertedResult = ids.map((id) => (typeof id === 'object' && id !== null ? id : { [model.primaryKey]: id }));
-          } catch (_) {
-            insertedResult = await activeKnex(model.table).insert(chunk);
+          } catch (fallbackErr) {
+            if (isConstraintDbError(fallbackErr)) throw normalizeDbError(fallbackErr, model.name);
+            try {
+              insertedResult = await activeKnex(model.table).insert(chunk);
+            } catch (finalErr) {
+              throw normalizeDbError(finalErr, model.name);
+            }
           }
         }
 
@@ -707,8 +760,13 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
         let res = [];
         try {
           res = await query.returning('*');
-        } catch (_) {
-          res = await query;
+        } catch (upsertErr) {
+          if (isConstraintDbError(upsertErr)) throw normalizeDbError(upsertErr, model.name);
+          try {
+            res = await query;
+          } catch (finalErr) {
+            throw normalizeDbError(finalErr, model.name);
+          }
         }
 
         if (returning && Array.isArray(res)) {
@@ -781,6 +839,21 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     // Remove primary key from update data
     delete updateData[model.primaryKey];
 
+    // Optimistic locking check
+    const versionCol = model._versionCol || 'version';
+    const hasExplicitVersion =
+      model.optimisticLock &&
+      workingData[versionCol] !== undefined &&
+      workingData[versionCol] !== null;
+    const expectedVersion = hasExplicitVersion ? Number(workingData[versionCol]) : null;
+    if (model.optimisticLock) {
+      if (hasExplicitVersion) {
+        updateData[versionCol] = expectedVersion + 1;
+      } else {
+        updateData[versionCol] = getActiveKnex().raw('?? + 1', [versionCol]);
+      }
+    }
+
     // Serialize JSON fields
     if (hasJson) {
       updateData = serializeJsonFields(updateData, jsonColumns);
@@ -790,19 +863,38 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     let record = null;
     let updateResult = null;
 
+    const buildUpdateQuery = () => {
+      let q = baseQuery('update', updateData).where(model.primaryKey, id);
+      if (hasExplicitVersion) {
+        q = q.where(versionCol, expectedVersion);
+      }
+      return q.update(updateData);
+    };
+
     try {
-      updateResult = await baseQuery('update', updateData)
-        .where(model.primaryKey, id)
-        .update(updateData)
-        .returning('*');
-    } catch (_) {
-      updateResult = await baseQuery('update', updateData)
-        .where(model.primaryKey, id)
-        .update(updateData);
+      updateResult = await buildUpdateQuery().returning('*');
+    } catch (updErr) {
+      if (isConstraintDbError(updErr)) {
+        throw normalizeDbError(updErr, model.name);
+      }
+      try {
+        updateResult = await buildUpdateQuery();
+      } catch (finalErr) {
+        throw normalizeDbError(finalErr, model.name);
+      }
     }
 
     if (Array.isArray(updateResult)) {
       if (updateResult.length === 0) {
+        if (hasExplicitVersion) {
+          const existing = await findById(id, {}, false);
+          if (existing) {
+            throw new OptimisticLockError(
+              `${model.name}#${id} version conflict (expected ${expectedVersion}, found ${existing[versionCol]})`,
+              { model: model.name, recordId: id, expectedVersion }
+            );
+          }
+        }
         return null;
       }
       const firstRow = updateResult[0];
@@ -820,6 +912,15 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       }
     } else {
       if (updateResult === 0) {
+        if (hasExplicitVersion) {
+          const existing = await findById(id, {}, false);
+          if (existing) {
+            throw new OptimisticLockError(
+              `${model.name}#${id} version conflict (expected ${expectedVersion}, found ${existing[versionCol]})`,
+              { model: model.name, recordId: id, expectedVersion }
+            );
+          }
+        }
         return null;
       }
       record = await findById(id, {}, false);
@@ -1285,9 +1386,12 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    * @param {Object} conditions - Where conditions
    * @returns {Promise<boolean>}
    */
-  async function exists(conditions) {
-    const cnt = await count(conditions);
-    return cnt > 0;
+  async function exists(conditions = {}) {
+    let qb = query();
+    if (conditions && typeof conditions === 'object') {
+      qb = qb.where(conditions);
+    }
+    return qb.exists();
   }
 
   /**
@@ -1338,6 +1442,51 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     return query().search(term, columns, options);
   }
 
+  async function increment(id, column, amount = 1) {
+    const n = await query().where(model.primaryKey, id).increment(column, amount);
+    if (n === 0) return null;
+    return findById(id, {}, false);
+  }
+
+  async function decrement(id, column, amount = 1) {
+    const n = await query().where(model.primaryKey, id).decrement(column, amount);
+    if (n === 0) return null;
+    return findById(id, {}, false);
+  }
+
+  async function findOrCreate(conditions, defaults = {}) {
+    const existing = await findOne(conditions);
+    if (existing) return existing;
+    try {
+      return await create({ ...conditions, ...defaults });
+    } catch (err) {
+      if (err instanceof UniqueConstraintError) {
+        const raced = await findOne(conditions);
+        if (raced) return raced;
+      }
+      throw err;
+    }
+  }
+
+  async function updateOrCreate(conditions, values = {}) {
+    const existing = await findOne(conditions);
+    if (existing) {
+      const updated = await update(existing[model.primaryKey], values);
+      return updated || existing;
+    }
+    try {
+      return await create({ ...conditions, ...values });
+    } catch (err) {
+      if (err instanceof UniqueConstraintError) {
+        const raced = await findOne(conditions);
+        if (raced) {
+          return (await update(raced[model.primaryKey], values)) || raced;
+        }
+      }
+      throw err;
+    }
+  }
+
   // Records returned to callers serialize without the model's hidden columns (see ./hidden)
   const withHidden = (fn) => async (...args) => applyHiddenSerialization(model, await fn(...args));
 
@@ -1353,6 +1502,10 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     upsertBatch,
     update: withHidden(update),
     updateWhere,
+    increment: withHidden(increment),
+    decrement: withHidden(decrement),
+    findOrCreate: withHidden(findOrCreate),
+    updateOrCreate: withHidden(updateOrCreate),
     delete: del,
     forceDelete,
     restore: withHidden(restore),

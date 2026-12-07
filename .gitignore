@@ -53,6 +53,9 @@ softscope-report.json
 doctor.html
 .vitest-doctor/
 
+# Local Knowledge Runtime
+.bilmem/
+
 # Temporary files
 tmp/
 *.sqlite*

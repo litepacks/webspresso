@@ -521,6 +521,139 @@ function setElementBusyState(el, isBusy) {
   }
 }
 
+function showNativeDialogConfirm({ doc, message, title, okText, cancelText }) {
+  return new Promise((resolve) => {
+    const dialog = doc.createElement('dialog');
+    dialog.setAttribute('data-w-confirm-dialog', 'true');
+
+    if (title) {
+      const h = doc.createElement('h3');
+      h.textContent = title;
+      dialog.appendChild(h);
+    }
+
+    const p = doc.createElement('p');
+    p.textContent = message;
+    dialog.appendChild(p);
+
+    const actions = doc.createElement('div');
+    const cancelBtn = doc.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.setAttribute('data-w-confirm-action', 'cancel');
+    cancelBtn.textContent = cancelText || 'Cancel';
+
+    const okBtn = doc.createElement('button');
+    okBtn.type = 'button';
+    okBtn.setAttribute('data-w-confirm-action', 'confirm');
+    okBtn.textContent = okText || 'Confirm';
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(okBtn);
+    dialog.appendChild(actions);
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (typeof dialog.close === 'function' && dialog.open) {
+          dialog.close();
+        }
+      } catch (_e) {}
+      if (dialog.parentNode && typeof dialog.parentNode.removeChild === 'function') {
+        dialog.parentNode.removeChild(dialog);
+      }
+      resolve(result);
+    };
+
+    cancelBtn.addEventListener('click', () => finish(false));
+    okBtn.addEventListener('click', () => finish(true));
+    dialog.addEventListener('cancel', (e) => {
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      finish(false);
+    });
+
+    const mountTarget = doc.body || doc.documentElement;
+    if (!mountTarget || typeof mountTarget.appendChild !== 'function') {
+      resolve(false);
+      return;
+    }
+    mountTarget.appendChild(dialog);
+    try {
+      dialog.showModal();
+    } catch (_err) {
+      finish(false);
+    }
+  });
+}
+
+/**
+ * Resolve `data-w-confirm` confirmation via custom handler, `'confirm'` client service,
+ * native `<dialog>` modal (`data-w-confirm-modal`), or `window.confirm`.
+ * Returns a synchronous boolean when possible, or a Promise<boolean> for async modals.
+ *
+ * @param {HTMLElement|null} el
+ * @param {{ confirm?: Function, services?: { has?: Function, get?: Function }, message?: string }} [options]
+ * @returns {boolean|Promise<boolean>}
+ */
+function resolveConfirmation(el, options = {}) {
+  const attrMsg = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm') : null;
+  const message = options.message !== undefined ? options.message : attrMsg;
+  if (message === null || message === undefined || message === '') {
+    return true;
+  }
+
+  const title = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm-title') : null;
+  const okText = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm-ok') : null;
+  const cancelText = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm-cancel') : null;
+  const wantsModal = el && isFn(el.hasAttribute) ? el.hasAttribute('data-w-confirm-modal') : false;
+
+  const payload = {
+    message: String(message),
+    title: title || null,
+    okText: okText || null,
+    cancelText: cancelText || null,
+    element: el || null,
+  };
+
+  // 1. Explicit custom confirm handler (sync or async)
+  if (isFn(options.confirm)) {
+    const res = options.confirm(payload);
+    if (res && isFn(res.then)) {
+      return res.then((v) => Boolean(v));
+    }
+    return Boolean(res);
+  }
+
+  // 2. Registered 'confirm' client service (e.g. custom modal host)
+  const services = options.services;
+  if (services && isFn(services.has) && isFn(services.get) && services.has('confirm')) {
+    return Promise.resolve(services.get('confirm')).then((svc) => {
+      if (isFn(svc)) return Promise.resolve(svc(payload)).then(Boolean);
+      if (svc && isFn(svc.confirm)) return Promise.resolve(svc.confirm(payload)).then(Boolean);
+      if (svc && isFn(svc.open)) return Promise.resolve(svc.open(payload)).then(Boolean);
+      return true;
+    });
+  }
+
+  // 3. Native <dialog> modal if `data-w-confirm-modal` is present and supported
+  const doc = (el && el.ownerDocument) || (typeof document !== 'undefined' ? document : null);
+  if (wantsModal && doc && isFn(doc.createElement)) {
+    const probe = doc.createElement('dialog');
+    if (probe && isFn(probe.showModal)) {
+      return showNativeDialogConfirm({ doc, ...payload });
+    }
+  }
+
+  // 4. Fallback to window.confirm
+  const win = (doc && doc.defaultView) || (typeof window !== 'undefined' ? window : null);
+  if (win && isFn(win.confirm)) {
+    return Boolean(win.confirm(payload.message));
+  }
+
+  return true;
+}
+
 module.exports = {
   isArray,
   isNumber,
@@ -543,5 +676,6 @@ module.exports = {
   randomId,
   uid,
   setElementBusyState,
+  resolveConfirmation,
 };
 

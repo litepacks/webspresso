@@ -125,7 +125,11 @@ const normalizedTemplateNameCache = new Map();
 function normalizeTemplateName(name) {
   if (typeof name !== 'string') return name;
   const cached = normalizedTemplateNameCache.get(name);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    normalizedTemplateNameCache.delete(name);
+    normalizedTemplateNameCache.set(name, cached);
+    return cached;
+  }
   let normalized = name;
   if (name.includes('\\') || name.includes('views')) {
     normalized = name.replace(/\\/g, '/');
@@ -134,9 +138,11 @@ function normalizeTemplateName(name) {
       normalized = normalized.replace(/((?:^|\/)views)\/(?:\.\/)?views(?=\/|$)/g, '$1');
     }
   }
-  if (normalizedTemplateNameCache.size < 512) {
-    normalizedTemplateNameCache.set(name, normalized);
+  if (normalizedTemplateNameCache.size >= 512) {
+    const oldest = normalizedTemplateNameCache.keys().next().value;
+    if (oldest !== undefined) normalizedTemplateNameCache.delete(oldest);
   }
+  normalizedTemplateNameCache.set(name, normalized);
   return normalized;
 }
 
@@ -144,16 +150,22 @@ const canonicalKeyCache = new Map();
 function canonicalTemplateKey(name) {
   if (typeof name !== 'string') return String(name);
   const cached = canonicalKeyCache.get(name);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) {
+    canonicalKeyCache.delete(name);
+    canonicalKeyCache.set(name, cached);
+    return cached;
+  }
   const norm = normalizeTemplateName(name);
   let key = norm;
   if (typeof norm === 'string' && (norm.startsWith('.') || norm.startsWith('views/'))) {
     // Canonical key strips leading ./ or views/ for cycle detection
     key = norm.replace(/^\.\//, '').replace(/^views\//, '');
   }
-  if (canonicalKeyCache.size < 512) {
-    canonicalKeyCache.set(name, key);
+  if (canonicalKeyCache.size >= 512) {
+    const oldest = canonicalKeyCache.keys().next().value;
+    if (oldest !== undefined) canonicalKeyCache.delete(oldest);
   }
+  canonicalKeyCache.set(name, key);
   return key;
 }
 
@@ -343,9 +355,65 @@ function configureSafeNunjucks(templateDirs, options = {}) {
     return res;
   };
 
+  function enrichTemplateError(err) {
+    if (!err || process.env.NODE_ENV === 'production' || err._webspressoEnriched) return err;
+    err._webspressoEnriched = true;
+    const msg = String(err.message || '');
+    const m = msg.match(/\(([^)]+)\)\s*\[Line\s*(\d+),\s*Column\s*(\d+)\]/i);
+    if (!m) return err;
+    const [, tplFile, lineStr, colStr] = m;
+    const lineNum = parseInt(lineStr, 10);
+    const colNum = parseInt(colStr, 10);
+    try {
+      let srcText = null;
+      if (fs.existsSync(tplFile)) {
+        srcText = fs.readFileSync(tplFile, 'utf8');
+      } else if (Array.isArray(env.loaders)) {
+        for (const loader of env.loaders) {
+          if (loader && typeof loader.getSource === 'function') {
+            const loaded = loader.getSource(tplFile);
+            if (loaded && typeof loaded.src === 'string') {
+              srcText = loaded.src;
+              break;
+            }
+          }
+        }
+      }
+      if (srcText) {
+        const lines = srcText.split(/\r?\n/);
+        const start = Math.max(0, lineNum - 3);
+        const end = Math.min(lines.length, lineNum + 2);
+        const frameLines = [];
+        for (let i = start; i < end; i++) {
+          const num = i + 1;
+          const prefix = num === lineNum ? '>' : ' ';
+          frameLines.push(`${prefix} ${String(num).padStart(4)} | ${lines[i]}`);
+          if (num === lineNum && colNum > 0) {
+            frameLines.push(`       | ${' '.repeat(Math.max(0, colNum - 1))}^`);
+          }
+        }
+        err.templateFile = tplFile;
+        err.templateLine = lineNum;
+        err.templateColumn = colNum;
+        err.templateSnippet = frameLines.join('\n');
+        err.message = `${msg}\n\n${err.templateSnippet}`;
+      }
+    } catch (_) {}
+    return err;
+  }
+
   env.render = function(name, ctx, cb) {
     return renderStackStorage.run({ stack: [] }, () => {
-      return origRender(name, ctx, cb);
+      if (typeof cb === 'function') {
+        return origRender(name, ctx, (err, out) => {
+          cb(err ? enrichTemplateError(err) : null, out);
+        });
+      }
+      try {
+        return origRender(name, ctx);
+      } catch (err) {
+        throw enrichTemplateError(err);
+      }
     });
   };
 
@@ -1721,7 +1789,9 @@ function createApp(options = {}) {
   });
   
   nunjucksEnv.addFilter('date', (date, format = 'short') => {
+    if (date === null || date === undefined || date === '') return '';
     const d = new Date(date);
+    if (Number.isNaN(d.getTime())) return '';
     if (format === 'short') {
       return d.toLocaleDateString();
     }
@@ -1736,7 +1806,75 @@ function createApp(options = {}) {
     if (format === 'iso') {
       return d.toISOString();
     }
+    if (format === 'relative') {
+      const diffSec = Math.round((d.getTime() - Date.now()) / 1000);
+      const rtf = typeof Intl !== 'undefined' && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat('en', { numeric: 'auto' }) : null;
+      if (!rtf) return d.toLocaleDateString();
+      const abs = Math.abs(diffSec);
+      if (abs < 60) return rtf.format(diffSec, 'second');
+      if (abs < 3600) return rtf.format(Math.round(diffSec / 60), 'minute');
+      if (abs < 86400) return rtf.format(Math.round(diffSec / 3600), 'hour');
+      return rtf.format(Math.round(diffSec / 86400), 'day');
+    }
     return d.toString();
+  });
+
+  nunjucksEnv.addFilter('relativeTime', (date, loc = 'en') => {
+    if (date === null || date === undefined || date === '') return '';
+    const d = new Date(date);
+    if (Number.isNaN(d.getTime())) return '';
+    const diffSec = Math.round((d.getTime() - Date.now()) / 1000);
+    if (typeof Intl === 'undefined' || !Intl.RelativeTimeFormat) return d.toLocaleDateString();
+    const rtf = new Intl.RelativeTimeFormat(loc, { numeric: 'auto' });
+    const abs = Math.abs(diffSec);
+    if (abs < 60) return rtf.format(diffSec, 'second');
+    if (abs < 3600) return rtf.format(Math.round(diffSec / 60), 'minute');
+    if (abs < 86400) return rtf.format(Math.round(diffSec / 3600), 'hour');
+    return rtf.format(Math.round(diffSec / 86400), 'day');
+  });
+
+  nunjucksEnv.addFilter('currency', (amount, curr = 'USD', loc = 'en-US') => {
+    const num = Number(amount);
+    if (!Number.isFinite(num)) return '';
+    if (typeof Intl !== 'undefined' && Intl.NumberFormat) {
+      return new Intl.NumberFormat(loc, { style: 'currency', currency: curr }).format(num);
+    }
+    return `${num.toFixed(2)} ${curr}`;
+  });
+
+  nunjucksEnv.addFilter('truncate', (str, maxLen = 100, suffix = '...') => {
+    if (str === null || str === undefined) return '';
+    const s = String(str);
+    if (s.length <= maxLen) return s;
+    return s.slice(0, Math.max(0, maxLen - suffix.length)).trimEnd() + suffix;
+  });
+
+  nunjucksEnv.addFilter('slugify', (str) => {
+    if (!str) return '';
+    return String(str)
+      .toLowerCase()
+      .trim()
+      .replace(/[\s_]+/g, '-')
+      .replace(/[^\w-]+/g, '')
+      .replace(/--+/g, '-');
+  });
+
+  nunjucksEnv.addFilter('classNames', (...args) => {
+    const classes = [];
+    const visit = (item) => {
+      if (!item) return;
+      if (typeof item === 'string') {
+        classes.push(item);
+      } else if (Array.isArray(item)) {
+        item.forEach(visit);
+      } else if (typeof item === 'object') {
+        for (const [k, v] of Object.entries(item)) {
+          if (v) classes.push(k);
+        }
+      }
+    };
+    args.forEach(visit);
+    return classes.join(' ');
   });
 
   // Merge module middlewares discovered by core

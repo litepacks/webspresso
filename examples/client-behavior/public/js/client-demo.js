@@ -525,6 +525,139 @@ function setElementBusyState(el, isBusy) {
   }
 }
 
+function showNativeDialogConfirm({ doc, message, title, okText, cancelText }) {
+  return new Promise((resolve) => {
+    const dialog = doc.createElement('dialog');
+    dialog.setAttribute('data-w-confirm-dialog', 'true');
+
+    if (title) {
+      const h = doc.createElement('h3');
+      h.textContent = title;
+      dialog.appendChild(h);
+    }
+
+    const p = doc.createElement('p');
+    p.textContent = message;
+    dialog.appendChild(p);
+
+    const actions = doc.createElement('div');
+    const cancelBtn = doc.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.setAttribute('data-w-confirm-action', 'cancel');
+    cancelBtn.textContent = cancelText || 'Cancel';
+
+    const okBtn = doc.createElement('button');
+    okBtn.type = 'button';
+    okBtn.setAttribute('data-w-confirm-action', 'confirm');
+    okBtn.textContent = okText || 'Confirm';
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(okBtn);
+    dialog.appendChild(actions);
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (typeof dialog.close === 'function' && dialog.open) {
+          dialog.close();
+        }
+      } catch (_e) {}
+      if (dialog.parentNode && typeof dialog.parentNode.removeChild === 'function') {
+        dialog.parentNode.removeChild(dialog);
+      }
+      resolve(result);
+    };
+
+    cancelBtn.addEventListener('click', () => finish(false));
+    okBtn.addEventListener('click', () => finish(true));
+    dialog.addEventListener('cancel', (e) => {
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      finish(false);
+    });
+
+    const mountTarget = doc.body || doc.documentElement;
+    if (!mountTarget || typeof mountTarget.appendChild !== 'function') {
+      resolve(false);
+      return;
+    }
+    mountTarget.appendChild(dialog);
+    try {
+      dialog.showModal();
+    } catch (_err) {
+      finish(false);
+    }
+  });
+}
+
+/**
+ * Resolve `data-w-confirm` confirmation via custom handler, `'confirm'` client service,
+ * native `<dialog>` modal (`data-w-confirm-modal`), or `window.confirm`.
+ * Returns a synchronous boolean when possible, or a Promise<boolean> for async modals.
+ *
+ * @param {HTMLElement|null} el
+ * @param {{ confirm?: Function, services?: { has?: Function, get?: Function }, message?: string }} [options]
+ * @returns {boolean|Promise<boolean>}
+ */
+function resolveConfirmation(el, options = {}) {
+  const attrMsg = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm') : null;
+  const message = options.message !== undefined ? options.message : attrMsg;
+  if (message === null || message === undefined || message === '') {
+    return true;
+  }
+
+  const title = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm-title') : null;
+  const okText = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm-ok') : null;
+  const cancelText = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm-cancel') : null;
+  const wantsModal = el && isFn(el.hasAttribute) ? el.hasAttribute('data-w-confirm-modal') : false;
+
+  const payload = {
+    message: String(message),
+    title: title || null,
+    okText: okText || null,
+    cancelText: cancelText || null,
+    element: el || null,
+  };
+
+  // 1. Explicit custom confirm handler (sync or async)
+  if (isFn(options.confirm)) {
+    const res = options.confirm(payload);
+    if (res && isFn(res.then)) {
+      return res.then((v) => Boolean(v));
+    }
+    return Boolean(res);
+  }
+
+  // 2. Registered 'confirm' client service (e.g. custom modal host)
+  const services = options.services;
+  if (services && isFn(services.has) && isFn(services.get) && services.has('confirm')) {
+    return Promise.resolve(services.get('confirm')).then((svc) => {
+      if (isFn(svc)) return Promise.resolve(svc(payload)).then(Boolean);
+      if (svc && isFn(svc.confirm)) return Promise.resolve(svc.confirm(payload)).then(Boolean);
+      if (svc && isFn(svc.open)) return Promise.resolve(svc.open(payload)).then(Boolean);
+      return true;
+    });
+  }
+
+  // 3. Native <dialog> modal if `data-w-confirm-modal` is present and supported
+  const doc = (el && el.ownerDocument) || (typeof document !== 'undefined' ? document : null);
+  if (wantsModal && doc && isFn(doc.createElement)) {
+    const probe = doc.createElement('dialog');
+    if (probe && isFn(probe.showModal)) {
+      return showNativeDialogConfirm({ doc, ...payload });
+    }
+  }
+
+  // 4. Fallback to window.confirm
+  const win = (doc && doc.defaultView) || (typeof window !== 'undefined' ? window : null);
+  if (win && isFn(win.confirm)) {
+    return Boolean(win.confirm(payload.message));
+  }
+
+  return true;
+}
+
 module.exports = {
   isArray,
   isNumber,
@@ -547,6 +680,7 @@ module.exports = {
   randomId,
   uid,
   setElementBusyState,
+  resolveConfirmation,
 };
 
 
@@ -1075,6 +1209,139 @@ function setElementBusyState(el, isBusy) {
   }
 }
 
+function showNativeDialogConfirm({ doc, message, title, okText, cancelText }) {
+  return new Promise((resolve) => {
+    const dialog = doc.createElement('dialog');
+    dialog.setAttribute('data-w-confirm-dialog', 'true');
+
+    if (title) {
+      const h = doc.createElement('h3');
+      h.textContent = title;
+      dialog.appendChild(h);
+    }
+
+    const p = doc.createElement('p');
+    p.textContent = message;
+    dialog.appendChild(p);
+
+    const actions = doc.createElement('div');
+    const cancelBtn = doc.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.setAttribute('data-w-confirm-action', 'cancel');
+    cancelBtn.textContent = cancelText || 'Cancel';
+
+    const okBtn = doc.createElement('button');
+    okBtn.type = 'button';
+    okBtn.setAttribute('data-w-confirm-action', 'confirm');
+    okBtn.textContent = okText || 'Confirm';
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(okBtn);
+    dialog.appendChild(actions);
+
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      try {
+        if (typeof dialog.close === 'function' && dialog.open) {
+          dialog.close();
+        }
+      } catch (_e) {}
+      if (dialog.parentNode && typeof dialog.parentNode.removeChild === 'function') {
+        dialog.parentNode.removeChild(dialog);
+      }
+      resolve(result);
+    };
+
+    cancelBtn.addEventListener('click', () => finish(false));
+    okBtn.addEventListener('click', () => finish(true));
+    dialog.addEventListener('cancel', (e) => {
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      finish(false);
+    });
+
+    const mountTarget = doc.body || doc.documentElement;
+    if (!mountTarget || typeof mountTarget.appendChild !== 'function') {
+      resolve(false);
+      return;
+    }
+    mountTarget.appendChild(dialog);
+    try {
+      dialog.showModal();
+    } catch (_err) {
+      finish(false);
+    }
+  });
+}
+
+/**
+ * Resolve `data-w-confirm` confirmation via custom handler, `'confirm'` client service,
+ * native `<dialog>` modal (`data-w-confirm-modal`), or `window.confirm`.
+ * Returns a synchronous boolean when possible, or a Promise<boolean> for async modals.
+ *
+ * @param {HTMLElement|null} el
+ * @param {{ confirm?: Function, services?: { has?: Function, get?: Function }, message?: string }} [options]
+ * @returns {boolean|Promise<boolean>}
+ */
+function resolveConfirmation(el, options = {}) {
+  const attrMsg = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm') : null;
+  const message = options.message !== undefined ? options.message : attrMsg;
+  if (message === null || message === undefined || message === '') {
+    return true;
+  }
+
+  const title = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm-title') : null;
+  const okText = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm-ok') : null;
+  const cancelText = el && isFn(el.getAttribute) ? el.getAttribute('data-w-confirm-cancel') : null;
+  const wantsModal = el && isFn(el.hasAttribute) ? el.hasAttribute('data-w-confirm-modal') : false;
+
+  const payload = {
+    message: String(message),
+    title: title || null,
+    okText: okText || null,
+    cancelText: cancelText || null,
+    element: el || null,
+  };
+
+  // 1. Explicit custom confirm handler (sync or async)
+  if (isFn(options.confirm)) {
+    const res = options.confirm(payload);
+    if (res && isFn(res.then)) {
+      return res.then((v) => Boolean(v));
+    }
+    return Boolean(res);
+  }
+
+  // 2. Registered 'confirm' client service (e.g. custom modal host)
+  const services = options.services;
+  if (services && isFn(services.has) && isFn(services.get) && services.has('confirm')) {
+    return Promise.resolve(services.get('confirm')).then((svc) => {
+      if (isFn(svc)) return Promise.resolve(svc(payload)).then(Boolean);
+      if (svc && isFn(svc.confirm)) return Promise.resolve(svc.confirm(payload)).then(Boolean);
+      if (svc && isFn(svc.open)) return Promise.resolve(svc.open(payload)).then(Boolean);
+      return true;
+    });
+  }
+
+  // 3. Native <dialog> modal if `data-w-confirm-modal` is present and supported
+  const doc = (el && el.ownerDocument) || (typeof document !== 'undefined' ? document : null);
+  if (wantsModal && doc && isFn(doc.createElement)) {
+    const probe = doc.createElement('dialog');
+    if (probe && isFn(probe.showModal)) {
+      return showNativeDialogConfirm({ doc, ...payload });
+    }
+  }
+
+  // 4. Fallback to window.confirm
+  const win = (doc && doc.defaultView) || (typeof window !== 'undefined' ? window : null);
+  if (win && isFn(win.confirm)) {
+    return Boolean(win.confirm(payload.message));
+  }
+
+  return true;
+}
+
 module.exports = {
   isArray,
   isNumber,
@@ -1097,6 +1364,7 @@ module.exports = {
   randomId,
   uid,
   setElementBusyState,
+  resolveConfirmation,
 };
 
 
@@ -4905,7 +5173,7 @@ module.exports = {
 'use strict';
 
 const { defaultStorage } = require('./storage');
-const { isArray, setElementBusyState, isFn } = require('./utils');
+const { isArray, setElementBusyState, isFn, resolveConfirmation } = require('./utils');
 
 /**
  * Webspresso Native HTML Form Layer & Typed Form Handle
@@ -5928,6 +6196,23 @@ function createFormHandle(formEl, options = {}) {
     // Prevent double submit while pending
     if (pending) {
       return { submitted: false, reason: 'pending' };
+    }
+
+    // 0. Built-in `data-w-confirm` guard (supports submitter or form attribute, sync or async modal)
+    const submitterEl =
+      (event && event.submitter) || submitOptions.submitter || null;
+    const confirmTarget =
+      submitterEl && isFn(submitterEl.getAttribute) && submitterEl.getAttribute('data-w-confirm')
+        ? submitterEl
+        : formEl;
+    if (confirmTarget && isFn(confirmTarget.getAttribute) && confirmTarget.getAttribute('data-w-confirm')) {
+      const confirmed = await resolveConfirmation(confirmTarget, {
+        confirm: submitOptions.confirm || options.confirm,
+        services: options.services,
+      });
+      if (!confirmed) {
+        return { submitted: false, reason: 'canceled' };
+      }
     }
 
     // 1. Native HTML5 constraint validation first
@@ -9388,7 +9673,7 @@ const {
   decorateElement,
   parseDurationMs,
   parseRefetchMode,
-  setElementBusyState, isFn, setByPath, NOOP_LOGGER } = require('./utils');
+  setElementBusyState, isFn, setByPath, NOOP_LOGGER, resolveConfirmation } = require('./utils');
 
 function getClientLoggerFactory() {
   if (process.env.NODE_ENV !== 'production') {
@@ -9850,6 +10135,7 @@ function createControllerRuntime(options = {}) {
   const debug = options.debug || null;
   const syncBus = options.syncBus || null;
   const runtimeOnError = isFn(options.onError) ? options.onError : null;
+  const runtimeConfirm = isFn(options.confirm) ? options.confirm : null;
   const contextStore =
     options.contextStore ||
     createClientContextStore({
@@ -10431,6 +10717,12 @@ function createControllerRuntime(options = {}) {
           datastar.engine.signals.value(`${signalPrefix}.error`);
           return _error;
         },
+        get errorMessage() {
+          datastar.engine.signals.value(`${signalPrefix}.error`);
+          if (!_error) return '';
+          if (typeof _error === 'string') return _error;
+          return _error.message ? String(_error.message) : String(_error);
+        },
         get stale() {
           datastar.engine.signals.value(`${signalPrefix}.stale`);
           return _stale || (_lastUpdatedAt > 0 && staleTimeMs > 0 && Date.now() - _lastUpdatedAt >= staleTimeMs);
@@ -10858,6 +11150,7 @@ function createControllerRuntime(options = {}) {
         datastar,
         debug,
         services,
+        confirm: runtimeConfirm,
         ...formOptions,
       });
       scopedForms.set(handle.name, handle);
@@ -11330,15 +11623,69 @@ function createControllerRuntime(options = {}) {
         return undefined;
       }
 
-      // Built-in `data-w-confirm` guard
+      const executeAction = () => {
+        const decoratedEl = decorateElement(actionEl);
+        currentActionEl = decoratedEl || null;
+        const prevContext = activeControllerContext;
+        activeControllerContext = ctx;
+        try {
+          const res = fn(ctx, event, decoratedEl);
+          if (res && isFn(res.then)) {
+            setActionBusy(actionName, 1);
+            setElementBusyState(actionEl, true);
+            return res.then(
+              (val) => {
+                setActionBusy(actionName, -1);
+                setElementBusyState(actionEl, false);
+                return val;
+              },
+              (err) => {
+                setActionBusy(actionName, -1);
+                setElementBusyState(actionEl, false);
+                // Ignore canceled/superseded request errors on disconnected or superseded instances
+                if (err && err.isCanceled) return undefined;
+                handleControllerError(err, {
+                  action: actionName,
+                  event,
+                  actionEl: decoratedEl,
+                  phase: 'action',
+                });
+                throw err;
+              }
+            );
+          }
+          return res;
+        } catch (err) {
+          if (err && err.isCanceled) return undefined;
+          handleControllerError(err, {
+            action: actionName,
+            event,
+            actionEl: decoratedEl,
+            phase: 'action',
+          });
+          throw err;
+        } finally {
+          currentActionEl = null;
+          activeControllerContext = prevContext;
+        }
+      };
+
+      // Built-in `data-w-confirm` guard (supports sync window.confirm and async modal/service)
       if (actionEl && isFn(actionEl.getAttribute)) {
         const confirmMsg = actionEl.getAttribute('data-w-confirm');
         if (confirmMsg !== null && confirmMsg !== '') {
-          const confirmFn =
-            typeof window !== 'undefined' && isFn(window.confirm)
-              ? window.confirm.bind(window)
-              : null;
-          if (confirmFn && !confirmFn(confirmMsg)) {
+          const confirmRes = resolveConfirmation(actionEl, {
+            confirm: runtimeConfirm,
+            services,
+            message: confirmMsg,
+          });
+          if (confirmRes && isFn(confirmRes.then)) {
+            if (event && isFn(event.preventDefault)) {
+              event.preventDefault();
+            }
+            return confirmRes.then((ok) => (ok ? executeAction() : undefined));
+          }
+          if (!confirmRes) {
             if (event && isFn(event.preventDefault)) {
               event.preventDefault();
             }
@@ -11347,50 +11694,7 @@ function createControllerRuntime(options = {}) {
         }
       }
 
-      const decoratedEl = decorateElement(actionEl);
-      currentActionEl = decoratedEl || null;
-      const prevContext = activeControllerContext;
-      activeControllerContext = ctx;
-      try {
-        const res = fn(ctx, event, decoratedEl);
-        if (res && isFn(res.then)) {
-          setActionBusy(actionName, 1);
-          setElementBusyState(actionEl, true);
-          return res.then(
-            (val) => {
-              setActionBusy(actionName, -1);
-              setElementBusyState(actionEl, false);
-              return val;
-            },
-            (err) => {
-              setActionBusy(actionName, -1);
-              setElementBusyState(actionEl, false);
-              // Ignore canceled/superseded request errors on disconnected or superseded instances
-              if (err && err.isCanceled) return undefined;
-              handleControllerError(err, {
-                action: actionName,
-                event,
-                actionEl: decoratedEl,
-                phase: 'action',
-              });
-              throw err;
-            }
-          );
-        }
-        return res;
-      } catch (err) {
-        if (err && err.isCanceled) return undefined;
-        handleControllerError(err, {
-          action: actionName,
-          event,
-          actionEl: decoratedEl,
-          phase: 'action',
-        });
-        throw err;
-      } finally {
-        currentActionEl = null;
-        activeControllerContext = prevContext;
-      }
+      return executeAction();
     }
 
     // 7b. Cross-tab selective state sync (`sync: ['theme']` or `sync: { keys: ['theme'], channel: '...' }`)
@@ -11791,6 +12095,7 @@ function createControllerRuntime(options = {}) {
           datastar,
           debug,
           services,
+          confirm: runtimeConfirm,
         });
         standaloneForms.set(formEl, handle);
         activeStandaloneForms.add(handle);
@@ -15052,6 +15357,7 @@ function createClientRuntime(options = {}) {
     debug,
     syncBus,
     onError: options.onError,
+    confirm: options.confirm,
     contextStore,
     apiConfig,
     services,
@@ -15066,6 +15372,99 @@ function createClientRuntime(options = {}) {
   }
 
   let observer = null;
+  const realtimeUnsubscribers = new Set();
+
+  function extractRealtimeTags(payload, mapPayload) {
+    if (isFn(mapPayload)) {
+      const mapped = mapPayload(payload);
+      return isArray(mapped) ? mapped : mapped ? [mapped] : [];
+    }
+    let raw = payload;
+    if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string') {
+      try {
+        raw = JSON.parse(raw.data);
+      } catch (_e) {
+        raw = raw.data;
+      }
+    }
+    if (typeof raw === 'string') return raw ? [raw] : [];
+    if (isArray(raw)) return raw.filter((t) => typeof t === 'string' && t);
+    if (raw && typeof raw === 'object') {
+      const list = raw.tags || raw.invalidate || raw.payload?.tags || raw.payload?.invalidate;
+      if (isArray(list)) return list.filter((t) => typeof t === 'string' && t);
+      if (typeof list === 'string' && list) return [list];
+    }
+    return [];
+  }
+
+  /**
+   * Bridge a realtime client (`core/realtime`, Socket.IO, EventSource, or EventEmitter)
+   * to fragment invalidation. Automatically unsubscribes on `runtime.destroy()`.
+   */
+  function connectRealtime(client, rtOptions = {}) {
+    if (!client || typeof client !== 'object') {
+      throw new TypeError('connectRealtime(client) requires a realtime client or EventTarget.');
+    }
+    const eventName = rtOptions.event || 'invalidate';
+    const mapPayload = isFn(rtOptions.mapPayload) ? rtOptions.mapPayload : null;
+    const onError = isFn(rtOptions.onError) ? rtOptions.onError : null;
+
+    const handler = (payload) => {
+      try {
+        const tags = extractRealtimeTags(payload, mapPayload);
+        if (tags.length > 0) {
+          Promise.resolve(
+            fragments.invalidate(tags, { source: 'realtime', event: eventName })
+          ).catch((err) => {
+            if (onError) onError(err);
+          });
+        }
+      } catch (err) {
+        if (onError) onError(err);
+      }
+    };
+
+    let unsub = null;
+    if (isFn(client.on)) {
+      const ret = client.on(eventName, handler);
+      unsub = isFn(ret)
+        ? ret
+        : () => {
+            if (isFn(client.off)) client.off(eventName, handler);
+            else if (isFn(client.removeListener)) client.removeListener(eventName, handler);
+          };
+    } else if (isFn(client.addEventListener)) {
+      client.addEventListener(eventName, handler);
+      unsub = () => {
+        if (isFn(client.removeEventListener)) client.removeEventListener(eventName, handler);
+      };
+    } else if (isFn(client.subscribe)) {
+      const ret = client.subscribe(eventName, handler);
+      unsub = isFn(ret) ? ret : () => {};
+    } else {
+      throw new TypeError('Realtime client must implement `.on()`, `.addEventListener()`, or `.subscribe()`.');
+    }
+
+    const wrappedUnsub = () => {
+      if (!realtimeUnsubscribers.has(wrappedUnsub)) return;
+      realtimeUnsubscribers.delete(wrappedUnsub);
+      try {
+        unsub();
+      } catch (_e) {}
+    };
+    realtimeUnsubscribers.add(wrappedUnsub);
+    return wrappedUnsub;
+  }
+
+  /**
+   * Rescan a DOM root (e.g. after Swup or View Transitions swap) to prune detached
+   * instances and mount new controllers, forms, and fragments.
+   */
+  async function rescan(targetRoot) {
+    const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
+    fragments.syncDomInstances(root);
+    return controllers.mountSubtree(root);
+  }
 
   async function mount(targetRoot) {
     const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
@@ -15120,6 +15519,10 @@ function createClientRuntime(options = {}) {
     if (syncBus) {
       syncBus.destroy();
     }
+    for (const unsub of Array.from(realtimeUnsubscribers)) {
+      unsub();
+    }
+    realtimeUnsubscribers.clear();
     if (runtime && runtime.devtool && isFn(runtime.devtool.destroy)) {
       try {
         runtime.devtool.destroy();
@@ -15148,9 +15551,11 @@ function createClientRuntime(options = {}) {
     getContext: () => contextStore.context,
     getRoute: () => contextStore.route,
     mount,
+    rescan,
     unmount,
     destroy,
     dispose: destroy,
+    connectRealtime,
     getControllerInstance: (el, name) => controllers.getInstanceForElement(el, name),
     getController: (el, name) => controllers.getInstanceForElement(el, name),
     invalidate: (tags, meta) => fragments.invalidate(tags, meta),
@@ -15174,10 +15579,15 @@ function createClientRuntime(options = {}) {
           datastar,
           debug,
           services,
+          confirm: options.confirm,
           ...formOpts,
         }),
     },
   };
+
+  if (options.realtime) {
+    connectRealtime(options.realtime, options.realtimeOptions || {});
+  }
 
   if (typeof window !== 'undefined') {
     window.__WEBSPRESSO_CLIENT__ = runtime;
@@ -15646,6 +16056,7 @@ function createClientRuntime(options = {}) {
     debug,
     syncBus,
     onError: options.onError,
+    confirm: options.confirm,
     contextStore,
     apiConfig,
     services,
@@ -15660,6 +16071,99 @@ function createClientRuntime(options = {}) {
   }
 
   let observer = null;
+  const realtimeUnsubscribers = new Set();
+
+  function extractRealtimeTags(payload, mapPayload) {
+    if (isFn(mapPayload)) {
+      const mapped = mapPayload(payload);
+      return isArray(mapped) ? mapped : mapped ? [mapped] : [];
+    }
+    let raw = payload;
+    if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string') {
+      try {
+        raw = JSON.parse(raw.data);
+      } catch (_e) {
+        raw = raw.data;
+      }
+    }
+    if (typeof raw === 'string') return raw ? [raw] : [];
+    if (isArray(raw)) return raw.filter((t) => typeof t === 'string' && t);
+    if (raw && typeof raw === 'object') {
+      const list = raw.tags || raw.invalidate || raw.payload?.tags || raw.payload?.invalidate;
+      if (isArray(list)) return list.filter((t) => typeof t === 'string' && t);
+      if (typeof list === 'string' && list) return [list];
+    }
+    return [];
+  }
+
+  /**
+   * Bridge a realtime client (`core/realtime`, Socket.IO, EventSource, or EventEmitter)
+   * to fragment invalidation. Automatically unsubscribes on `runtime.destroy()`.
+   */
+  function connectRealtime(client, rtOptions = {}) {
+    if (!client || typeof client !== 'object') {
+      throw new TypeError('connectRealtime(client) requires a realtime client or EventTarget.');
+    }
+    const eventName = rtOptions.event || 'invalidate';
+    const mapPayload = isFn(rtOptions.mapPayload) ? rtOptions.mapPayload : null;
+    const onError = isFn(rtOptions.onError) ? rtOptions.onError : null;
+
+    const handler = (payload) => {
+      try {
+        const tags = extractRealtimeTags(payload, mapPayload);
+        if (tags.length > 0) {
+          Promise.resolve(
+            fragments.invalidate(tags, { source: 'realtime', event: eventName })
+          ).catch((err) => {
+            if (onError) onError(err);
+          });
+        }
+      } catch (err) {
+        if (onError) onError(err);
+      }
+    };
+
+    let unsub = null;
+    if (isFn(client.on)) {
+      const ret = client.on(eventName, handler);
+      unsub = isFn(ret)
+        ? ret
+        : () => {
+            if (isFn(client.off)) client.off(eventName, handler);
+            else if (isFn(client.removeListener)) client.removeListener(eventName, handler);
+          };
+    } else if (isFn(client.addEventListener)) {
+      client.addEventListener(eventName, handler);
+      unsub = () => {
+        if (isFn(client.removeEventListener)) client.removeEventListener(eventName, handler);
+      };
+    } else if (isFn(client.subscribe)) {
+      const ret = client.subscribe(eventName, handler);
+      unsub = isFn(ret) ? ret : () => {};
+    } else {
+      throw new TypeError('Realtime client must implement `.on()`, `.addEventListener()`, or `.subscribe()`.');
+    }
+
+    const wrappedUnsub = () => {
+      if (!realtimeUnsubscribers.has(wrappedUnsub)) return;
+      realtimeUnsubscribers.delete(wrappedUnsub);
+      try {
+        unsub();
+      } catch (_e) {}
+    };
+    realtimeUnsubscribers.add(wrappedUnsub);
+    return wrappedUnsub;
+  }
+
+  /**
+   * Rescan a DOM root (e.g. after Swup or View Transitions swap) to prune detached
+   * instances and mount new controllers, forms, and fragments.
+   */
+  async function rescan(targetRoot) {
+    const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
+    fragments.syncDomInstances(root);
+    return controllers.mountSubtree(root);
+  }
 
   async function mount(targetRoot) {
     const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
@@ -15714,6 +16218,10 @@ function createClientRuntime(options = {}) {
     if (syncBus) {
       syncBus.destroy();
     }
+    for (const unsub of Array.from(realtimeUnsubscribers)) {
+      unsub();
+    }
+    realtimeUnsubscribers.clear();
     if (runtime && runtime.devtool && isFn(runtime.devtool.destroy)) {
       try {
         runtime.devtool.destroy();
@@ -15742,9 +16250,11 @@ function createClientRuntime(options = {}) {
     getContext: () => contextStore.context,
     getRoute: () => contextStore.route,
     mount,
+    rescan,
     unmount,
     destroy,
     dispose: destroy,
+    connectRealtime,
     getControllerInstance: (el, name) => controllers.getInstanceForElement(el, name),
     getController: (el, name) => controllers.getInstanceForElement(el, name),
     invalidate: (tags, meta) => fragments.invalidate(tags, meta),
@@ -15768,10 +16278,15 @@ function createClientRuntime(options = {}) {
           datastar,
           debug,
           services,
+          confirm: options.confirm,
           ...formOpts,
         }),
     },
   };
+
+  if (options.realtime) {
+    connectRealtime(options.realtime, options.realtimeOptions || {});
+  }
 
   if (typeof window !== 'undefined') {
     window.__WEBSPRESSO_CLIENT__ = runtime;
@@ -16240,6 +16755,7 @@ function createClientRuntime(options = {}) {
     debug,
     syncBus,
     onError: options.onError,
+    confirm: options.confirm,
     contextStore,
     apiConfig,
     services,
@@ -16254,6 +16770,99 @@ function createClientRuntime(options = {}) {
   }
 
   let observer = null;
+  const realtimeUnsubscribers = new Set();
+
+  function extractRealtimeTags(payload, mapPayload) {
+    if (isFn(mapPayload)) {
+      const mapped = mapPayload(payload);
+      return isArray(mapped) ? mapped : mapped ? [mapped] : [];
+    }
+    let raw = payload;
+    if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string') {
+      try {
+        raw = JSON.parse(raw.data);
+      } catch (_e) {
+        raw = raw.data;
+      }
+    }
+    if (typeof raw === 'string') return raw ? [raw] : [];
+    if (isArray(raw)) return raw.filter((t) => typeof t === 'string' && t);
+    if (raw && typeof raw === 'object') {
+      const list = raw.tags || raw.invalidate || raw.payload?.tags || raw.payload?.invalidate;
+      if (isArray(list)) return list.filter((t) => typeof t === 'string' && t);
+      if (typeof list === 'string' && list) return [list];
+    }
+    return [];
+  }
+
+  /**
+   * Bridge a realtime client (`core/realtime`, Socket.IO, EventSource, or EventEmitter)
+   * to fragment invalidation. Automatically unsubscribes on `runtime.destroy()`.
+   */
+  function connectRealtime(client, rtOptions = {}) {
+    if (!client || typeof client !== 'object') {
+      throw new TypeError('connectRealtime(client) requires a realtime client or EventTarget.');
+    }
+    const eventName = rtOptions.event || 'invalidate';
+    const mapPayload = isFn(rtOptions.mapPayload) ? rtOptions.mapPayload : null;
+    const onError = isFn(rtOptions.onError) ? rtOptions.onError : null;
+
+    const handler = (payload) => {
+      try {
+        const tags = extractRealtimeTags(payload, mapPayload);
+        if (tags.length > 0) {
+          Promise.resolve(
+            fragments.invalidate(tags, { source: 'realtime', event: eventName })
+          ).catch((err) => {
+            if (onError) onError(err);
+          });
+        }
+      } catch (err) {
+        if (onError) onError(err);
+      }
+    };
+
+    let unsub = null;
+    if (isFn(client.on)) {
+      const ret = client.on(eventName, handler);
+      unsub = isFn(ret)
+        ? ret
+        : () => {
+            if (isFn(client.off)) client.off(eventName, handler);
+            else if (isFn(client.removeListener)) client.removeListener(eventName, handler);
+          };
+    } else if (isFn(client.addEventListener)) {
+      client.addEventListener(eventName, handler);
+      unsub = () => {
+        if (isFn(client.removeEventListener)) client.removeEventListener(eventName, handler);
+      };
+    } else if (isFn(client.subscribe)) {
+      const ret = client.subscribe(eventName, handler);
+      unsub = isFn(ret) ? ret : () => {};
+    } else {
+      throw new TypeError('Realtime client must implement `.on()`, `.addEventListener()`, or `.subscribe()`.');
+    }
+
+    const wrappedUnsub = () => {
+      if (!realtimeUnsubscribers.has(wrappedUnsub)) return;
+      realtimeUnsubscribers.delete(wrappedUnsub);
+      try {
+        unsub();
+      } catch (_e) {}
+    };
+    realtimeUnsubscribers.add(wrappedUnsub);
+    return wrappedUnsub;
+  }
+
+  /**
+   * Rescan a DOM root (e.g. after Swup or View Transitions swap) to prune detached
+   * instances and mount new controllers, forms, and fragments.
+   */
+  async function rescan(targetRoot) {
+    const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
+    fragments.syncDomInstances(root);
+    return controllers.mountSubtree(root);
+  }
 
   async function mount(targetRoot) {
     const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
@@ -16308,6 +16917,10 @@ function createClientRuntime(options = {}) {
     if (syncBus) {
       syncBus.destroy();
     }
+    for (const unsub of Array.from(realtimeUnsubscribers)) {
+      unsub();
+    }
+    realtimeUnsubscribers.clear();
     if (runtime && runtime.devtool && isFn(runtime.devtool.destroy)) {
       try {
         runtime.devtool.destroy();
@@ -16336,9 +16949,11 @@ function createClientRuntime(options = {}) {
     getContext: () => contextStore.context,
     getRoute: () => contextStore.route,
     mount,
+    rescan,
     unmount,
     destroy,
     dispose: destroy,
+    connectRealtime,
     getControllerInstance: (el, name) => controllers.getInstanceForElement(el, name),
     getController: (el, name) => controllers.getInstanceForElement(el, name),
     invalidate: (tags, meta) => fragments.invalidate(tags, meta),
@@ -16362,10 +16977,15 @@ function createClientRuntime(options = {}) {
           datastar,
           debug,
           services,
+          confirm: options.confirm,
           ...formOpts,
         }),
     },
   };
+
+  if (options.realtime) {
+    connectRealtime(options.realtime, options.realtimeOptions || {});
+  }
 
   if (typeof window !== 'undefined') {
     window.__WEBSPRESSO_CLIENT__ = runtime;
@@ -16834,6 +17454,7 @@ function createClientRuntime(options = {}) {
     debug,
     syncBus,
     onError: options.onError,
+    confirm: options.confirm,
     contextStore,
     apiConfig,
     services,
@@ -16848,6 +17469,99 @@ function createClientRuntime(options = {}) {
   }
 
   let observer = null;
+  const realtimeUnsubscribers = new Set();
+
+  function extractRealtimeTags(payload, mapPayload) {
+    if (isFn(mapPayload)) {
+      const mapped = mapPayload(payload);
+      return isArray(mapped) ? mapped : mapped ? [mapped] : [];
+    }
+    let raw = payload;
+    if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string') {
+      try {
+        raw = JSON.parse(raw.data);
+      } catch (_e) {
+        raw = raw.data;
+      }
+    }
+    if (typeof raw === 'string') return raw ? [raw] : [];
+    if (isArray(raw)) return raw.filter((t) => typeof t === 'string' && t);
+    if (raw && typeof raw === 'object') {
+      const list = raw.tags || raw.invalidate || raw.payload?.tags || raw.payload?.invalidate;
+      if (isArray(list)) return list.filter((t) => typeof t === 'string' && t);
+      if (typeof list === 'string' && list) return [list];
+    }
+    return [];
+  }
+
+  /**
+   * Bridge a realtime client (`core/realtime`, Socket.IO, EventSource, or EventEmitter)
+   * to fragment invalidation. Automatically unsubscribes on `runtime.destroy()`.
+   */
+  function connectRealtime(client, rtOptions = {}) {
+    if (!client || typeof client !== 'object') {
+      throw new TypeError('connectRealtime(client) requires a realtime client or EventTarget.');
+    }
+    const eventName = rtOptions.event || 'invalidate';
+    const mapPayload = isFn(rtOptions.mapPayload) ? rtOptions.mapPayload : null;
+    const onError = isFn(rtOptions.onError) ? rtOptions.onError : null;
+
+    const handler = (payload) => {
+      try {
+        const tags = extractRealtimeTags(payload, mapPayload);
+        if (tags.length > 0) {
+          Promise.resolve(
+            fragments.invalidate(tags, { source: 'realtime', event: eventName })
+          ).catch((err) => {
+            if (onError) onError(err);
+          });
+        }
+      } catch (err) {
+        if (onError) onError(err);
+      }
+    };
+
+    let unsub = null;
+    if (isFn(client.on)) {
+      const ret = client.on(eventName, handler);
+      unsub = isFn(ret)
+        ? ret
+        : () => {
+            if (isFn(client.off)) client.off(eventName, handler);
+            else if (isFn(client.removeListener)) client.removeListener(eventName, handler);
+          };
+    } else if (isFn(client.addEventListener)) {
+      client.addEventListener(eventName, handler);
+      unsub = () => {
+        if (isFn(client.removeEventListener)) client.removeEventListener(eventName, handler);
+      };
+    } else if (isFn(client.subscribe)) {
+      const ret = client.subscribe(eventName, handler);
+      unsub = isFn(ret) ? ret : () => {};
+    } else {
+      throw new TypeError('Realtime client must implement `.on()`, `.addEventListener()`, or `.subscribe()`.');
+    }
+
+    const wrappedUnsub = () => {
+      if (!realtimeUnsubscribers.has(wrappedUnsub)) return;
+      realtimeUnsubscribers.delete(wrappedUnsub);
+      try {
+        unsub();
+      } catch (_e) {}
+    };
+    realtimeUnsubscribers.add(wrappedUnsub);
+    return wrappedUnsub;
+  }
+
+  /**
+   * Rescan a DOM root (e.g. after Swup or View Transitions swap) to prune detached
+   * instances and mount new controllers, forms, and fragments.
+   */
+  async function rescan(targetRoot) {
+    const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
+    fragments.syncDomInstances(root);
+    return controllers.mountSubtree(root);
+  }
 
   async function mount(targetRoot) {
     const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
@@ -16902,6 +17616,10 @@ function createClientRuntime(options = {}) {
     if (syncBus) {
       syncBus.destroy();
     }
+    for (const unsub of Array.from(realtimeUnsubscribers)) {
+      unsub();
+    }
+    realtimeUnsubscribers.clear();
     if (runtime && runtime.devtool && isFn(runtime.devtool.destroy)) {
       try {
         runtime.devtool.destroy();
@@ -16930,9 +17648,11 @@ function createClientRuntime(options = {}) {
     getContext: () => contextStore.context,
     getRoute: () => contextStore.route,
     mount,
+    rescan,
     unmount,
     destroy,
     dispose: destroy,
+    connectRealtime,
     getControllerInstance: (el, name) => controllers.getInstanceForElement(el, name),
     getController: (el, name) => controllers.getInstanceForElement(el, name),
     invalidate: (tags, meta) => fragments.invalidate(tags, meta),
@@ -16956,10 +17676,15 @@ function createClientRuntime(options = {}) {
           datastar,
           debug,
           services,
+          confirm: options.confirm,
           ...formOpts,
         }),
     },
   };
+
+  if (options.realtime) {
+    connectRealtime(options.realtime, options.realtimeOptions || {});
+  }
 
   if (typeof window !== 'undefined') {
     window.__WEBSPRESSO_CLIENT__ = runtime;
@@ -17428,6 +18153,7 @@ function createClientRuntime(options = {}) {
     debug,
     syncBus,
     onError: options.onError,
+    confirm: options.confirm,
     contextStore,
     apiConfig,
     services,
@@ -17442,6 +18168,99 @@ function createClientRuntime(options = {}) {
   }
 
   let observer = null;
+  const realtimeUnsubscribers = new Set();
+
+  function extractRealtimeTags(payload, mapPayload) {
+    if (isFn(mapPayload)) {
+      const mapped = mapPayload(payload);
+      return isArray(mapped) ? mapped : mapped ? [mapped] : [];
+    }
+    let raw = payload;
+    if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string') {
+      try {
+        raw = JSON.parse(raw.data);
+      } catch (_e) {
+        raw = raw.data;
+      }
+    }
+    if (typeof raw === 'string') return raw ? [raw] : [];
+    if (isArray(raw)) return raw.filter((t) => typeof t === 'string' && t);
+    if (raw && typeof raw === 'object') {
+      const list = raw.tags || raw.invalidate || raw.payload?.tags || raw.payload?.invalidate;
+      if (isArray(list)) return list.filter((t) => typeof t === 'string' && t);
+      if (typeof list === 'string' && list) return [list];
+    }
+    return [];
+  }
+
+  /**
+   * Bridge a realtime client (`core/realtime`, Socket.IO, EventSource, or EventEmitter)
+   * to fragment invalidation. Automatically unsubscribes on `runtime.destroy()`.
+   */
+  function connectRealtime(client, rtOptions = {}) {
+    if (!client || typeof client !== 'object') {
+      throw new TypeError('connectRealtime(client) requires a realtime client or EventTarget.');
+    }
+    const eventName = rtOptions.event || 'invalidate';
+    const mapPayload = isFn(rtOptions.mapPayload) ? rtOptions.mapPayload : null;
+    const onError = isFn(rtOptions.onError) ? rtOptions.onError : null;
+
+    const handler = (payload) => {
+      try {
+        const tags = extractRealtimeTags(payload, mapPayload);
+        if (tags.length > 0) {
+          Promise.resolve(
+            fragments.invalidate(tags, { source: 'realtime', event: eventName })
+          ).catch((err) => {
+            if (onError) onError(err);
+          });
+        }
+      } catch (err) {
+        if (onError) onError(err);
+      }
+    };
+
+    let unsub = null;
+    if (isFn(client.on)) {
+      const ret = client.on(eventName, handler);
+      unsub = isFn(ret)
+        ? ret
+        : () => {
+            if (isFn(client.off)) client.off(eventName, handler);
+            else if (isFn(client.removeListener)) client.removeListener(eventName, handler);
+          };
+    } else if (isFn(client.addEventListener)) {
+      client.addEventListener(eventName, handler);
+      unsub = () => {
+        if (isFn(client.removeEventListener)) client.removeEventListener(eventName, handler);
+      };
+    } else if (isFn(client.subscribe)) {
+      const ret = client.subscribe(eventName, handler);
+      unsub = isFn(ret) ? ret : () => {};
+    } else {
+      throw new TypeError('Realtime client must implement `.on()`, `.addEventListener()`, or `.subscribe()`.');
+    }
+
+    const wrappedUnsub = () => {
+      if (!realtimeUnsubscribers.has(wrappedUnsub)) return;
+      realtimeUnsubscribers.delete(wrappedUnsub);
+      try {
+        unsub();
+      } catch (_e) {}
+    };
+    realtimeUnsubscribers.add(wrappedUnsub);
+    return wrappedUnsub;
+  }
+
+  /**
+   * Rescan a DOM root (e.g. after Swup or View Transitions swap) to prune detached
+   * instances and mount new controllers, forms, and fragments.
+   */
+  async function rescan(targetRoot) {
+    const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
+    fragments.syncDomInstances(root);
+    return controllers.mountSubtree(root);
+  }
 
   async function mount(targetRoot) {
     const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
@@ -17496,6 +18315,10 @@ function createClientRuntime(options = {}) {
     if (syncBus) {
       syncBus.destroy();
     }
+    for (const unsub of Array.from(realtimeUnsubscribers)) {
+      unsub();
+    }
+    realtimeUnsubscribers.clear();
     if (runtime && runtime.devtool && isFn(runtime.devtool.destroy)) {
       try {
         runtime.devtool.destroy();
@@ -17524,9 +18347,11 @@ function createClientRuntime(options = {}) {
     getContext: () => contextStore.context,
     getRoute: () => contextStore.route,
     mount,
+    rescan,
     unmount,
     destroy,
     dispose: destroy,
+    connectRealtime,
     getControllerInstance: (el, name) => controllers.getInstanceForElement(el, name),
     getController: (el, name) => controllers.getInstanceForElement(el, name),
     invalidate: (tags, meta) => fragments.invalidate(tags, meta),
@@ -17550,10 +18375,15 @@ function createClientRuntime(options = {}) {
           datastar,
           debug,
           services,
+          confirm: options.confirm,
           ...formOpts,
         }),
     },
   };
+
+  if (options.realtime) {
+    connectRealtime(options.realtime, options.realtimeOptions || {});
+  }
 
   if (typeof window !== 'undefined') {
     window.__WEBSPRESSO_CLIENT__ = runtime;
@@ -18022,6 +18852,7 @@ function createClientRuntime(options = {}) {
     debug,
     syncBus,
     onError: options.onError,
+    confirm: options.confirm,
     contextStore,
     apiConfig,
     services,
@@ -18036,6 +18867,99 @@ function createClientRuntime(options = {}) {
   }
 
   let observer = null;
+  const realtimeUnsubscribers = new Set();
+
+  function extractRealtimeTags(payload, mapPayload) {
+    if (isFn(mapPayload)) {
+      const mapped = mapPayload(payload);
+      return isArray(mapped) ? mapped : mapped ? [mapped] : [];
+    }
+    let raw = payload;
+    if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string') {
+      try {
+        raw = JSON.parse(raw.data);
+      } catch (_e) {
+        raw = raw.data;
+      }
+    }
+    if (typeof raw === 'string') return raw ? [raw] : [];
+    if (isArray(raw)) return raw.filter((t) => typeof t === 'string' && t);
+    if (raw && typeof raw === 'object') {
+      const list = raw.tags || raw.invalidate || raw.payload?.tags || raw.payload?.invalidate;
+      if (isArray(list)) return list.filter((t) => typeof t === 'string' && t);
+      if (typeof list === 'string' && list) return [list];
+    }
+    return [];
+  }
+
+  /**
+   * Bridge a realtime client (`core/realtime`, Socket.IO, EventSource, or EventEmitter)
+   * to fragment invalidation. Automatically unsubscribes on `runtime.destroy()`.
+   */
+  function connectRealtime(client, rtOptions = {}) {
+    if (!client || typeof client !== 'object') {
+      throw new TypeError('connectRealtime(client) requires a realtime client or EventTarget.');
+    }
+    const eventName = rtOptions.event || 'invalidate';
+    const mapPayload = isFn(rtOptions.mapPayload) ? rtOptions.mapPayload : null;
+    const onError = isFn(rtOptions.onError) ? rtOptions.onError : null;
+
+    const handler = (payload) => {
+      try {
+        const tags = extractRealtimeTags(payload, mapPayload);
+        if (tags.length > 0) {
+          Promise.resolve(
+            fragments.invalidate(tags, { source: 'realtime', event: eventName })
+          ).catch((err) => {
+            if (onError) onError(err);
+          });
+        }
+      } catch (err) {
+        if (onError) onError(err);
+      }
+    };
+
+    let unsub = null;
+    if (isFn(client.on)) {
+      const ret = client.on(eventName, handler);
+      unsub = isFn(ret)
+        ? ret
+        : () => {
+            if (isFn(client.off)) client.off(eventName, handler);
+            else if (isFn(client.removeListener)) client.removeListener(eventName, handler);
+          };
+    } else if (isFn(client.addEventListener)) {
+      client.addEventListener(eventName, handler);
+      unsub = () => {
+        if (isFn(client.removeEventListener)) client.removeEventListener(eventName, handler);
+      };
+    } else if (isFn(client.subscribe)) {
+      const ret = client.subscribe(eventName, handler);
+      unsub = isFn(ret) ? ret : () => {};
+    } else {
+      throw new TypeError('Realtime client must implement `.on()`, `.addEventListener()`, or `.subscribe()`.');
+    }
+
+    const wrappedUnsub = () => {
+      if (!realtimeUnsubscribers.has(wrappedUnsub)) return;
+      realtimeUnsubscribers.delete(wrappedUnsub);
+      try {
+        unsub();
+      } catch (_e) {}
+    };
+    realtimeUnsubscribers.add(wrappedUnsub);
+    return wrappedUnsub;
+  }
+
+  /**
+   * Rescan a DOM root (e.g. after Swup or View Transitions swap) to prune detached
+   * instances and mount new controllers, forms, and fragments.
+   */
+  async function rescan(targetRoot) {
+    const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
+    fragments.syncDomInstances(root);
+    return controllers.mountSubtree(root);
+  }
 
   async function mount(targetRoot) {
     const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
@@ -18090,6 +19014,10 @@ function createClientRuntime(options = {}) {
     if (syncBus) {
       syncBus.destroy();
     }
+    for (const unsub of Array.from(realtimeUnsubscribers)) {
+      unsub();
+    }
+    realtimeUnsubscribers.clear();
     if (runtime && runtime.devtool && isFn(runtime.devtool.destroy)) {
       try {
         runtime.devtool.destroy();
@@ -18118,9 +19046,11 @@ function createClientRuntime(options = {}) {
     getContext: () => contextStore.context,
     getRoute: () => contextStore.route,
     mount,
+    rescan,
     unmount,
     destroy,
     dispose: destroy,
+    connectRealtime,
     getControllerInstance: (el, name) => controllers.getInstanceForElement(el, name),
     getController: (el, name) => controllers.getInstanceForElement(el, name),
     invalidate: (tags, meta) => fragments.invalidate(tags, meta),
@@ -18144,10 +19074,15 @@ function createClientRuntime(options = {}) {
           datastar,
           debug,
           services,
+          confirm: options.confirm,
           ...formOpts,
         }),
     },
   };
+
+  if (options.realtime) {
+    connectRealtime(options.realtime, options.realtimeOptions || {});
+  }
 
   if (typeof window !== 'undefined') {
     window.__WEBSPRESSO_CLIENT__ = runtime;
@@ -18616,6 +19551,7 @@ function createClientRuntime(options = {}) {
     debug,
     syncBus,
     onError: options.onError,
+    confirm: options.confirm,
     contextStore,
     apiConfig,
     services,
@@ -18630,6 +19566,99 @@ function createClientRuntime(options = {}) {
   }
 
   let observer = null;
+  const realtimeUnsubscribers = new Set();
+
+  function extractRealtimeTags(payload, mapPayload) {
+    if (isFn(mapPayload)) {
+      const mapped = mapPayload(payload);
+      return isArray(mapped) ? mapped : mapped ? [mapped] : [];
+    }
+    let raw = payload;
+    if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string') {
+      try {
+        raw = JSON.parse(raw.data);
+      } catch (_e) {
+        raw = raw.data;
+      }
+    }
+    if (typeof raw === 'string') return raw ? [raw] : [];
+    if (isArray(raw)) return raw.filter((t) => typeof t === 'string' && t);
+    if (raw && typeof raw === 'object') {
+      const list = raw.tags || raw.invalidate || raw.payload?.tags || raw.payload?.invalidate;
+      if (isArray(list)) return list.filter((t) => typeof t === 'string' && t);
+      if (typeof list === 'string' && list) return [list];
+    }
+    return [];
+  }
+
+  /**
+   * Bridge a realtime client (`core/realtime`, Socket.IO, EventSource, or EventEmitter)
+   * to fragment invalidation. Automatically unsubscribes on `runtime.destroy()`.
+   */
+  function connectRealtime(client, rtOptions = {}) {
+    if (!client || typeof client !== 'object') {
+      throw new TypeError('connectRealtime(client) requires a realtime client or EventTarget.');
+    }
+    const eventName = rtOptions.event || 'invalidate';
+    const mapPayload = isFn(rtOptions.mapPayload) ? rtOptions.mapPayload : null;
+    const onError = isFn(rtOptions.onError) ? rtOptions.onError : null;
+
+    const handler = (payload) => {
+      try {
+        const tags = extractRealtimeTags(payload, mapPayload);
+        if (tags.length > 0) {
+          Promise.resolve(
+            fragments.invalidate(tags, { source: 'realtime', event: eventName })
+          ).catch((err) => {
+            if (onError) onError(err);
+          });
+        }
+      } catch (err) {
+        if (onError) onError(err);
+      }
+    };
+
+    let unsub = null;
+    if (isFn(client.on)) {
+      const ret = client.on(eventName, handler);
+      unsub = isFn(ret)
+        ? ret
+        : () => {
+            if (isFn(client.off)) client.off(eventName, handler);
+            else if (isFn(client.removeListener)) client.removeListener(eventName, handler);
+          };
+    } else if (isFn(client.addEventListener)) {
+      client.addEventListener(eventName, handler);
+      unsub = () => {
+        if (isFn(client.removeEventListener)) client.removeEventListener(eventName, handler);
+      };
+    } else if (isFn(client.subscribe)) {
+      const ret = client.subscribe(eventName, handler);
+      unsub = isFn(ret) ? ret : () => {};
+    } else {
+      throw new TypeError('Realtime client must implement `.on()`, `.addEventListener()`, or `.subscribe()`.');
+    }
+
+    const wrappedUnsub = () => {
+      if (!realtimeUnsubscribers.has(wrappedUnsub)) return;
+      realtimeUnsubscribers.delete(wrappedUnsub);
+      try {
+        unsub();
+      } catch (_e) {}
+    };
+    realtimeUnsubscribers.add(wrappedUnsub);
+    return wrappedUnsub;
+  }
+
+  /**
+   * Rescan a DOM root (e.g. after Swup or View Transitions swap) to prune detached
+   * instances and mount new controllers, forms, and fragments.
+   */
+  async function rescan(targetRoot) {
+    const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
+    fragments.syncDomInstances(root);
+    return controllers.mountSubtree(root);
+  }
 
   async function mount(targetRoot) {
     const root = targetRoot || rootOption || (typeof document !== 'undefined' ? document : null);
@@ -18684,6 +19713,10 @@ function createClientRuntime(options = {}) {
     if (syncBus) {
       syncBus.destroy();
     }
+    for (const unsub of Array.from(realtimeUnsubscribers)) {
+      unsub();
+    }
+    realtimeUnsubscribers.clear();
     if (runtime && runtime.devtool && isFn(runtime.devtool.destroy)) {
       try {
         runtime.devtool.destroy();
@@ -18712,9 +19745,11 @@ function createClientRuntime(options = {}) {
     getContext: () => contextStore.context,
     getRoute: () => contextStore.route,
     mount,
+    rescan,
     unmount,
     destroy,
     dispose: destroy,
+    connectRealtime,
     getControllerInstance: (el, name) => controllers.getInstanceForElement(el, name),
     getController: (el, name) => controllers.getInstanceForElement(el, name),
     invalidate: (tags, meta) => fragments.invalidate(tags, meta),
@@ -18738,10 +19773,15 @@ function createClientRuntime(options = {}) {
           datastar,
           debug,
           services,
+          confirm: options.confirm,
           ...formOpts,
         }),
     },
   };
+
+  if (options.realtime) {
+    connectRealtime(options.realtime, options.realtimeOptions || {});
+  }
 
   if (typeof window !== 'undefined') {
     window.__WEBSPRESSO_CLIENT__ = runtime;

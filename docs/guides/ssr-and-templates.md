@@ -202,3 +202,45 @@ createApp({
 });
 ```
 
+---
+
+## 8. Isolated Components, Stacks & View Cache (`fsy`)
+
+### Isolated Components (`fsy.component`)
+Unlike Nunjucks `{% include %}`, which shares the parent template scope, `fsy.component(name, props, slot)` renders `components/<name>.njk` (falling back to `partials/<name>.njk`) in an isolated context so parent variables never leak:
+```html
+{{ fsy.component('badge', { label: 'New', variant: 'success' }, '<span>Beta</span>') }}
+```
+
+### Request-Scoped Stacks (`fsy.push` / `fsy.stack`)
+Partials and fragments can push deduplicated `<script>` or `<style>` tags into named layout stacks:
+```html
+<!-- Inside a partial -->
+{{ fsy.push('scripts', '<script src="/js/chart.js" defer></script>') }}
+
+<!-- Inside views/layout.njk before </body> -->
+{{ fsy.stack('scripts') }}
+```
+
+### Partial Output Cache (`fsy.cache` / `fsy.invalidateViewCache`)
+Cache expensive SSR blocks with TTL and optional invalidation tags:
+```html
+{{ fsy.cache('main-navbar', { ttl: '5m', tags: ['nav'] }, 'partials/navbar.njk', { user: currentUser }) }}
+```
+Call `fsy.invalidateViewCache('nav')` after mutations to clear tagged entries.
+
+---
+
+## 9. Built-In Nunjucks SSR Filters
+
+| Filter | Example | Output / Purpose |
+| :--- | :--- | :--- |
+| **`json`** | `{{ data \| json }}` | XSS-safe JSON (`<`, `>`, `&` escaped as `\u003c`, etc.). |
+| **`t`** | `{{ 'nav.home' \| t }}` | Active i18n translation helper. |
+| **`date`** | `{{ createdAt \| date('short') }}` | Formats `'short'`, `'long'`, `'iso'`, `'relative'` (handles `null` safely). |
+| **`relativeTime`** | `{{ createdAt \| relativeTime('en') }}` | Human-readable relative time via `Intl.RelativeTimeFormat`. |
+| **`currency`** | `{{ 1234.5 \| currency('USD', 'en-US') }}` | `$1,234.50` via `Intl.NumberFormat`. |
+| **`truncate`** | `{{ bio \| truncate(100) }}` | Truncates strings cleanly with suffix (`'...'`). |
+| **`slugify`** | `{{ title \| slugify }}` | URL-safe slug (`'hello-world'`). |
+| **`classNames`** | `{{ ['btn', { 'is-active': active }] \| classNames }}` | `'btn is-active'` conditional CSS class joiner. |
+

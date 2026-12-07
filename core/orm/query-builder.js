@@ -4,8 +4,14 @@
  * @module core/orm/query-builder
  */
 
-const { applyScopes, createScopeContext } = require('./scopes');
+const {
+  applyScopes,
+  createScopeContext,
+  applyUpdateModifiers,
+  getSoftDeleteData,
+} = require('./scopes');
 const { loadRelations } = require('./eager-loader');
+const { resolveRelationModel, getRelationKeys } = require('./model');
 const { ensureArray } = require('./utils');
 const { ModelEvents, createEventContext, Hooks, HookCancellationError } = require('./events');
 const {
@@ -58,6 +64,8 @@ class QueryBuilder {
       distinctColumns: [],
       selects: [],
       withs: [],
+      withCounts: [],
+      whereHas: [],
       limitValue: undefined,
       offsetValue: undefined,
       scopeContext: this.scopeContext,
@@ -621,6 +629,37 @@ class QueryBuilder {
   }
 
   /**
+   * Add correlated COUNT(*) subquery for one or more relations
+   * Supports `'posts'` (alias `posts_count`) or `'posts as postCount'`
+   * @param {...(string|string[])} relations
+   * @returns {this}
+   */
+  withCount(...relations) {
+    const flat = relations.flat().filter((r) => typeof r === 'string' && r.trim());
+    for (const rawSpec of flat) {
+      const asMatch = rawSpec.trim().match(/^(.+?)\s+as\s+([a-zA-Z0-9_]+)$/i);
+      const relation = asMatch ? asMatch[1].trim() : rawSpec.trim();
+      const alias = asMatch ? asMatch[2].trim() : `${relation}_count`;
+      this.state.withCounts.push({ relation, alias });
+    }
+    return this;
+  }
+
+  /**
+   * Filter parent records where at least one related record exists matching optional callback
+   * @param {string} relation - Relation name
+   * @param {(qb: QueryBuilder) => void} [callback] - Optional constraint builder on related model
+   * @returns {this}
+   */
+  whereHas(relation, callback = null) {
+    if (!relation || typeof relation !== 'string') {
+      throw new Error('whereHas(relation, callback) requires a relation name string');
+    }
+    this.state.whereHas.push({ relation: relation.trim(), callback: typeof callback === 'function' ? callback : null });
+    return this;
+  }
+
+  /**
    * Include soft-deleted records
    * @returns {this}
    */
@@ -746,6 +785,63 @@ class QueryBuilder {
     // Apply selects
     if (includeSelect && this.state.selects.length > 0) {
       qb = qb.select(this.state.selects);
+    } else if (includeSelect && this.state.withCounts && this.state.withCounts.length > 0) {
+      qb = qb.select(`${this.model.table}.*`);
+    }
+
+    // Apply withCount scalar subqueries
+    if (includeSelect && this.state.withCounts && this.state.withCounts.length > 0) {
+      for (const wc of this.state.withCounts) {
+        const relDef = this.model.relations && this.model.relations[wc.relation];
+        if (!relDef) {
+          throw new Error(`Relation "${wc.relation}" is not defined on model "${this.model.name}"`);
+        }
+        const { localKey, foreignKey, relatedModel } = getRelationKeys(this.model, wc.relation);
+        const ownerKey = relDef.ownerKey || relatedModel.primaryKey || 'id';
+        const parentJoinCol = relDef.type === 'belongsTo' ? foreignKey : localKey;
+        const childJoinCol = relDef.type === 'belongsTo' ? ownerKey : foreignKey;
+
+        const sub = activeKnex(relatedModel.table)
+          .count('*')
+          .whereRaw('?? = ??', [
+            `${relatedModel.table}.${childJoinCol}`,
+            `${this.model.table}.${parentJoinCol}`,
+          ]);
+        if (relatedModel.scopes && relatedModel.scopes.softDelete) {
+          const delCol = relatedModel._deletedCol || 'deleted_at';
+          sub.whereNull(`${relatedModel.table}.${delCol}`);
+        }
+        qb = qb.select(sub.as(wc.alias));
+      }
+    }
+
+    // Apply whereHas EXISTS subqueries
+    if (this.state.whereHas && this.state.whereHas.length > 0) {
+      for (const wh of this.state.whereHas) {
+        const relDef = this.model.relations && this.model.relations[wh.relation];
+        if (!relDef) {
+          throw new Error(`Relation "${wh.relation}" is not defined on model "${this.model.name}"`);
+        }
+        const { localKey, foreignKey, relatedModel } = getRelationKeys(this.model, wh.relation);
+        const ownerKey = relDef.ownerKey || relatedModel.primaryKey || 'id';
+        const parentJoinCol = relDef.type === 'belongsTo' ? foreignKey : localKey;
+        const childJoinCol = relDef.type === 'belongsTo' ? ownerKey : foreignKey;
+
+        const relQb = createQueryBuilder(relatedModel, activeKnex, { ...this.scopeContext }, null);
+        if (wh.callback) {
+          wh.callback(relQb);
+        }
+        const subKnex = relQb
+          .toKnex({ includeLimitOffset: false, includeOrderBy: false, includeSelect: false })
+          .select(relatedModel.primaryKey || 'id')
+          .whereRaw('?? = ??', [
+            `${relatedModel.table}.${childJoinCol}`,
+            `${this.model.table}.${parentJoinCol}`,
+          ])
+          .limit(1);
+
+        qb = qb.whereExists(subKnex);
+      }
     }
 
     // Apply distinct
@@ -1038,7 +1134,7 @@ class QueryBuilder {
         .toKnex({ includeLimitOffset: false, includeOrderBy: false, includeSelect: false });
 
       if (self.state.groupBys && self.state.groupBys.length > 0) {
-        const result = await self.knex.from(baseKnex.as('grouped_subquery')).count('* as count').first();
+        const result = await self.getActiveKnex().from(baseKnex.as('grouped_subquery')).count('* as count').first();
         return parseInt(result?.count || 0, 10);
       }
 
@@ -1077,12 +1173,48 @@ class QueryBuilder {
   }
 
   /**
-   * Check if any records exist
+   * Check if any records exist (uses SELECT 1 ... LIMIT 1 instead of COUNT(*))
    * @returns {Promise<boolean>}
    */
   async exists() {
-    const count = await this.count();
-    return count > 0;
+    const self = this;
+
+    async function loadFromDb() {
+      const pk = self.model.primaryKey || 'id';
+      const row = await self
+        .toKnex({ includeLimitOffset: false, includeOrderBy: false, includeSelect: false })
+        .select(pk)
+        .limit(1)
+        .first();
+      return Boolean(row);
+    }
+
+    if (self.cacheLayer && self.cacheLayer.strategyFor(self.model)) {
+      const strat = self.cacheLayer.strategyFor(self.model);
+      const classification = self.cacheLayer.classifyQueryBuilder(self.model, self.state, 'count');
+      if (!classification.cacheable) {
+        self.cacheLayer.metrics.bypassed += 1;
+        return loadFromDb();
+      }
+      const fingerprint = self.cacheLayer.queryBuilderFingerprint(
+        self.model,
+        self.scopeContext,
+        self.state,
+        'exists'
+      );
+      const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null);
+      return self.cacheLayer.wrapRead(
+        self.model,
+        self.knex,
+        self.scopeContext,
+        fingerprint,
+        tags,
+        loadFromDb,
+        () => true
+      );
+    }
+
+    return loadFromDb();
   }
 
   /**
@@ -1125,7 +1257,7 @@ class QueryBuilder {
         .toKnex({ includeLimitOffset: false, includeOrderBy: false, includeSelect: false });
 
       const countPromise = (self.state.groupBys && self.state.groupBys.length > 0)
-        ? self.knex.from(baseCountKnex.as('grouped_subquery')).count('* as count').first()
+        ? self.getActiveKnex().from(baseCountKnex.as('grouped_subquery')).count('* as count').first()
         : baseCountKnex.count('* as count').first();
 
       const dataPromise = self
@@ -1193,11 +1325,188 @@ class QueryBuilder {
   }
 
   /**
-   * Delete matching records
+   * Delete matching records (respects softDelete unless withTrashed() is set)
    * @returns {Promise<number>} Number of deleted records
    */
   async delete() {
+    let n;
+    if (this.model.scopes && this.model.scopes.softDelete && !this.scopeContext.withTrashed) {
+      const softDeleteData = getSoftDeleteData(new Date(), this.model);
+      n = await this.toKnex({ action: 'delete' }).update(softDeleteData);
+    } else {
+      n = await this.toKnex({ action: 'delete' }).delete();
+    }
+    if (this.cacheLayer && n > 0) {
+      this.cacheLayer.invalidateModelAll(this.model);
+    }
+    return n;
+  }
+
+  /**
+   * Permanently delete matching records (bypasses softDelete)
+   * @returns {Promise<number>} Number of permanently deleted records
+   */
+  async forceDelete() {
     const n = await this.toKnex({ action: 'delete' }).delete();
+    if (this.cacheLayer && n > 0) {
+      this.cacheLayer.invalidateModelAll(this.model);
+    }
+    return n;
+  }
+
+  /**
+   * Execute keyset / cursor-based pagination (avoids OFFSET and COUNT(*) overhead)
+   * @param {Object} [options={}]
+   * @param {string|number|null} [options.after] - Cursor value to fetch records after
+   * @param {string|number|null} [options.before] - Cursor value to fetch records before
+   * @param {number} [options.limit=15] - Page size
+   * @param {string} [options.cursorColumn] - Column used as cursor (defaults to model.primaryKey)
+   * @param {'asc'|'desc'} [options.direction='asc'] - Sort direction
+   * @returns {Promise<{ data: Object[], nextCursor: any, prevCursor: any, hasMore: boolean, limit: number }>}
+   */
+  async cursorPaginate(options = {}) {
+    const cursorColumn = options.cursorColumn || this.model.primaryKey || 'id';
+    const direction = String(options.direction || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const validated = validateQueryComplexity(this.model, { perPage: options.limit ?? 15 });
+    const pageLimit = validated.perPage;
+    const isBackward = options.before !== undefined && options.before !== null;
+    const cursorVal = isBackward ? options.before : options.after;
+
+    const cursorQb = this.clone();
+    cursorQb.state.limitValue = undefined;
+    cursorQb.state.offsetValue = undefined;
+    cursorQb.state.orderBys = [];
+
+    if (cursorVal !== undefined && cursorVal !== null) {
+      const op = isBackward
+        ? (direction === 'asc' ? '<' : '>')
+        : (direction === 'asc' ? '>' : '<');
+      cursorQb.where(cursorColumn, op, cursorVal);
+    }
+
+    const effectiveDir = isBackward
+      ? (direction === 'asc' ? 'desc' : 'asc')
+      : direction;
+    cursorQb.orderBy(cursorColumn, effectiveDir);
+    cursorQb.limit(pageLimit + 1);
+
+    const rows = await cursorQb.list();
+    const hasMore = rows.length > pageLimit;
+    if (hasMore) {
+      rows.pop();
+    }
+    if (isBackward) {
+      rows.reverse();
+    }
+
+    const firstRow = rows[0] || null;
+    const lastRow = rows[rows.length - 1] || null;
+    const nextCursor = (!isBackward ? hasMore : Boolean(cursorVal)) && lastRow ? lastRow[cursorColumn] : null;
+    const prevCursor = (isBackward ? hasMore : Boolean(cursorVal)) && firstRow ? firstRow[cursorColumn] : null;
+
+    return {
+      data: rows,
+      nextCursor,
+      prevCursor,
+      hasMore,
+      limit: pageLimit,
+    };
+  }
+
+  /**
+   * Process matching records in memory-bounded chunks
+   * @param {number} size - Chunk size
+   * @param {(rows: Object[], chunkIndex: number) => Promise<boolean|void>|boolean|void} callback
+   * @returns {Promise<void>}
+   */
+  async chunk(size, callback) {
+    if (typeof callback !== 'function') {
+      throw new Error('chunk(size, callback) requires a callback function');
+    }
+    const chunkSize = Math.max(1, parseInt(size, 10) || 100);
+    let pageIndex = 0;
+    while (true) {
+      const batchQb = this.clone();
+      batchQb.limit(chunkSize).offset(pageIndex * chunkSize);
+      const rows = await batchQb.list();
+      if (!rows || rows.length === 0) break;
+      const shouldContinue = await callback(rows, pageIndex);
+      if (shouldContinue === false || rows.length < chunkSize) break;
+      pageIndex += 1;
+    }
+  }
+
+  /**
+   * Pluck a single column's values into an array
+   * @param {string} column
+   * @returns {Promise<Array<any>>}
+   */
+  async pluck(column) {
+    if (Array.isArray(this.model.hidden) && this.model.hidden.includes(column)) {
+      const rows = await this.clone().select(this.model.primaryKey || 'id').list();
+      return rows.map(() => undefined);
+    }
+    const colQb = this.clone();
+    colQb.state.selects = [column];
+    const rows = await colQb.list();
+    return rows.map((r) => (r ? r[column] : undefined));
+  }
+
+  /**
+   * Retrieve a single scalar column value from the first matching record
+   * @param {string} column
+   * @returns {Promise<any>}
+   */
+  async value(column) {
+    if (Array.isArray(this.model.hidden) && this.model.hidden.includes(column)) {
+      return null;
+    }
+    const colQb = this.clone();
+    colQb.state.selects = [column];
+    const row = await colQb.first();
+    return row && row[column] !== undefined ? row[column] : null;
+  }
+
+  /**
+   * Atomically increment a numeric column for matching records
+   * @param {string} column
+   * @param {number} [amount=1]
+   * @returns {Promise<number>} Number of updated records
+   */
+  async increment(column, amount = 1) {
+    const delta = Number(amount);
+    if (!Number.isFinite(delta)) {
+      throw new Error('increment(column, amount) requires a finite numeric amount');
+    }
+    let query = this.toKnex({ action: 'update' }).increment(column, delta);
+    const modified = applyUpdateModifiers({}, this.model);
+    if (Object.keys(modified).length > 0) {
+      query = query.update(modified);
+    }
+    const n = await query;
+    if (this.cacheLayer && n > 0) {
+      this.cacheLayer.invalidateModelAll(this.model);
+    }
+    return n;
+  }
+
+  /**
+   * Atomically decrement a numeric column for matching records
+   * @param {string} column
+   * @param {number} [amount=1]
+   * @returns {Promise<number>} Number of updated records
+   */
+  async decrement(column, amount = 1) {
+    const delta = Number(amount);
+    if (!Number.isFinite(delta)) {
+      throw new Error('decrement(column, amount) requires a finite numeric amount');
+    }
+    let query = this.toKnex({ action: 'update' }).decrement(column, delta);
+    const modified = applyUpdateModifiers({}, this.model);
+    if (Object.keys(modified).length > 0) {
+      query = query.update(modified);
+    }
+    const n = await query;
     if (this.cacheLayer && n > 0) {
       this.cacheLayer.invalidateModelAll(this.model);
     }
@@ -1212,8 +1521,9 @@ class QueryBuilder {
   async update(data) {
     const { checkUpdateRls } = require('./scopes');
     checkUpdateRls(data, this.scopeContext, this.model);
-    const serialized = serializeJsonFields(data, this.jsonColumns);
-    const n = await this.toKnex({ action: 'update', mutationData: data }).update(serialized);
+    const modified = applyUpdateModifiers(data, this.model);
+    const serialized = serializeJsonFields(modified, this.jsonColumns);
+    const n = await this.toKnex({ action: 'update', mutationData: modified }).update(serialized);
     if (this.cacheLayer && n > 0) {
       this.cacheLayer.invalidateModelAll(this.model);
     }
@@ -1260,6 +1570,8 @@ class QueryBuilder {
       distinctColumns: [...(this.state.distinctColumns || [])],
       selects: [...this.state.selects],
       withs: [...this.state.withs],
+      withCounts: this.state.withCounts.map((wc) => ({ ...wc })),
+      whereHas: this.state.whereHas.map((wh) => ({ ...wh })),
       limitValue: this.state.limitValue,
       offsetValue: this.state.offsetValue,
       scopeContext: cloned.scopeContext,
@@ -1269,7 +1581,7 @@ class QueryBuilder {
 }
 
 // Results returned to callers serialize without the model's hidden columns (see ./hidden)
-for (const method of ['first', 'list', 'paginate']) {
+for (const method of ['first', 'list', 'paginate', 'cursorPaginate']) {
   const original = QueryBuilder.prototype[method];
   QueryBuilder.prototype[method] = async function hiddenAwareResult(...args) {
     return applyHiddenSerialization(this.model, await original.apply(this, args));

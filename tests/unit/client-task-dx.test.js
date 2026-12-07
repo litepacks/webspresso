@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   defineController,
+  defineClientService,
   createClientRuntime,
   createClientDebugger,
   mountDevtool,
@@ -639,6 +640,317 @@ describe('Client Task DX, Concurrency, Loading/Refreshing & Causal Diagnostics',
       expect(calls).toEqual(['esc', 'ctrl+enter', 'inner-once', 'outer-self']);
 
       runtime.destroy();
+    });
+  });
+
+  describe('7. data-w-confirm (window.confirm, async modal handler, confirm service, native dialog)', () => {
+    it('guards data-w-form submit with window.confirm and custom async modal confirm handler', async () => {
+      const fetchCalls = [];
+      const mockFetch = vi.fn(async (url, init) => {
+        fetchCalls.push({ url, init });
+        return makeJsonResponse({ ok: true });
+      });
+
+      domEnv.document.body.innerHTML = `
+        <form id="f1" action="/api/delete-item" method="post" data-w-form="del-1" data-w-confirm="Delete item?">
+          <button type="submit">Delete</button>
+        </form>
+        <form id="f2" action="/api/delete-item-2" method="post" data-w-form="del-2" data-w-confirm="Confirm modal?" data-w-confirm-title="Warning" data-w-confirm-ok="Yes">
+          <button type="submit">Delete 2</button>
+        </form>
+      `;
+
+      // 1. window.confirm returning false -> blocks submit
+      domEnv.window.confirm = vi.fn(() => false);
+      const runtime1 = createClientRuntime({
+        document: domEnv.document,
+        fetch: mockFetch,
+      });
+      await runtime1.mount();
+
+      const f1 = domEnv.document.getElementById('f1');
+      const resBlocked = await f1.__wFormHandle.submit();
+      expect(resBlocked).toEqual({ submitted: false, reason: 'canceled' });
+      expect(domEnv.window.confirm).toHaveBeenCalledWith('Delete item?');
+      expect(fetchCalls.length).toBe(0);
+
+      // 2. window.confirm returning true -> allows submit
+      domEnv.window.confirm = vi.fn(() => true);
+      const resAllowed = await f1.__wFormHandle.submit();
+      expect(resAllowed.ok).toBe(true);
+      expect(fetchCalls.length).toBe(1);
+      runtime1.destroy();
+
+      // 3. Custom async modal confirm handler -> receives metadata & resolves asynchronously
+      const modalCalls = [];
+      let allowModal = false;
+      const runtime2 = createClientRuntime({
+        document: domEnv.document,
+        fetch: mockFetch,
+        confirm: async (info) => {
+          modalCalls.push(info);
+          await new Promise((r) => setTimeout(r, 5));
+          return allowModal;
+        },
+      });
+      await runtime2.mount();
+
+      const f2 = domEnv.document.getElementById('f2');
+      const r1 = await f2.__wFormHandle.submit();
+      expect(r1).toEqual({ submitted: false, reason: 'canceled' });
+      expect(modalCalls[0]).toMatchObject({
+        message: 'Confirm modal?',
+        title: 'Warning',
+        okText: 'Yes',
+      });
+      expect(fetchCalls.length).toBe(1);
+
+      allowModal = true;
+      const r2 = await f2.__wFormHandle.submit();
+      expect(r2.ok).toBe(true);
+      expect(fetchCalls.length).toBe(2);
+      runtime2.destroy();
+    });
+
+    it('supports async confirm service on controller actions with data-w-confirm', async () => {
+      let actionRan = 0;
+      let shouldConfirm = false;
+
+      domEnv.document.body.innerHTML = `
+        <div data-w-controller="confirm-ctrl">
+          <button data-w-target="delBtn" data-w-on:click="remove" data-w-confirm="Remove record?">Remove</button>
+        </div>
+      `;
+
+      const runtime = createClientRuntime({
+        document: domEnv.document,
+        services: {
+          confirm: defineClientService({
+            load: async () => ({
+              confirm: async () => {
+                await new Promise((r) => setTimeout(r, 5));
+                return shouldConfirm;
+              },
+            }),
+          }),
+        },
+        controllers: {
+          'confirm-ctrl': defineController({
+            actions: {
+              remove: () => {
+                actionRan += 1;
+              },
+            },
+          }),
+        },
+      });
+      await runtime.mount();
+
+      const btn = domEnv.document.querySelector('[data-w-target="delBtn"]');
+      btn.dispatchEvent(new domEnv.window.Event('click', { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(actionRan).toBe(0);
+
+      shouldConfirm = true;
+      btn.dispatchEvent(new domEnv.window.Event('click', { bubbles: true, cancelable: true }));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(actionRan).toBe(1);
+
+      runtime.destroy();
+    });
+  });
+
+  describe('8. Task errorMessage reactive getter', () => {
+    it('exposes reactive errorMessage string and clears it on success/reset', async () => {
+      let fail = true;
+      domEnv.document.body.innerHTML = `
+        <div data-w-controller="err-msg">
+          <span data-w-target="msg" data-w-text="tasks.load.errorMessage"></span>
+        </div>
+      `;
+
+      let capturedTask = null;
+      const runtime = createClientRuntime({
+        document: domEnv.document,
+        controllers: {
+          'err-msg': defineController({
+            onError() {},
+            tasks: {
+              load: () => ({
+                run: async () => {
+                  if (fail) throw new Error('Server unavailable');
+                  return { ok: true };
+                },
+              }),
+            },
+            connect({ tasks }) {
+              capturedTask = tasks.load;
+            },
+          }),
+        },
+      });
+      await runtime.mount();
+
+      expect(capturedTask.errorMessage).toBe('');
+      await expect(capturedTask.run()).rejects.toThrow('Server unavailable');
+      expect(capturedTask.errorMessage).toBe('Server unavailable');
+      expect(domEnv.document.querySelector('[data-w-target="msg"]').textContent).toBe('Server unavailable');
+
+      fail = false;
+      await capturedTask.run();
+      expect(capturedTask.errorMessage).toBe('');
+      expect(domEnv.document.querySelector('[data-w-target="msg"]').textContent).toBe('');
+
+      runtime.destroy();
+    });
+  });
+
+  describe('9. runtime.connectRealtime() & runtime.rescan()', () => {
+    it('bridges realtime invalidate events (array, object, EventSource JSON) to fragments and unsubscribes on destroy', async () => {
+      domEnv.document.body.innerHTML = `
+        <div data-w-fragment="notes" data-w-fragment-id="notes:main" data-w-depends-on="notes">
+          <p>Initial</p>
+        </div>
+      `;
+
+      let refreshCount = 0;
+      const mockFetch = vi.fn(async (url) => {
+        if (url === '/__webspresso/fragments') {
+          refreshCount += 1;
+          return makeJsonResponse({
+            fragments: {
+              'notes:main': {
+                html: `<div data-w-fragment="notes" data-w-fragment-id="notes:main" data-w-depends-on="notes"><p>Refreshed ${refreshCount}</p></div>`,
+              },
+            },
+          });
+        }
+        return makeJsonResponse({});
+      });
+
+      const listeners = new Map();
+      const fakeRtClient = {
+        on(ev, fn) {
+          if (!listeners.has(ev)) listeners.set(ev, new Set());
+          listeners.get(ev).add(fn);
+        },
+        off(ev, fn) {
+          if (listeners.has(ev)) listeners.get(ev).delete(fn);
+        },
+        emit(ev, payload) {
+          for (const fn of listeners.get(ev) || []) fn(payload);
+        },
+      };
+
+      const runtime = createClientRuntime({
+        document: domEnv.document,
+        fetch: mockFetch,
+      });
+      await runtime.mount();
+
+      const unsub = runtime.connectRealtime(fakeRtClient, { event: 'invalidate' });
+
+      // 1. Object payload { tags: ['notes'] }
+      fakeRtClient.emit('invalidate', { tags: ['notes'] });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(refreshCount).toBe(1);
+      expect(domEnv.document.body.innerHTML).toContain('Refreshed 1');
+
+      // 2. EventSource-style stringified JSON payload
+      fakeRtClient.emit('invalidate', { data: JSON.stringify({ invalidate: ['notes'] }) });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(refreshCount).toBe(2);
+      expect(domEnv.document.body.innerHTML).toContain('Refreshed 2');
+
+      // 3. Unrelated tag triggers 0 fragment requests
+      fakeRtClient.emit('invalidate', ['other-tag']);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(refreshCount).toBe(2);
+
+      // 4. destroy() unsubscribes automatically
+      expect(listeners.get('invalidate').size).toBe(1);
+      runtime.destroy();
+      expect(listeners.get('invalidate').size).toBe(0);
+      unsub(); // idempotent
+    });
+
+    it('supports runtime.rescan() to prune detached controllers and mount newly swapped DOM', async () => {
+      domEnv.document.body.innerHTML = `
+        <main id="app-shell">
+          <div id="old-ctrl" data-w-controller="page-a"></div>
+        </main>
+      `;
+
+      const events = [];
+      const runtime = createClientRuntime({
+        document: domEnv.document,
+        controllers: {
+          'page-a': defineController({
+            connect: () => {
+              events.push('mount:a');
+              return () => events.push('unmount:a');
+            },
+          }),
+          'page-b': defineController({
+            connect: () => {
+              events.push('mount:b');
+              return () => events.push('unmount:b');
+            },
+          }),
+        },
+      });
+      await runtime.mount();
+      expect(events).toEqual(['mount:a']);
+
+      // Simulate Swup / View Transitions DOM swap
+      const shell = domEnv.document.getElementById('app-shell');
+      const oldCtrl = domEnv.document.getElementById('old-ctrl');
+      if (oldCtrl && typeof oldCtrl.remove === 'function') oldCtrl.remove();
+      shell.innerHTML = `
+        <div id="new-ctrl" data-w-controller="page-b"></div>
+        <div data-w-fragment="sidebar" data-w-fragment-id="sidebar:1" data-w-depends-on="sidebar"></div>
+      `;
+
+      await runtime.rescan(shell);
+      expect(events).toEqual(['mount:a', 'unmount:a', 'mount:b']);
+      expect(runtime.fragments.getInstance('sidebar:1')).not.toBeNull();
+
+      runtime.destroy();
+    });
+  });
+
+  describe('10. Client Bundle Size Budget Guard', () => {
+    it('keeps raw Brotli footprint of full and lite client modules within budget', () => {
+      const fs = require('fs');
+      const path = require('path');
+      const zlib = require('zlib');
+      const clientDir = path.resolve(__dirname, '../../core/client');
+
+      const fullFiles = [
+        'utils.js',
+        'adapter/datastar.js',
+        'api.js',
+        'context.js',
+        'forms.js',
+        'fragments.js',
+        'host.js',
+        'services.js',
+        'storage.js',
+        'sync.js',
+        'controller.js',
+        'index.js',
+      ];
+      const liteFiles = ['utils.js', 'api.js', 'forms.js', 'fragments.js', 'storage.js', 'lite.js'];
+
+      const fullRaw = Buffer.concat(fullFiles.map((f) => fs.readFileSync(path.join(clientDir, f))));
+      const liteRaw = Buffer.concat(liteFiles.map((f) => fs.readFileSync(path.join(clientDir, f))));
+
+      const fullBrotli = zlib.brotliCompressSync(fullRaw).length;
+      const liteBrotli = zlib.brotliCompressSync(liteRaw).length;
+
+      // Generous upper bounds on unminified source to catch accidental bloat without false positives
+      expect(fullBrotli).toBeLessThan(110 * 1024);
+      expect(liteBrotli).toBeLessThan(60 * 1024);
     });
   });
 });

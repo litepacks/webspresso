@@ -203,4 +203,89 @@ await userRepo.restore(userId, { cascade: false });
 
 ### Permanent Hard-Delete (`forceDelete`)
 When `userRepo.forceDelete(userId)` is called, cascading child records are permanently deleted first to satisfy database foreign-key constraints before deleting the parent.
+On `QueryBuilder`, `repo.query().where(...).delete()` respects `softDelete` automatically, while `repo.query().where(...).forceDelete()` performs a permanent delete.
+
+---
+
+## 6. Advanced Queries, Keyset Pagination & Streaming
+
+### Keyset / Cursor Pagination (`cursorPaginate`)
+For large tables and infinite scrolling, `cursorPaginate()` avoids `OFFSET` scans and extra `COUNT(*)` queries:
+```javascript
+const page1 = await postRepo.query()
+  .where('published', true)
+  .cursorPaginate({ limit: 20, direction: 'desc' });
+
+const page2 = await postRepo.query()
+  .where('published', true)
+  .cursorPaginate({ after: page1.nextCursor, limit: 20, direction: 'desc' });
+```
+
+### Relation Counts & Existence Filters (`withCount`, `whereHas`)
+```javascript
+// Attach correlated subquery count without loading child rows
+const users = await userRepo.query()
+  .withCount('posts as postCount')
+  .list();
+
+// Filter parents that have at least one matching related record (soft-delete aware)
+const activeAuthors = await userRepo.query()
+  .whereHas('posts', (qb) => qb.where('published', true))
+  .list();
+```
+
+### Memory-Bounded Chunks & Projections (`chunk`, `pluck`, `value`, `exists`)
+```javascript
+await userRepo.query().orderBy('id', 'asc').chunk(500, async (rows) => {
+  await processBatch(rows);
+  // return false to stop early
+});
+
+const emails = await userRepo.query().where('role', 'admin').pluck('email');
+const firstEmail = await userRepo.query().where('id', 1).value('email');
+const hasAdmins = await userRepo.exists({ role: 'admin' }); // Uses SELECT ... LIMIT 1
+```
+
+---
+
+## 7. Atomic Counters, Upsert Helpers & Optimistic Locking
+
+```javascript
+// Atomic SQL increment/decrement (updates updated_at & invalidates cache)
+await postRepo.increment(postId, 'views', 1);
+await productRepo.query().where('id', productId).decrement('stock', 2);
+
+// Race-safe findOrCreate / updateOrCreate
+const tag = await tagRepo.findOrCreate({ slug: 'nodejs' }, { name: 'Node.js' });
+const setting = await settingRepo.updateOrCreate({ key: 'theme' }, { value: 'dark' });
+```
+
+### Optimistic Locking (`optimisticLock: true`)
+Enable `optimisticLock: true` (or `{ column: 'version' }`) on `defineModel` to prevent lost updates under concurrent writes:
+```javascript
+const updated = await userRepo.update(user.id, {
+  name: 'New Name',
+  version: user.version, // throws OptimisticLockError (HTTP 409) if version changed
+});
+```
+
+---
+
+## 8. Semantic DB Errors & Slow Query Observability
+
+Constraint errors across SQLite, PostgreSQL, and MySQL are automatically normalized into semantic errors:
+- `UniqueConstraintError` (HTTP `409`)
+- `ForeignKeyError` (HTTP `400`)
+- `NotNullError` (HTTP `400`)
+- `OptimisticLockError` (HTTP `409`)
+
+Monitor slow queries in development or production via `createDatabase`:
+```javascript
+const db = createDatabase({
+  client: 'pg',
+  connection: process.env.DATABASE_URL,
+  slowQueryThresholdMs: 100,
+  onSlowQuery: ({ sql, durationMs }) => logger.warn('Slow SQL', { sql, durationMs }),
+});
+```
 

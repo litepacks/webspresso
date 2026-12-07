@@ -12,6 +12,36 @@ const utc = require('dayjs/plugin/utc');
 const timezone = require('dayjs/plugin/timezone');
 const customParseFormat = require('dayjs/plugin/customParseFormat');
 const { globToRegExp } = require('../core/utils/regex');
+const { TaggedLruCache } = require('../core/cache');
+
+let globalViewFragmentCache = null;
+function getGlobalViewCache() {
+  if (!globalViewFragmentCache) {
+    globalViewFragmentCache = new TaggedLruCache({ maxEntries: 500, defaultTtlMs: 5 * 60 * 1000 });
+  }
+  return globalViewFragmentCache;
+}
+
+function parseViewTtlMs(ttl) {
+  if (typeof ttl === 'number' && Number.isFinite(ttl)) return Math.max(0, ttl);
+  if (typeof ttl !== 'string') return 5 * 60 * 1000;
+  const m = ttl.trim().match(/^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?$/i);
+  if (!m) return 5 * 60 * 1000;
+  const num = parseFloat(m[1]);
+  const unit = (m[2] || 'ms').toLowerCase();
+  const mult = unit === 'd' ? 86400000 : unit === 'h' ? 3600000 : unit === 'm' ? 60000 : unit === 's' ? 1000 : 1;
+  return Math.round(num * mult);
+}
+
+function toSafeString(str) {
+  try {
+    const nunjucks = require('nunjucks');
+    if (nunjucks && nunjucks.runtime && typeof nunjucks.runtime.SafeString === 'function') {
+      return new nunjucks.runtime.SafeString(str);
+    }
+  } catch (_) {}
+  return str;
+}
 
 // Extend dayjs with plugins
 dayjs.extend(relativeTime);
@@ -698,6 +728,8 @@ function getAssetManager() {
 function createHelpers(ctx) {
   const { req, res, baseUrl = process.env.BASE_URL || 'http://localhost:7331', locale = 'en', t = null } = ctx || {};
   const resolveAssetManager = () => ctx?.assetManager || ctx?.app?.assetManager || req?.app?.assetManager || getAssetManager();
+  const resolveNunjucks = () => ctx?.nunjucksEnv || ctx?.app?.nunjucksEnv || req?.app?.nunjucksEnv || req?.nunjucks || null;
+  const viewStacks = new Map();
   const assetManager = new Proxy({}, {
     get(_, prop) {
       const mgr = resolveAssetManager();
@@ -712,6 +744,128 @@ function createHelpers(ctx) {
 
     /** Active i18n translator function */
     t,
+
+    /**
+     * Push content (script, style, meta) into a named request-scoped stack (deduplicated)
+     * @param {string} name
+     * @param {string} content
+     * @returns {string}
+     */
+    push(name, content) {
+      if (!name || content === undefined || content === null) return '';
+      const str = String(content);
+      let entry = viewStacks.get(name);
+      if (!entry) {
+        entry = { seen: new Set(), items: [] };
+        viewStacks.set(name, entry);
+      }
+      if (!entry.seen.has(str)) {
+        entry.seen.add(str);
+        entry.items.push(str);
+      }
+      return '';
+    },
+
+    /**
+     * Render all pushed items for a named stack
+     * @param {string} name
+     * @returns {import('nunjucks').runtime.SafeString|string}
+     */
+    stack(name) {
+      const entry = viewStacks.get(name);
+      if (!entry || entry.items.length === 0) return toSafeString('');
+      return toSafeString(entry.items.join('\n'));
+    },
+
+    /**
+     * Render an isolated UI component template with explicit props (prevents parent scope leakage)
+     * @param {string} name - Component name (e.g. 'card' -> components/card.njk or partials/card.njk)
+     * @param {Record<string, any>} [props={}]
+     * @param {string} [slot='']
+     * @returns {import('nunjucks').runtime.SafeString|string}
+     */
+    component(name, props = {}, slot = '') {
+      const env = resolveNunjucks();
+      if (!env) {
+        throw new Error('fsy.component() requires a configured Nunjucks environment');
+      }
+      const candidates = name.endsWith('.njk')
+        ? [name]
+        : [`components/${name}.njk`, `partials/${name}.njk`];
+
+      const isolatedCtx = {
+        ...(props && typeof props === 'object' ? props : {}),
+        slot: slot ? toSafeString(String(slot)) : '',
+        fsy: this,
+        locale,
+        t,
+      };
+
+      let lastErr = null;
+      for (const tplPath of candidates) {
+        try {
+          const html = env.render(tplPath, isolatedCtx);
+          return toSafeString(html);
+        } catch (err) {
+          lastErr = err;
+          if (err && /template not found/i.test(String(err.message || ''))) {
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastErr || new Error(`Component template not found: ${name}`);
+    },
+
+    /**
+     * Cache expensive SSR HTML partial/component output with TTL and optional tags
+     * @param {string} key
+     * @param {number|string|{ ttl?: number|string, tags?: string[] }} ttlOrOptions
+     * @param {string|(() => string)} templateOrFn
+     * @param {Record<string, any>} [props={}]
+     * @returns {import('nunjucks').runtime.SafeString|string}
+     */
+    cache(key, ttlOrOptions, templateOrFn, props = {}) {
+      const viewCache = getGlobalViewCache();
+      const opts = ttlOrOptions && typeof ttlOrOptions === 'object'
+        ? ttlOrOptions
+        : { ttl: ttlOrOptions };
+      const ttlMs = parseViewTtlMs(opts.ttl);
+      const tags = Array.isArray(opts.tags) ? opts.tags : [];
+      const cacheKey = `view:${key}`;
+
+      const existing = viewCache.get(cacheKey);
+      if (existing !== undefined) {
+        return toSafeString(existing);
+      }
+
+      let html = '';
+      if (typeof templateOrFn === 'function') {
+        html = String(templateOrFn() ?? '');
+      } else if (typeof templateOrFn === 'string') {
+        const env = resolveNunjucks();
+        if (!env) {
+          throw new Error('fsy.cache() requires a configured Nunjucks environment when rendering a template path');
+        }
+        html = env.render(templateOrFn, {
+          ...(props && typeof props === 'object' ? props : {}),
+          fsy: this,
+          locale,
+          t,
+        });
+      }
+      viewCache.set(cacheKey, html, { ttlMs, tags });
+      return toSafeString(html);
+    },
+
+    /**
+     * Invalidate cached view fragments by tag(s)
+     * @param {string|string[]} tags
+     */
+    invalidateViewCache(tags) {
+      const list = Array.isArray(tags) ? tags : [tags];
+      getGlobalViewCache().invalidateTags(list.filter(Boolean));
+    },
 
     /**
      * Emit a CSP-safe `<script type="application/json" id="__webspresso_context__">` tag
