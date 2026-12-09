@@ -9,11 +9,17 @@
  * - DOM XSS prevention in form redirect handlers (Alerts #171, #172)
  * - Rate limiting on internal fragment endpoints (Alerts #173 - #176)
  * - Safe request body defaulting and CSRF separation (Alert #177)
+ * - Polynomial ReDoS in client-gen pathToSegments (Alert #183)
+ * - Polynomial ReDoS in ORM Postgres constraint error extraction (Alert #184)
+ * - Polynomial ReDoS in ORM QueryBuilder withCount alias parsing (Alert #185)
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { deriveControllerNameFromPath } from '../../core/client/controller';
 import { isSafeRedirectUrl, createFormHandle } from '../../core/client/forms';
+import { normalizeDbError } from '../../core/orm/errors';
+import { QueryBuilder } from '../../core/orm/query-builder';
+import { pathToSegments } from '../../src/dev/client-gen';
 import { createMiniDomEnvironment } from '../utils/mini-dom';
 
 describe('Code Scanning Security Hardening', () => {
@@ -188,6 +194,61 @@ describe('Code Scanning Security Hardening', () => {
       expect(fragmentPost.handlers.length).toBe(2);
       expect(typeof fragmentGet.handlers[0]).toBe('function');
       expect(typeof fragmentPost.handlers[0]).toBe('function');
+    });
+  });
+
+  describe('ORM & Client-Gen ReDoS Resistance (Alerts #183 - #185)', () => {
+    it('pathToSegments handles pathological repeated slashes in linear time (Alert #183)', () => {
+      expect(pathToSegments('/api/notes/:id/')).toEqual(['api', 'notes', ':id']);
+      expect(pathToSegments('///api///notes///')).toEqual(['api', 'notes']);
+
+      const malicious = '/'.repeat(50000) + 'api/' + '/'.repeat(50000);
+      const start = Date.now();
+      const result = pathToSegments(malicious);
+      const elapsed = Date.now() - start;
+      expect(elapsed).toBeLessThan(100);
+      expect(result).toEqual(['api']);
+    });
+
+    it('normalizeDbError extracts Postgres constraint column in linear time (Alert #184)', () => {
+      const pgErr = Object.assign(new Error('duplicate key value violates unique constraint'), {
+        code: '23505',
+        detail: 'Key (email)=(a@b.com) already exists.',
+      });
+      const normalized = normalizeDbError(pgErr, 'User');
+      expect(normalized.column).toBe('email');
+
+      const multiKeyErr = Object.assign(new Error('duplicate key value violates unique constraint'), {
+        code: '23505',
+        detail: 'Key (ignored) prefix Key (username)=(alice) already exists.',
+      });
+      expect(normalizeDbError(multiKeyErr, 'User').column).toBe('username');
+
+      const maliciousErr = Object.assign(new Error('duplicate key value violates unique constraint'), {
+        code: '23505',
+        detail: 'Key (' + 'Key (('.repeat(10000),
+      });
+      const start = Date.now();
+      const res = normalizeDbError(maliciousErr, 'User');
+      const elapsed = Date.now() - start;
+      expect(elapsed).toBeLessThan(100);
+      expect(res.column).toBeNull();
+    });
+
+    it('QueryBuilder.withCount parses aliases in linear time (Alert #185)', () => {
+      const qb = new QueryBuilder(null, { name: 'User', table: 'users', relations: {} });
+      qb.withCount('posts', 'comments as commentCount', 'likes   AS   total_likes');
+      expect(qb.state.withCounts).toEqual([
+        { relation: 'posts', alias: 'posts_count' },
+        { relation: 'comments', alias: 'commentCount' },
+        { relation: 'likes', alias: 'total_likes' },
+      ]);
+
+      const malicious = 'a' + ' '.repeat(50000) + 'b';
+      const start = Date.now();
+      qb.withCount(malicious);
+      const elapsed = Date.now() - start;
+      expect(elapsed).toBeLessThan(100);
     });
   });
 });

@@ -637,9 +637,10 @@ class QueryBuilder {
   withCount(...relations) {
     const flat = relations.flat().filter((r) => typeof r === 'string' && r.trim());
     for (const rawSpec of flat) {
-      const asMatch = rawSpec.trim().match(/^(.+?)\s+as\s+([a-zA-Z0-9_]+)$/i);
-      const relation = asMatch ? asMatch[1].trim() : rawSpec.trim();
-      const alias = asMatch ? asMatch[2].trim() : `${relation}_count`;
+      const trimmedSpec = rawSpec.trim();
+      const asMatch = trimmedSpec.match(/^(\S+)\s+as\s+([a-zA-Z0-9_]+)$/i);
+      const relation = asMatch ? asMatch[1] : trimmedSpec;
+      const alias = asMatch ? asMatch[2] : `${relation}_count`;
       this.state.withCounts.push({ relation, alias });
     }
     return this;

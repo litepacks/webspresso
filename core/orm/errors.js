@@ -81,8 +81,19 @@ function extractConstraintColumn(err) {
   if (sqliteMatch) return sqliteMatch[1];
   // Postgres detail: "Key (email)=(a@b.com) already exists."
   const pgDetail = String((err && err.detail) || '');
-  const pgMatch = pgDetail.match(/Key \(([^)]+)\)=/i);
-  if (pgMatch) return pgMatch[1];
+  const lowerPgDetail = pgDetail.toLowerCase();
+  let searchPos = 0;
+  while (searchPos < lowerPgDetail.length) {
+    const keyStart = lowerPgDetail.indexOf('key (', searchPos);
+    if (keyStart === -1) break;
+    const colStart = keyStart + 5;
+    const closeParen = pgDetail.indexOf(')', colStart);
+    if (closeParen === -1) break;
+    if (closeParen > colStart && pgDetail.charCodeAt(closeParen + 1) === 61 /* '=' */) {
+      return pgDetail.slice(colStart, closeParen);
+    }
+    searchPos = closeParen + 1;
+  }
   return null;
 }
 

@@ -19,7 +19,6 @@ const { z } = require('../../core/validation');
  */
 function pathToSegments(routePattern) {
   return routePattern
-    .replace(/^\/+|\/+$/g, '')
     .split('/')
     .filter(Boolean);
 }
