@@ -588,15 +588,16 @@ Zero-boilerplate RESTful CRUD endpoint generator directly from Knex ORM models, 
   ```
 
 ### 2.21 `mcpPlugin` (`plugins/mcp`)
-Model Context Protocol (MCP) server for connecting Webspresso applications directly to AI agents (Antigravity, Claude Desktop, Cursor, Zed, Windsurf).
+Model Context Protocol (MCP) server (**`2026-07-28`** with automatic negotiation for `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`) for connecting Webspresso applications directly to AI agents (Antigravity, Claude Desktop, Cursor, Zed, Windsurf).
 - **Options**:
   - `path`: URL mount path (default: `'/_mcp'`).
-  - `auth`: `{ token, localhostOnly, verify }`.
+  - `auth`: `{ token, localhostOnly, verify, oauthResourceMetadata }` (mounts `/.well-known/oauth-protected-resource` when `oauthResourceMetadata` is provided).
   - `services`: Boolean or `{ include, exclude, readOnly, role }` auto-bridging `services/` to MCP Tools.
-  - `orm`: Boolean or `{ readOnly, models }` exposing models as Tools (`orm_find`, `orm_create`, etc.) and Resources (`webspresso://models`).
+  - `orm`: Boolean or `{ readOnly, models }` exposing models as annotated Tools (`orm_find`, `orm_create`, `orm_delete`, etc.) and Resources (`webspresso://models`).
   - `system`: Boolean, exposes `webspresso://routes`, `webspresso://services`, and `webspresso://health`.
   - `discovery`: Boolean (default: `true`), scans project `mcp/` directory for custom tools, resources, and prompts.
-- **Dual Transport**: Supports HTTP/SSE inside Webspresso server and Stdio via `webspresso mcp` CLI.
+- **Capabilities**: Stateless `server/discover` (`ttlMs`), tool `title` / `annotations` / `outputSchema` / `structuredContent` / `icons`, `audio()` & `resourceLink()` media helpers, `logging/setLevel` + `ctx.log()`, and JSON-RPC 2.0 batches.
+- **Transports**: Streamable HTTP (`POST / GET / DELETE /_mcp` with `Mcp-Session-Id`, `Mcp-Method`, `MCP-Protocol-Version`), Legacy HTTP+SSE (`/_mcp/sse`, `/_mcp/messages`), and Stdio via `webspresso mcp` CLI.
 
 ### 2.22 `xlsxPlugin` (`plugins/xlsx`)
 High-performance Excel spreadsheet generation, parsing, ORM model export, streaming writer, formula injection security, and Express `res.xlsx()` decorator.

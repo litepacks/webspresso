@@ -176,3 +176,44 @@ eventSource.onerror = (err) => {
   console.error('SSE Error:', err);
 };
 ```
+
+---
+
+## 5. Model Context Protocol (MCP) Server
+
+Webspresso includes a zero-dependency **MCP server plugin** (`mcpPlugin`) and CLI (`npx webspresso mcp`) supporting **`2026-07-28`** (with automatic negotiation for `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`).
+
+### Mounting `mcpPlugin`
+
+```javascript
+const { createApp } = require('webspresso');
+const { mcpPlugin } = require('webspresso/plugins');
+
+const { app } = createApp({
+  db,
+  plugins: [
+    mcpPlugin({
+      path: '/_mcp',
+      auth: {
+        token: process.env.MCP_SECRET_TOKEN,
+        localhostOnly: true,
+        // Optional RFC 9728 OAuth 2.1 Protected Resource Metadata
+        oauthResourceMetadata: {
+          resource: 'https://api.example.com/_mcp',
+          authorization_servers: ['https://auth.example.com'],
+        },
+      },
+      services: { include: ['post.*', 'stats.*'], readOnly: false },
+      orm: { readOnly: true },
+      discovery: true,
+    }),
+  ],
+});
+```
+
+### Supported Transports & Protocol Features
+
+- **Streamable HTTP (`POST / GET / DELETE /_mcp`)**: Supports stateless `2026-07-28` calls (`server/discover` with `ttlMs`, `Mcp-Method` header routing, `MCP-Protocol-Version` validation), stateful `Mcp-Session-Id` sessions, `202 Accepted` notifications, JSON/SSE response negotiation, and live server-to-client SSE notification push.
+- **Legacy HTTP+SSE (`/_mcp/sse` + `/_mcp/messages`)**: Mounted alongside Streamable HTTP for backward compatibility.
+- **Stdio CLI (`npx webspresso mcp`)**: Run locally for IDE assistants (`--read-only`, `--print-config`).
+- **Tool Metadata & Logging**: Supports `title`, `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), `outputSchema`, `structuredContent`, `icons`, `audio()`, `resourceLink()`, and RFC 5424 `logging/setLevel` + `ctx.log()`.

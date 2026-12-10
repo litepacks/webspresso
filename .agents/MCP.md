@@ -7,12 +7,15 @@ The **Model Context Protocol (MCP)** plugin (`plugins/mcp`) connects Webspresso 
 ## 1. Overview & Architecture
 
 Webspresso's architecture seamlessly bridges to MCP:
+- **Protocol Versions**: Supports **`2026-07-28`** (default, stateless core + `server/discover` + `Mcp-Method` header routing) with automatic negotiation for `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`.
 - **Services (`services/`) → MCP Tools**: Every service defined in `services/` is automatically converted into an MCP tool with full JSON Schema input validation derived from its Zod `schema`.
-- **ORM Models (`models/`) → MCP Tools & Resources**: Models defined with `defineModel` provide query tools (`orm_find`, `orm_findById`), mutation tools (`orm_create`, `orm_update`, `orm_delete`), metadata tools (`orm_describe_model`), and resources (`webspresso://models`, `webspresso://models/{model}`, `webspresso://schema`).
+- **ORM Models (`models/`) → MCP Tools & Resources**: Models defined with `defineModel` provide query tools (`orm_find`, `orm_findById`, `orm_describe_model` with `readOnlyHint: true`), mutation tools (`orm_create`, `orm_update`, `orm_delete` with `destructiveHint: true`), and resources (`webspresso://models`, `webspresso://models/{model}`, `webspresso://schema`).
 - **System Context → MCP Resources**: `webspresso://routes` (file routes, API routes, HTTP methods), `webspresso://services` (catalog of services), and `webspresso://health` (system metrics).
-- **Dual Transport**:
+- **Rich Tool Capabilities**: Tool `title`, `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), `outputSchema`, `structuredContent`, `icons`, media helpers (`audio()`, `resourceLink()`), and RFC 5424 protocol logging (`logging/setLevel` + `ctx.log()`).
+- **Transports**:
+  - **Streamable HTTP (`POST / GET / DELETE /_mcp`)**: Modern single-endpoint transport supporting stateless `2026-07-28` calls (`Mcp-Method`, `MCP-Protocol-Version`), stateful `Mcp-Session-Id` sessions, `202 Accepted` notifications, JSON/SSE response negotiation, server-to-client SSE notification push, and optional RFC 9728 OAuth 2.1 metadata (`/.well-known/oauth-protected-resource`).
+  - **Legacy HTTP+SSE (`/_mcp/sse`, `/_mcp/messages`)**: Mounted alongside Streamable HTTP for backward compatibility.
   - **Stdio (`webspresso mcp`)**: Standard input/output JSON-RPC 2.0 lines for local IDEs and CLI.
-  - **HTTP & SSE (`/_mcp/sse`, `/_mcp/messages`, `/_mcp`)**: Server-Sent Events stream and Streamable HTTP for remote or web-accessible agents.
 
 ---
 
@@ -30,6 +33,11 @@ const { app } = createApp({
       auth: {
         token: process.env.MCP_SECRET_TOKEN, // Bearer token validation
         localhostOnly: true, // Only allow connections from localhost
+        // Optional RFC 9728 OAuth 2.1 Protected Resource Metadata at /.well-known/oauth-protected-resource
+        oauthResourceMetadata: {
+          resource: 'https://api.example.com/_mcp',
+          authorization_servers: ['https://auth.example.com'],
+        },
       },
       services: {
         include: ['user.*', 'catalog.*'], // optional filter
@@ -95,9 +103,27 @@ mcp/
 ### Programmatic Registration via Runtime API
 ```javascript
 const mcp = app.usePlugin('mcp'); // or ctx.mcp inside plugins
+const { audio, resourceLink } = require('webspresso/plugins/mcp');
+
 mcp.registerTool({
   name: 'custom_action',
+  title: 'Custom Action',
   description: 'Does something custom',
-  handler: async (args, ctx) => { ... },
+  annotations: { readOnlyHint: true, idempotentHint: true },
+  outputSchema: {
+    type: 'object',
+    properties: { ok: { type: 'boolean' } },
+    required: ['ok'],
+  },
+  handler: async (args, ctx) => {
+    ctx.log('info', { step: 'running', args });
+    return {
+      content: [
+        { type: 'text', text: 'Done' },
+        resourceLink('webspresso://health', 'System Health', { mimeType: 'application/json' }),
+      ],
+      structuredContent: { ok: true },
+    };
+  },
 });
 ```

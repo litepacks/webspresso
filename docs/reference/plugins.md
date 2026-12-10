@@ -77,7 +77,7 @@ module.exports = {
 | `schemaExplorerPlugin` | Interactive database schema & ER diagram visualizer | — |
 | `ormCacheAdminPlugin` | In-memory cache inspection and invalidation dashboard | — |
 | `dashboardPlugin` / `devToolbarPlugin` | Development toolbar with diagnostics and query inspection | — |
-| `mcpPlugin` | Model Context Protocol (MCP) server exposing tools and resources | — |
+| `mcpPlugin` | Model Context Protocol (MCP `2026-07-28`) server with Streamable HTTP, stateless discovery, tool annotations & Stdio CLI | [AI, Streaming & MCP](/guides/ai-and-streaming#5-model-context-protocol-mcp-server) |
 | `recaptchaPlugin` | Google reCAPTCHA v2 checkbox & v3 invisible score verification | — |
 | `lazyPlugin` / `defineLazyPlugin` | On-demand JIT plugin hydration wrapper for faster cold starts | — |
 
