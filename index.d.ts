@@ -4723,6 +4723,14 @@ export declare const stream: {
 
 // --- Model Context Protocol (MCP) Plugin ---
 
+export interface McpToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
 export interface McpPluginOptions {
   path?: string;
   enabled?: boolean;
@@ -4730,6 +4738,7 @@ export interface McpPluginOptions {
     token?: string;
     localhostOnly?: boolean;
     verify?: (req: import('express').Request) => boolean | Promise<boolean>;
+    oauthResourceMetadata?: Record<string, unknown>;
   };
   services?: boolean | {
     include?: string[];
@@ -4744,35 +4753,48 @@ export interface McpPluginOptions {
   system?: boolean;
   tools?: Array<{
     name: string;
+    title?: string;
     description?: string;
     inputSchema?: Record<string, unknown>;
+    outputSchema?: Record<string, unknown>;
+    annotations?: McpToolAnnotations;
+    icons?: Array<{ src: string; mimeType?: string; sizes?: string[] }>;
     handler: (args: any, ctx: any) => Promise<any> | any;
   }>;
   resources?: Array<{
     uri?: string;
     uriTemplate?: string;
     name?: string;
+    title?: string;
     description?: string;
     mimeType?: string;
     handler: (uri: string, paramsOrCtx: any, ctx?: any) => Promise<any> | any;
   }>;
   prompts?: Array<{
     name: string;
+    title?: string;
     description?: string;
     arguments?: Array<{ name: string; description?: string; required?: boolean }>;
     handler: (args: any, ctx: any) => Promise<any> | any;
   }>;
   discovery?: boolean;
   name?: string;
+  title?: string;
   version?: string;
   instructions?: string;
+  icons?: Array<{ src: string; mimeType?: string; sizes?: string[] }>;
 }
 
 export class McpServer {
   name: string;
   version: string;
+  title: string | null;
+  protocolVersion: string;
+  logLevel: string;
   instructions: string;
-  constructor(options?: { name?: string; version?: string; instructions?: string; context?: Record<string, unknown> });
+  constructor(options?: { name?: string; title?: string; version?: string; instructions?: string; logLevel?: string; icons?: Array<Record<string, unknown>>; context?: Record<string, unknown> });
+  setLogLevel(level: string): void;
+  log(level: string, data: any, logger?: string): boolean;
   registerTool(toolDef: any): this;
   registerTools(toolDefs: any[]): this;
   unregisterTool(name: string): boolean;

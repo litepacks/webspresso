@@ -26,7 +26,7 @@ describe('MCP Server Engine (JSON-RPC 2.0)', () => {
       const res = await server.handleMessage(initMessage);
       expect(res.jsonrpc).toBe('2.0');
       expect(res.id).toBe(1);
-      expect(res.result.protocolVersion).toBe(PROTOCOL_VERSION);
+      expect(res.result.protocolVersion).toBe('2024-11-05');
       expect(res.result.serverInfo).toEqual({
         name: 'test-mcp',
         version: '1.2.3',

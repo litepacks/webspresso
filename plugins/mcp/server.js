@@ -1,13 +1,69 @@
 /**
  * Webspresso MCP Server Engine
- * Implements Model Context Protocol (MCP) specification version 2024-11-05
- * Pure Node.js JSON-RPC 2.0 router with tools, resources, and prompts registry.
+ * Implements Model Context Protocol (MCP) specification (2026-07-28, 2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05)
+ * Pure Node.js JSON-RPC 2.0 router with stateless discovery, tools, resources, prompts, logging, and batch support.
  * @module plugins/mcp/server
  */
 
 const EventEmitter = require('events');
 
-const PROTOCOL_VERSION = '2024-11-05';
+const PROTOCOL_VERSION = '2026-07-28';
+const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze([
+  '2026-07-28',
+  '2025-11-25',
+  '2025-06-18',
+  '2025-03-26',
+  '2024-11-05',
+]);
+
+const LOG_LEVELS = Object.freeze([
+  'debug',
+  'info',
+  'notice',
+  'warning',
+  'error',
+  'critical',
+  'alert',
+  'emergency',
+]);
+
+/**
+ * Negotiate MCP protocol version with client per spec
+ * @param {string} [requestedVersion]
+ * @returns {string}
+ */
+function negotiateProtocolVersion(requestedVersion) {
+  if (typeof requestedVersion === 'string' && SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)) {
+    return requestedVersion;
+  }
+  return PROTOCOL_VERSION;
+}
+
+/**
+ * Helper to create an MCP audio content item
+ * @param {string|Buffer} data - Base64 string or raw Buffer
+ * @param {string} mimeType - e.g. 'audio/wav', 'audio/mpeg'
+ * @returns {{ type: 'audio', data: string, mimeType: string }}
+ */
+function audio(data, mimeType = 'audio/wav') {
+  const b64 = Buffer.isBuffer(data) ? data.toString('base64') : String(data || '');
+  return { type: 'audio', data: b64, mimeType };
+}
+
+/**
+ * Helper to create an MCP resource_link content item (2025-06-18 / 2025-11-25)
+ * @param {string} uri
+ * @param {string} name
+ * @param {Object} [opts]
+ * @returns {{ type: 'resource_link', uri: string, name: string, description?: string, mimeType?: string }}
+ */
+function resourceLink(uri, name, opts = {}) {
+  const item = { type: 'resource_link', uri, name };
+  if (opts.description) item.description = opts.description;
+  if (opts.mimeType) item.mimeType = opts.mimeType;
+  if (opts.title) item.title = opts.title;
+  return item;
+}
 
 // Standard JSON-RPC 2.0 error codes
 const ERROR_CODES = {
@@ -64,6 +120,8 @@ class McpServer extends EventEmitter {
     super();
     this.name = options.name || 'webspresso-mcp';
     this.version = options.version || '1.0.0';
+    this.title = options.title || null;
+    this.icons = Array.isArray(options.icons) ? options.icons : null;
     this.instructions =
       options.instructions ||
       'Webspresso Model Context Protocol server exposing services, ORM models, and system capabilities.';
@@ -75,9 +133,75 @@ class McpServer extends EventEmitter {
     this.resourceTemplates = [];
     this.prompts = new Map();
 
-    // Client session info after initialize
+    // Client session info after initialize (optional in stateless 2026-07-28 mode)
     this.clientInfo = null;
+    this.protocolVersion = PROTOCOL_VERSION;
+    this.discoveryTtlMs = typeof options.discoveryTtlMs === 'number' ? options.discoveryTtlMs : 300000;
+    this.logLevel = options.logLevel || 'info';
     this.isInitialized = false;
+  }
+
+  /**
+   * Build serverInfo object
+   * @returns {Object}
+   */
+  _buildServerInfo() {
+    const serverInfo = {
+      name: this.name,
+      version: this.version,
+    };
+    if (this.title) serverInfo.title = this.title;
+    if (this.icons) serverInfo.icons = this.icons;
+    return serverInfo;
+  }
+
+  /**
+   * Build capabilities object
+   * @returns {Object}
+   */
+  _buildCapabilities() {
+    return {
+      tools: { listChanged: true },
+      resources: { subscribe: false, listChanged: true },
+      prompts: { listChanged: true },
+      logging: {},
+    };
+  }
+
+  /**
+   * Set active MCP protocol log level (RFC 5424)
+   * @param {string} level
+   */
+  setLogLevel(level) {
+    if (!LOG_LEVELS.includes(level)) {
+      throw new Error(`Invalid log level "${level}". Expected one of: ${LOG_LEVELS.join(', ')}`);
+    }
+    this.logLevel = level;
+  }
+
+  /**
+   * Emit an MCP protocol log notification (`notifications/message`) if severity >= active logLevel
+   * @param {string} level
+   * @param {*} data
+   * @param {string} [logger]
+   * @returns {boolean} True if emitted
+   */
+  log(level, data, logger) {
+    const levelIdx = LOG_LEVELS.indexOf(level);
+    const activeIdx = LOG_LEVELS.indexOf(this.logLevel);
+    if (levelIdx === -1 || levelIdx < activeIdx) {
+      return false;
+    }
+    const params = { level, data };
+    if (logger) params.logger = logger;
+    const notification = {
+      jsonrpc: '2.0',
+      method: 'notifications/message',
+      params,
+    };
+    this.emit('notification', notification);
+    this.emit('log', params);
+    return true;
   }
 
   /**
@@ -97,7 +221,7 @@ class McpServer extends EventEmitter {
       throw new Error(`Tool "${toolDef.name}" must have a handler function`);
     }
 
-    this.tools.set(toolDef.name, {
+    const entry = {
       name: toolDef.name,
       description: toolDef.description || '',
       inputSchema: toolDef.inputSchema || {
@@ -106,7 +230,13 @@ class McpServer extends EventEmitter {
         additionalProperties: true,
       },
       handler: toolDef.handler,
-    });
+    };
+    if (toolDef.title) entry.title = toolDef.title;
+    if (toolDef.annotations && typeof toolDef.annotations === 'object') entry.annotations = toolDef.annotations;
+    if (toolDef.outputSchema && typeof toolDef.outputSchema === 'object') entry.outputSchema = toolDef.outputSchema;
+    if (Array.isArray(toolDef.icons)) entry.icons = toolDef.icons;
+
+    this.tools.set(toolDef.name, entry);
     return this;
   }
 
@@ -230,6 +360,21 @@ class McpServer extends EventEmitter {
    * @returns {Promise<Object|null>} Response object or null if notification
    */
   async handleMessage(message, callContext = {}) {
+    // Support JSON-RPC 2.0 batch requests
+    if (Array.isArray(message)) {
+      if (message.length === 0) {
+        return createJsonRpcError(null, ERROR_CODES.INVALID_REQUEST, 'Invalid Request: Empty batch');
+      }
+      const results = [];
+      for (const item of message) {
+        const res = await this.handleMessage(item, callContext);
+        if (res !== null) {
+          results.push(res);
+        }
+      }
+      return results.length > 0 ? results : null;
+    }
+
     if (!message || typeof message !== 'object') {
       return createJsonRpcError(null, ERROR_CODES.INVALID_REQUEST, 'Invalid Request: Message must be an object');
     }
@@ -254,20 +399,39 @@ class McpServer extends EventEmitter {
       switch (method) {
         case 'initialize': {
           this.clientInfo = params?.clientInfo || null;
+          this.protocolVersion = negotiateProtocolVersion(params?.protocolVersion);
+
           return createJsonRpcResponse(id, {
-            protocolVersion: PROTOCOL_VERSION,
-            capabilities: {
-              tools: { listChanged: true },
-              resources: { subscribe: false, listChanged: true },
-              prompts: { listChanged: true },
-              logging: {},
-            },
-            serverInfo: {
-              name: this.name,
-              version: this.version,
-            },
+            protocolVersion: this.protocolVersion,
+            capabilities: this._buildCapabilities(),
+            serverInfo: this._buildServerInfo(),
             instructions: this.instructions,
           });
+        }
+
+        case 'server/discover': {
+          const negotiatedVersion = negotiateProtocolVersion(params?.protocolVersion || callContext?.protocolVersion);
+          return createJsonRpcResponse(id, {
+            protocolVersion: negotiatedVersion,
+            supportedProtocolVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
+            capabilities: this._buildCapabilities(),
+            serverInfo: this._buildServerInfo(),
+            instructions: this.instructions,
+            ttlMs: this.discoveryTtlMs,
+          });
+        }
+
+        case 'logging/setLevel': {
+          const level = params?.level;
+          if (!level || !LOG_LEVELS.includes(level)) {
+            return createJsonRpcError(
+              id,
+              ERROR_CODES.INVALID_PARAMS,
+              `Invalid log level "${level}". Expected one of: ${LOG_LEVELS.join(', ')}`
+            );
+          }
+          this.logLevel = level;
+          return createJsonRpcResponse(id, {});
         }
 
         case 'ping': {
@@ -277,11 +441,16 @@ class McpServer extends EventEmitter {
         case 'tools/list': {
           const toolsList = [];
           for (const tool of this.tools.values()) {
-            toolsList.push({
+            const item = {
               name: tool.name,
               description: tool.description,
               inputSchema: tool.inputSchema,
-            });
+            };
+            if (tool.title) item.title = tool.title;
+            if (tool.annotations) item.annotations = tool.annotations;
+            if (tool.outputSchema) item.outputSchema = tool.outputSchema;
+            if (tool.icons) item.icons = tool.icons;
+            toolsList.push(item);
           }
           return createJsonRpcResponse(id, { tools: toolsList });
         }
@@ -305,24 +474,35 @@ class McpServer extends EventEmitter {
           }
 
           try {
-            const mergedCtx = { ...this.context, ...callContext };
+            const mergedCtx = {
+              ...this.context,
+              ...callContext,
+              log: (level, data, logger) => this.log(level, data, logger || params.name),
+            };
             const args = params.arguments || {};
             const result = await tool.handler(args, mergedCtx);
 
-            // Format result according to MCP specs
+            // Format result according to MCP specs (including structuredContent)
             let content;
             if (result && Array.isArray(result.content)) {
               content = result.content;
             } else if (typeof result === 'string') {
               content = [{ type: 'text', text: result }];
+            } else if (result && result.structuredContent !== undefined && result.content === undefined) {
+              content = [{ type: 'text', text: JSON.stringify(result.structuredContent, null, 2) }];
             } else {
               content = [{ type: 'text', text: JSON.stringify(result, null, 2) }];
             }
 
-            return createJsonRpcResponse(id, {
+            const payload = {
               content,
               isError: Boolean(result?.isError),
-            });
+            };
+            if (result && result.structuredContent !== undefined) {
+              payload.structuredContent = result.structuredContent;
+            }
+
+            return createJsonRpcResponse(id, payload);
           } catch (err) {
             return createJsonRpcResponse(id, {
               content: [
@@ -466,7 +646,12 @@ class McpServer extends EventEmitter {
 module.exports = {
   McpServer,
   PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  LOG_LEVELS,
   ERROR_CODES,
+  negotiateProtocolVersion,
   createJsonRpcResponse,
   createJsonRpcError,
+  audio,
+  resourceLink,
 };

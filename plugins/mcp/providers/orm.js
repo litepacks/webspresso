@@ -86,7 +86,9 @@ function createOrmTools(options = {}) {
   const tools = [
     {
       name: 'orm_describe_model',
+      title: 'Describe ORM Model',
       description: 'Get detailed metadata, columns, types, relations, and settings for a given ORM model.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -107,7 +109,9 @@ function createOrmTools(options = {}) {
     },
     {
       name: 'orm_find',
+      title: 'Query ORM Records',
       description: 'Query records from an ORM model using where filters, pagination, and sorting.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -148,7 +152,9 @@ function createOrmTools(options = {}) {
     },
     {
       name: 'orm_findById',
+      title: 'Find ORM Record by ID',
       description: 'Fetch a single record by primary key ID from an ORM model.',
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       inputSchema: {
         type: 'object',
         properties: {
@@ -176,7 +182,9 @@ function createOrmTools(options = {}) {
     tools.push(
       {
         name: 'orm_create',
+        title: 'Create ORM Record',
         description: 'Create a new record for a given ORM model with schema validation and lifecycle hooks.',
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
         inputSchema: {
           type: 'object',
           properties: {
@@ -196,7 +204,9 @@ function createOrmTools(options = {}) {
       },
       {
         name: 'orm_update',
+        title: 'Update ORM Record',
         description: 'Update an existing record by ID in an ORM model.',
+        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         inputSchema: {
           type: 'object',
           properties: {
@@ -217,7 +227,9 @@ function createOrmTools(options = {}) {
       },
       {
         name: 'orm_delete',
+        title: 'Delete ORM Record',
         description: 'Delete a record by ID from an ORM model (respects soft deletes if configured).',
+        annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
         inputSchema: {
           type: 'object',
           properties: {

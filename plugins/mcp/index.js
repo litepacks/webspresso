@@ -4,13 +4,14 @@
  * @module plugins/mcp
  */
 
-const { McpServer } = require('./server');
+const { McpServer, audio, resourceLink } = require('./server');
 const { createServiceTools } = require('./providers/services');
 const { createOrmTools, createOrmResources } = require('./providers/orm');
 const { createSystemResources } = require('./providers/system');
 const { createBuiltinPrompts } = require('./prompts');
 const { createMcpAuthMiddleware } = require('./auth');
 const { mountSseTransport } = require('./transports/sse');
+const { mountStreamableHttpTransport } = require('./transports/streamable-http');
 const { startStdioTransport, redirectConsoleToStderr, restoreConsole } = require('./transports/stdio');
 const { discoverMcpDirectory } = require('./discovery');
 
@@ -53,6 +54,16 @@ function mcpPlugin(options = {}) {
 
   let serverInstance = null;
   let sseTransport = null;
+  let streamableTransport = null;
+
+  const closeAllTransports = () => {
+    if (sseTransport && typeof sseTransport.close === 'function') {
+      sseTransport.close();
+    }
+    if (streamableTransport && typeof streamableTransport.close === 'function') {
+      streamableTransport.close();
+    }
+  };
 
   return {
     name: 'mcp',
@@ -64,19 +75,15 @@ function mcpPlugin(options = {}) {
       registerTool: (tool) => serverInstance && serverInstance.registerTool(tool),
       registerResource: (res) => serverInstance && serverInstance.registerResource(res),
       registerPrompt: (prompt) => serverInstance && serverInstance.registerPrompt(prompt),
-      closeTransport: () => sseTransport && sseTransport.close && sseTransport.close(),
+      closeTransport: closeAllTransports,
     },
 
     dispose() {
-      if (sseTransport && typeof sseTransport.close === 'function') {
-        sseTransport.close();
-      }
+      closeAllTransports();
     },
 
     shutdown() {
-      if (sseTransport && typeof sseTransport.close === 'function') {
-        sseTransport.close();
-      }
+      closeAllTransports();
     },
 
     register(ctx) {
@@ -190,9 +197,17 @@ function mcpPlugin(options = {}) {
         discoverMcpDirectory(serverInstance, process.cwd());
       }
 
-      // 6. Mount HTTP & SSE Transport on Express
+      // 6. Mount Streamable HTTP (2025-11-25) & Legacy SSE Transports on Express
       const authMiddleware =
         auth.token || auth.localhostOnly || auth.verify ? createMcpAuthMiddleware(auth) : null;
+
+      streamableTransport = mountStreamableHttpTransport({
+        app,
+        server: serverInstance,
+        path,
+        authMiddleware,
+        oauthResourceMetadata: auth.oauthResourceMetadata || null,
+      });
 
       sseTransport = mountSseTransport({
         app,
@@ -203,9 +218,7 @@ function mcpPlugin(options = {}) {
 
       if (typeof ctx.onDispose === 'function') {
         ctx.onDispose(() => {
-          if (sseTransport && typeof sseTransport.close === 'function') {
-            sseTransport.close();
-          }
+          closeAllTransports();
         });
       }
     },
@@ -218,6 +231,9 @@ module.exports = {
   createMcpServer: (opts) => new McpServer(opts),
   startStdioTransport,
   mountSseTransport,
+  mountStreamableHttpTransport,
+  audio,
+  resourceLink,
   createMcpAuthMiddleware,
   createServiceTools,
   createOrmTools,
