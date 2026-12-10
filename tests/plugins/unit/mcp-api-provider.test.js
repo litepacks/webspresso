@@ -192,6 +192,39 @@ describe('MCP API Endpoint Provider', () => {
     expect(deniedRes.result.content[0].text).toContain('HTTP 403');
   });
 
+  it('covers synthetic response helpers (set, setHeader, getHeader, type, send, end, redirect, apiResult) and edge inputs', async () => {
+    const routes = [
+      {
+        type: 'api',
+        method: 'PUT',
+        path: '/api/synth/:id',
+        apiDef: defineApi({
+          mcp: true,
+          handler: async (req, res) => {
+            res.set('X-A', '1').setHeader('X-B', '2').type('application/json');
+            const got = res.getHeader('x-a') + res.getHeader('x-b');
+            if (req.body.mode === 'redirect') return res.redirect(302, '/other');
+            if (req.body.mode === 'redirectDefault') return res.redirect('/home');
+            if (req.body.mode === 'send') return res.send(`sent:${got}`);
+            if (req.body.mode === 'end') return res.end('ended');
+            if (req.body.mode === 'apiResult') return res.apiResult({ got, id: req.params.id }, { invalidate: ['x'] });
+            return { direct: true };
+          },
+        }),
+      },
+    ];
+
+    const tools = createApiTools({ routes });
+    const handler = tools[0].handler;
+    expect(await handler({ id: '1', mode: 'redirect' })).toEqual({ redirected: true, location: '/other' });
+    expect(await handler({ id: '1', mode: 'redirectDefault' })).toEqual({ redirected: true, location: '/home' });
+    expect(await handler({ id: '1', mode: 'send' })).toBe('sent:12');
+    expect(await handler({ id: '1', mode: 'end' })).toBe('ended');
+    expect(await handler({ id: '1', mode: 'apiResult' })).toEqual({ got: '12', id: '1' });
+    expect(await handler({ id: '1', mode: 'direct' })).toEqual({ direct: true });
+    expect(createApiTools({ routes: [] })).toEqual([]);
+  });
+
   it('end-to-end: exposes a real file-based pages/api endpoint via createApp + mcpPlugin over Streamable HTTP', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'webspresso-mcp-api-'));
     tempDirs.push(tmpRoot);

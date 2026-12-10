@@ -273,6 +273,18 @@ describe('MCP Streamable HTTP Transport (POST / GET / DELETE)', () => {
     expect(badGet.status).toBe(405);
 
     // 8. DELETE terminates session (204) and subsequent call returns 404
+    const missingDel = await request(app).delete('/_mcp');
+    expect(missingDel.status).toBe(400);
+
+    const unknownDel = await request(app).delete('/_mcp').set('Mcp-Session-Id', 'non-existent');
+    expect(unknownDel.status).toBe(404);
+
+    const unknownGet = await request(app)
+      .get('/_mcp')
+      .set('Accept', 'text/event-stream')
+      .set('Mcp-Session-Id', 'non-existent');
+    expect(unknownGet.status).toBe(404);
+
     const delRes = await request(app).delete('/_mcp').set('Mcp-Session-Id', sessionId);
     expect(delRes.status).toBe(204);
 
@@ -281,6 +293,12 @@ describe('MCP Streamable HTTP Transport (POST / GET / DELETE)', () => {
       .set('Mcp-Session-Id', sessionId)
       .send({ jsonrpc: '2.0', id: 5, method: 'ping' });
     expect(afterDel.status).toBe(404);
+
+    // Exercise setLogLevel valid & invalid + audio(string)
+    server.setLogLevel('debug');
+    expect(() => server.setLogLevel('nope')).toThrow();
+    expect(audio('YWJj', 'audio/mpeg')).toEqual({ type: 'audio', data: 'YWJj', mimeType: 'audio/mpeg' });
+    expect(resourceLink('mcp://x', 'X', { title: 'Title X', description: 'Desc' }).title).toBe('Title X');
   });
 
   it('pushes server notifications over GET /_mcp SSE stream and enforces Bearer auth', async () => {
