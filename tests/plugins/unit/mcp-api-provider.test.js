@@ -225,6 +225,78 @@ describe('MCP API Endpoint Provider', () => {
     expect(createApiTools({ routes: [] })).toEqual([]);
   });
 
+  it('covers body schema, nested body, auth/service helpers, array roles, icons, dedupe, and error paths', async () => {
+    const mockRegistry = {
+      call: async (name, input) => ({ service: name, input }),
+    };
+
+    const routes = [
+      // Non-API route -> skipped
+      { type: 'page', method: 'GET', path: '/about', apiDef: defineApi({ mcp: true, handler: async () => 'hi' }) },
+      // Missing file -> skipped
+      { type: 'api', method: 'GET', path: '/api/missing-file', file: '/nonexistent/path/x.js' },
+      // Throwing schema function -> falls back gracefully
+      {
+        type: 'api',
+        method: 'POST',
+        path: '/api/orders',
+        apiDef: defineApi({
+          mcp: {
+            annotations: { openWorldHint: true },
+            icons: [{ src: 'https://example.com/o.png' }],
+          },
+          schema: ({ z: zod }) => ({
+            body: zod.object({ sku: zod.string().min(1), qty: zod.number().int().positive() }),
+          }),
+          handler: async (req, res) => {
+            const authInfo = { id: req.auth.id(), ok: req.auth.check(), user: req.auth.user() };
+            if (req.input.body.sku === 'fail') {
+              res.statusCode = 500;
+              return res.send('order boom');
+            }
+            const svcRes = await req.service('orders.create', req.input.body);
+            return res.status(201).json({ authInfo, svcRes, sentBefore: res.headersSent });
+          },
+        }),
+      },
+      // Duplicate route -> deduplicated
+      {
+        type: 'api',
+        method: 'POST',
+        path: '/api/orders',
+        apiDef: defineApi({ mcp: true, handler: async () => ({ dup: true }) }),
+      },
+      // Route with no serviceRegistry & throwing schema fn
+      {
+        type: 'api',
+        method: 'GET',
+        path: '/api/no-svc',
+        apiDef: defineApi({
+          mcp: true,
+          schema: () => { throw new Error('bad schema'); },
+          handler: async (req) => req.service('missing.svc', {}),
+        }),
+      },
+    ];
+
+    const tools = createApiTools({ routes, serviceRegistry: mockRegistry, role: ['admin', 'ops'] });
+    expect(tools).toHaveLength(2);
+    expect(tools[0].annotations.openWorldHint).toBe(true);
+    expect(tools[0].icons).toHaveLength(1);
+
+    const ok = await tools[0].handler({ body: { sku: 'A1', qty: 2 } });
+    expect(ok.svcRes).toEqual({ service: 'orders.create', input: { sku: 'A1', qty: 2 } });
+    expect(ok.authInfo.ok).toBe(true);
+    expect(ok.authInfo.id).toBe('mcp-agent');
+
+    const errRes = await tools[0].handler({ sku: 'fail', qty: 1 });
+    expect(errRes.isError).toBe(true);
+    expect(errRes.content[0].text).toContain('HTTP 500: order boom');
+
+    const noSvcTools = createApiTools({ routes: [routes[4]] });
+    await expect(noSvcTools[0].handler({ extra: 'q' })).rejects.toThrow(/Services not configured/);
+  });
+
   it('end-to-end: exposes a real file-based pages/api endpoint via createApp + mcpPlugin over Streamable HTTP', async () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'webspresso-mcp-api-'));
     tempDirs.push(tmpRoot);

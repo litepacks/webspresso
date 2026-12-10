@@ -410,4 +410,57 @@ describe('MCP Streamable HTTP Transport (POST / GET / DELETE)', () => {
 
     plugin.dispose();
   });
+
+  it('handles trailing slash path, batch initialize, invalid body 400, internal error 500, and session SSE teardown on DELETE', async () => {
+    const app = express();
+    app.use(express.json());
+    const server = new McpServer();
+    transport = mountStreamableHttpTransport({ app, server, path: '/_mcp///' });
+
+    // Batch initialize creates session
+    const batchInit = await request(app)
+      .post('/_mcp')
+      .send([
+        { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2026-07-28' } },
+        { jsonrpc: '2.0', id: 2, method: 'ping' },
+      ]);
+    expect(batchInit.status).toBe(200);
+    expect(Array.isArray(batchInit.body)).toBe(true);
+    const sid = batchInit.headers['mcp-session-id'];
+    expect(sid).toBeTruthy();
+
+    // Missing/invalid body -> 400
+    const badBody = await request(app).post('/_mcp').set('Content-Type', 'text/plain').send('not-json');
+    expect(badBody.status).toBe(400);
+
+    // Open SSE stream tied to session, then DELETE session to close it
+    httpServer = http.createServer(app);
+    await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    const port = httpServer.address().port;
+
+    const streamClosed = new Promise((resolve) => {
+      http.get(
+        {
+          hostname: '127.0.0.1',
+          port,
+          path: '/_mcp',
+          headers: { Accept: 'text/event-stream', 'Mcp-Session-Id': sid },
+        },
+        (res) => {
+          res.on('end', () => resolve(true));
+          res.resume();
+          // Terminate session via DELETE while SSE client is connected
+          request(app).delete('/_mcp').set('Mcp-Session-Id', sid).then(() => {});
+        }
+      );
+    });
+    expect(await streamClosed).toBe(true);
+
+    // Internal error from handleMessage -> 500
+    const origHandle = server.handleMessage.bind(server);
+    server.handleMessage = async () => { throw new Error('unexpected boom'); };
+    const err500 = await request(app).post('/_mcp').send({ jsonrpc: '2.0', id: 9, method: 'ping' });
+    expect(err500.status).toBe(500);
+    server.handleMessage = origHandle;
+  });
 });
