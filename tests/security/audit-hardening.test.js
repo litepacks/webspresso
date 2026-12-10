@@ -279,6 +279,51 @@ describe('Audit Hardening Regressions (P0 / P1 / P2)', () => {
       expect(req.session.adminUser).toEqual({ id: 99 });
       expect(req.session.userId).toBeUndefined();
     });
+
+    it('supports pluggable distributed refreshRevocationStore and admin Origin CSRF checks', async () => {
+      const revoked = new Set();
+      const auth = new AuthManager({
+        secret: 'test-secret-that-is-long-enough-32chars!',
+        jwt: {
+          refreshRevocationStore: {
+            has: async (jti) => revoked.has(jti),
+            add: async (jti) => { revoked.add(jti); },
+          },
+        },
+        findUserById: async (id) => ({ id, email: 'u@example.com' }),
+        findUserByCredentials: async () => null,
+      });
+
+      const refresh = auth.generateRefreshToken({ id: 5 });
+      const res = await auth.refreshAccessToken(refresh);
+      expect(res.accessToken).toBeTruthy();
+      await expect(auth.refreshAccessToken(refresh)).rejects.toThrow(/revoked|used/i);
+
+      // Admin requireAuth cross-origin and invalid Origin header branches
+      const status1 = vi.fn().mockReturnThis();
+      adminRequireAuth(
+        { method: 'DELETE', path: '/api/x', headers: { origin: 'https://evil.test', host: 'app.test' }, session: { adminUser: { id: 1 } } },
+        { status: status1, json: vi.fn() },
+        vi.fn()
+      );
+      expect(status1).toHaveBeenCalledWith(403);
+
+      const status2 = vi.fn().mockReturnThis();
+      adminRequireAuth(
+        { method: 'PUT', path: '/api/x', headers: { origin: 'not-a-url', host: 'app.test' }, session: { adminUser: { id: 1 } } },
+        { status: status2, json: vi.fn() },
+        vi.fn()
+      );
+      expect(status2).toHaveBeenCalledWith(403);
+
+      const nextSame = vi.fn();
+      adminRequireAuth(
+        { method: 'POST', path: '/api/x', headers: { origin: 'https://app.test', host: 'app.test', 'sec-fetch-site': 'same-origin' }, session: { adminUser: { id: 1 } } },
+        { status: vi.fn().mockReturnThis(), json: vi.fn() },
+        nextSame
+      );
+      expect(nextSame).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe('P2 #9: EventDispatcher wildcard once() scoping & QueueManager concurrency lock', () => {
