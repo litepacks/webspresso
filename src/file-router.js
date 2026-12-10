@@ -1494,6 +1494,19 @@ function mountPages(app, options) {
 
           const routeMw = preResolvedMw || EMPTY_ARRAY;
 
+          // Run cascading folder middlewares (_middleware.js) before schema validation (auth & rate-limit first)
+          const cascadingMw = loadCascadingMiddlewares(absolutePagesDir, route.file, middlewares, isDev);
+          if (cascadingMw.length) {
+            await runMiddlewareChain(cascadingMw, req, res);
+            if (res.headersSent) return;
+          }
+
+          // Run route middlewares before schema validation (prevents unauthenticated schema probing & rate-limit bypass)
+          if (routeMw.length) {
+            await runMiddlewareChain(routeMw, req, res);
+            if (res.headersSent) return;
+          }
+
           try {
             applySchema(req, compiledSchema);
           } catch (err) {
@@ -1514,19 +1527,6 @@ function mountPages(app, options) {
               });
             }
             throw err;
-          }
-          
-          // Run cascading folder middlewares (_middleware.js)
-          const cascadingMw = loadCascadingMiddlewares(absolutePagesDir, route.file, middlewares, isDev);
-          if (cascadingMw.length) {
-            await runMiddlewareChain(cascadingMw, req, res);
-            if (res.headersSent) return;
-          }
-
-          // Run middleware if defined
-          if (routeMw.length) {
-            await runMiddlewareChain(routeMw, req, res);
-            if (res.headersSent) return;
           }
 
           const tr = getTranslatorForRequest(req, {

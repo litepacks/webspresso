@@ -156,8 +156,25 @@ function createApiHandlers(options) {
 
       rateLimiter.recordSuccess(req);
 
-      // Set session
-      req.session.adminUser = user;
+      // Regenerate session ID to prevent session fixation while preserving any public site session keys
+      if (req.session && typeof req.session.regenerate === 'function') {
+        const preserved = {};
+        for (const key of Object.keys(req.session)) {
+          if (key !== 'cookie' && key !== 'adminUser') {
+            preserved[key] = req.session[key];
+          }
+        }
+        await new Promise((resolve, reject) => {
+          req.session.regenerate((err) => {
+            if (err) return reject(err);
+            Object.assign(req.session, preserved);
+            req.session.adminUser = user;
+            resolve();
+          });
+        });
+      } else {
+        req.session.adminUser = user;
+      }
 
       res.json({ success: true, user });
     } catch (error) {

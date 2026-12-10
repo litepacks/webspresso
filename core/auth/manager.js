@@ -403,16 +403,20 @@ class AuthManager extends EventEmitter {
           await self.createRememberToken(user.id, res);
         }
         
-        // Regenerate session ID for security if supported
+        // Regenerate session ID for security if supported (preserving isolated adminUser session)
         if (req.session && typeof req.session.regenerate === 'function') {
+          const preservedAdminUser = req.session.adminUser;
           return new Promise((resolve, reject) => {
             req.session.regenerate(async (err) => {
               if (err) {
                 reject(new AuthenticationError('Session regeneration failed', 'SESSION_ERROR'));
               } else {
-                // Restore userId after regenerate
+                // Restore userId and any isolated adminUser after regenerate
                 req.session.userId = user.id;
                 req.session.loggedInAt = Date.now();
+                if (preservedAdminUser !== undefined) {
+                  req.session.adminUser = preservedAdminUser;
+                }
                 if (req.sessionID && self.sessionManager) {
                   try {
                     await self.sessionManager.track(req.sessionID, user.id, req);
@@ -444,9 +448,10 @@ class AuthManager extends EventEmitter {
       async logout(options = {}) {
         const userId = req.session?.userId;
         
-        // Clear remember token
+        // Clear remember token (check signedCookies first since createRememberToken signs cookies)
         if (self.rememberTokens) {
-          const tokenFromCookie = req.cookies?.[self.config.rememberMe.cookieName];
+          const cookieName = self.config.rememberMe.cookieName;
+          const tokenFromCookie = req.signedCookies?.[cookieName] || req.cookies?.[cookieName];
           
           if (options.everywhere && userId) {
             // Delete all tokens for user
@@ -481,6 +486,24 @@ class AuthManager extends EventEmitter {
         // Clear user
         req.user = null;
         
+        // Preserve isolated admin panel session if present; otherwise destroy session
+        if (req.session && req.session.adminUser) {
+          delete req.session.userId;
+          delete req.session.loggedInAt;
+          delete req.session.user;
+          if (typeof req.session.save === 'function') {
+            return new Promise((resolve) => {
+              req.session.save((err) => {
+                if (err) {
+                  console.error('Session save error:', err);
+                }
+                resolve();
+              });
+            });
+          }
+          return;
+        }
+
         // Destroy session if supported
         if (req.session && typeof req.session.destroy === 'function') {
           return new Promise((resolve) => {
@@ -714,7 +737,7 @@ class AuthManager extends EventEmitter {
        */
       async loginWithMagicLink(rawToken, options = {}) {
         const result = await self.verifyMagicLink(rawToken, options);
-        await this.login(result.user, options.remember);
+        await this.login(result.user, { remember: Boolean(options.remember) });
 
         const response = { ...result };
         if (options.jwt) {
@@ -1248,6 +1271,18 @@ class AuthManager extends EventEmitter {
       throw new AuthenticationError('Invalid refresh token type', 'INVALID_REFRESH_TOKEN');
     }
 
+    if (!this._revokedRefreshJtis) {
+      this._revokedRefreshJtis = new Map();
+    }
+    const now = Date.now();
+    if (payload.jti && this._revokedRefreshJtis.has(payload.jti)) {
+      const expMs = this._revokedRefreshJtis.get(payload.jti);
+      if (expMs > now) {
+        throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
+      }
+      this._revokedRefreshJtis.delete(payload.jti);
+    }
+
     const user = await this.findUserById(payload.id);
     if (!user) {
       throw new AuthenticationError('User not found for refresh token', 'USER_NOT_FOUND');
@@ -1255,6 +1290,18 @@ class AuthManager extends EventEmitter {
 
     const accessToken = this.generateUserToken(user, options.accessOptions);
     const rotate = options.rotate ?? true;
+    if (rotate && payload.jti) {
+      // Prune expired entries when map grows to keep memory bounded
+      if (this._revokedRefreshJtis.size >= 5000) {
+        for (const [k, expMs] of this._revokedRefreshJtis.entries()) {
+          if (expMs <= now) this._revokedRefreshJtis.delete(k);
+        }
+      }
+      const expiresAtMs = typeof payload.exp === 'number'
+        ? payload.exp * 1000
+        : now + 30 * 24 * 60 * 60 * 1000;
+      this._revokedRefreshJtis.set(payload.jti, expiresAtMs);
+    }
     const newRefreshToken = rotate ? this.generateRefreshToken(user, options.refreshOptions) : refreshToken;
 
     return {

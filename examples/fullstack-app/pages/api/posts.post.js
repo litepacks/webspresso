@@ -1,11 +1,12 @@
 'use strict';
 
+const { defineApi } = require('../../lib/webspresso');
 const { writeLimiter } = require('../../lib/limiters');
 
 /**
  * POST /api/posts — JWT-protected, rate-limited, Zod-validated; delegates to a transactional service.
  */
-module.exports = {
+module.exports = defineApi({
   middleware: ['jwt', writeLimiter],
   schema: ({ z }) => ({
     body: z.object({
@@ -22,5 +23,5 @@ module.exports = {
     });
     return res.status(201).json({ data: post });
   },
-};
+});
 

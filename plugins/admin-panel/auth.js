@@ -118,18 +118,24 @@ async function logout(req, res) {
     if (!req || !req.session) {
       return resolve();
     }
-    if (typeof req.session.destroy === 'function') {
-      req.session.destroy((err) => {
-        if (err) {
-          reject(err);
-        } else {
-          resolve();
-        }
-      });
-    } else {
+    const hasPublicSession = Boolean(req.session.userId || req.session.user);
+    if (hasPublicSession || typeof req.session.destroy !== 'function') {
+      // Preserve public site session isolation — only remove adminUser
       delete req.session.adminUser;
-      resolve();
+      if (typeof req.session.save === 'function') {
+        req.session.save((err) => (err ? reject(err) : resolve()));
+      } else {
+        resolve();
+      }
+      return;
     }
+    req.session.destroy((err) => {
+      if (err) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    });
   });
 }
 
@@ -141,6 +147,26 @@ async function logout(req, res) {
  */
 function requireAuth(req, res, next) {
   if (req.session && req.session.adminUser) {
+    const method = String(req.method || 'GET').toUpperCase();
+    if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+      const headers = req.headers || {};
+      const secFetchSite = String(headers['sec-fetch-site'] || '').toLowerCase();
+      if (secFetchSite === 'cross-site') {
+        return res.status(403).json({ error: 'Forbidden: Cross-site request blocked' });
+      }
+      const origin = headers.origin;
+      const host = headers.host;
+      if (origin && host) {
+        try {
+          const parsedOrigin = new URL(origin);
+          if (parsedOrigin.host !== host) {
+            return res.status(403).json({ error: 'Forbidden: Cross-origin request blocked' });
+          }
+        } catch (_) {
+          return res.status(403).json({ error: 'Forbidden: Invalid Origin header' });
+        }
+      }
+    }
     return next();
   }
   

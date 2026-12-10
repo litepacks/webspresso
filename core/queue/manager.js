@@ -639,6 +639,10 @@ class QueueManager extends EventEmitter {
    */
   async _tick() {
     if (!this.isRunning || this.isPaused || this.isDraining) return;
+    if (this._isTicking) {
+      this._tickPending = true;
+      return;
+    }
 
     const availableSlots = this.concurrency - this.runningCount;
     if (availableSlots <= 0) return;
@@ -649,69 +653,79 @@ class QueueManager extends EventEmitter {
       return;
     }
 
-    await this._recoverStaleJobs();
-
-    let jobs = [];
+    this._isTicking = true;
+    this._tickPending = false;
     try {
-      if (typeof this.adapter.dequeueMany === 'function' && availableSlots > 1) {
-        jobs = await this.adapter.dequeueMany(registeredNames, availableSlots);
-      } else {
-        const single = await this.adapter.dequeue(registeredNames);
-        if (single) jobs = [single];
+      await this._recoverStaleJobs();
+
+      let jobs = [];
+      try {
+        if (typeof this.adapter.dequeueMany === 'function' && availableSlots > 1) {
+          jobs = await this.adapter.dequeueMany(registeredNames, availableSlots);
+        } else {
+          const single = await this.adapter.dequeue(registeredNames);
+          if (single) jobs = [single];
+        }
+      } catch (err) {
+        this.emit('error', err);
+        // Back off polling interval on database or adapter error to avoid tight spin-loop
+        this._currentPollInterval = Math.min(
+          this.maxPollInterval,
+          Math.round(this._currentPollInterval * 2)
+        );
+        this._scheduleNextTick(this._currentPollInterval);
+        return;
       }
-    } catch (err) {
-      this.emit('error', err);
-      // Back off polling interval on database or adapter error to avoid tight spin-loop
-      this._currentPollInterval = Math.min(
-        this.maxPollInterval,
-        Math.round(this._currentPollInterval * 2)
-      );
-      this._scheduleNextTick(this._currentPollInterval);
-      return;
-    }
 
-    if (!jobs || jobs.length === 0) {
-      // No jobs ready -> back off polling interval
-      this._currentPollInterval = Math.min(
-        this.maxPollInterval,
-        Math.round(this._currentPollInterval * 1.5)
-      );
-      this._scheduleNextTick(this._currentPollInterval);
-      return;
-    }
+      if (!jobs || jobs.length === 0) {
+        // No jobs ready -> back off polling interval
+        this._currentPollInterval = Math.min(
+          this.maxPollInterval,
+          Math.round(this._currentPollInterval * 1.5)
+        );
+        this._scheduleNextTick(this._currentPollInterval);
+        return;
+      }
 
-    // Found job(s) -> reset polling interval
-    this._currentPollInterval = this.pollInterval;
+      // Found job(s) -> reset polling interval
+      this._currentPollInterval = this.pollInterval;
 
-    for (const job of jobs) {
-      if (this.isPaused || this.isDraining) break;
+      for (const job of jobs) {
+        if (this.isPaused || this.isDraining) break;
 
-      this.runningCount++;
-      this.activeJobs.set(job.id, job);
+        this.runningCount++;
+        this.activeJobs.set(job.id, job);
 
-      // Attach progress handler
-      job._onProgress = (j, percent, msg) => {
-        this.emit('job:progress', j, percent, msg);
-      };
+        // Attach progress handler
+        job._onProgress = (j, percent, msg) => {
+          this.emit('job:progress', j, percent, msg);
+        };
 
-      const jobPromise = this._executeJob(job).finally(() => {
-        this.runningCount--;
-        this.activeJobs.delete(job.id);
-        this._activeJobPromises.delete(jobPromise);
-        if (this.runningCount === 0) {
-          this.emit('idle');
-        }
-        if (this.isRunning && !this.isPaused && !this.isDraining) {
-          this._scheduleNextTick(0);
-        }
-      });
-      this._activeJobPromises.add(jobPromise);
-    }
+        const jobPromise = this._executeJob(job).finally(() => {
+          this.runningCount--;
+          this.activeJobs.delete(job.id);
+          this._activeJobPromises.delete(jobPromise);
+          if (this.runningCount === 0) {
+            this.emit('idle');
+          }
+          if (this.isRunning && !this.isPaused && !this.isDraining) {
+            this._scheduleNextTick(0);
+          }
+        });
+        this._activeJobPromises.add(jobPromise);
+      }
 
-    if (this.runningCount < this.concurrency) {
-      this._scheduleNextTick(0);
-    } else {
-      this._scheduleNextTick(this.pollInterval);
+      if (this.runningCount < this.concurrency) {
+        this._scheduleNextTick(0);
+      } else {
+        this._scheduleNextTick(this.pollInterval);
+      }
+    } finally {
+      this._isTicking = false;
+      if (this._tickPending && this.isRunning && !this.isPaused && !this.isDraining && this.runningCount < this.concurrency) {
+        this._tickPending = false;
+        this._scheduleNextTick(0);
+      }
     }
   }
 

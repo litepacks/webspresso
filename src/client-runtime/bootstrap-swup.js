@@ -10,7 +10,7 @@
     try {
       var u = new URL(url, window.location.origin);
       var p = u.pathname;
-      if (p.indexOf('/_admin') === 0 || p.indexOf('/_webspresso') === 0) return true;
+      if (p.indexOf('/_admin') === 0 || p.indexOf('/__webspresso') === 0 || p.indexOf('/_webspresso') === 0) return true;
     } catch (e) {
       /* ignore */
     }
@@ -23,11 +23,16 @@
     ignoreVisit: ignoreVisit,
   });
 
-  // Re-initialize Alpine components after swup replaces page content if Alpine is loaded on the page
+  // Re-mount Webspresso client controllers/fragments (and legacy Alpine if present) after Swup replaces page content
   swup.hooks.on('content:replace', function () {
     var root = document.querySelector('#swup');
-    if (root && typeof window !== 'undefined' && window.Alpine && typeof window.Alpine.initTree === 'function') {
-      window.Alpine.initTree(root);
+    if (root && typeof window !== 'undefined') {
+      if (window.__WEBSPRESSO_CLIENT__ && typeof window.__WEBSPRESSO_CLIENT__.rescan === 'function') {
+        window.__WEBSPRESSO_CLIENT__.rescan(root);
+      }
+      if (window.Alpine && typeof window.Alpine.initTree === 'function') {
+        window.Alpine.initTree(root);
+      }
     }
   });
 

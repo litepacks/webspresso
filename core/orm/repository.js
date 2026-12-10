@@ -1264,9 +1264,10 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    * @returns {Promise<boolean>}
    */
   async function forceDelete(id, options = {}) {
-    const record = await getActiveKnex()(model.table)
-      .where(model.primaryKey, id)
-      .first();
+    const deleteScope = { ...scopeContext, withTrashed: true };
+    let lookupQb = getActiveKnex()(model.table).where(model.primaryKey, id);
+    lookupQb = applyScopes(lookupQb, deleteScope, model, 'delete');
+    const record = await lookupQb.first();
 
     if (!record) {
       return false;
@@ -1276,9 +1277,9 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       await cascadeHardDelete(model, record, options);
     }
 
-    // Use raw query to bypass soft delete scope, but apply RLS delete policy
+    // Bypass soft delete scope, while preserving tenant & RLS delete policies
     let qb = getActiveKnex()(model.table).where(model.primaryKey, id);
-    qb = applyRlsScope(qb, scopeContext, model, 'delete');
+    qb = applyScopes(qb, deleteScope, model, 'delete');
     const deleted = await qb.delete();
 
     if (cacheLayer && deleted > 0) {
@@ -1301,12 +1302,12 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     const ctx = createEventContext(model.name, 'restore', getHookTrx());
 
     const deletedCol = getSoftDeleteColumn(model);
+    const restoreScope = { ...scopeContext, onlyTrashed: true };
 
-    // Get the trashed record for hooks (bypass soft delete scope)
-    const trashedRecord = await getActiveKnex()(model.table)
-      .where(model.primaryKey, id)
-      .whereNotNull(deletedCol)
-      .first();
+    // Get the trashed record for hooks (enforcing tenant & RLS update policies)
+    let trashedQb = getActiveKnex()(model.table).where(model.primaryKey, id);
+    trashedQb = applyScopes(trashedQb, restoreScope, model, 'update');
+    const trashedRecord = await trashedQb.first();
 
     if (!trashedRecord) {
       return null;
@@ -1318,11 +1319,10 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_RESTORE);
     }
 
-    // Update directly without scopes (to find trashed record)
-    const updated = await getActiveKnex()(model.table)
-      .where(model.primaryKey, id)
-      .whereNotNull(deletedCol)
-      .update(getRestoreData(model));
+    // Update trashed record while enforcing tenant & RLS update policies
+    let updateQb = getActiveKnex()(model.table).where(model.primaryKey, id);
+    updateQb = applyScopes(updateQb, restoreScope, model, 'update');
+    const updated = await updateQb.update(getRestoreData(model));
 
     if (updated === 0) {
       return null;
@@ -1497,9 +1497,9 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     find: withHidden(find),
     create: withHidden(create),
     createMany: withHidden(createMany),
-    createBatch,
+    createBatch: withHidden(createBatch),
     upsert: withHidden(upsert),
-    upsertBatch,
+    upsertBatch: withHidden(upsertBatch),
     update: withHidden(update),
     updateWhere,
     increment: withHidden(increment),

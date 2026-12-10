@@ -7527,3 +7527,9 @@ export declare const client: {
   mountDevtool: typeof mountDevtool;
   [key: string]: any;
 };
+
+// Re-exported ORM factory builder
+export declare class FactoryBuilder {
+  constructor(model: any, definitionFn?: Function);
+  [key: string]: any;
+}

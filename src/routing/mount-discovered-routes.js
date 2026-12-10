@@ -6,12 +6,14 @@
  * @module src/routing/mount-discovered-routes
  */
 
+const path = require('path');
 const { createPageHandler } = require('../pages/page-loader');
 const { createApiHandler } = require('../api/api-loader');
 const { getRouteSortMeta } = require('./route-table');
 const { createFragmentRefreshHandler } = require('../../core/client/server-fragments');
 const { createHelpers } = require('../helpers');
-const { resolveMiddlewares } = require('../file-router');
+const { resolveMiddlewares, detectLocale, loadI18n, createTranslator } = require('../file-router');
+const { loadCascadingMiddlewares } = require('./cascading');
 
 const NOOP = () => {};
 
@@ -76,31 +78,64 @@ function mountDiscoveredRoutes(app, routeTable, context) {
           return null;
         }
       },
-      cascadingMiddlewares: [],
+      cascadingMiddlewares: (() => {
+        if (!context.pagesDir || !r.file) return [];
+        try {
+          const relFile = path.isAbsolute(r.file) ? path.relative(context.pagesDir, r.file) : r.file;
+          if (!relFile || relFile.startsWith('..')) return [];
+          return loadCascadingMiddlewares(context.pagesDir, relFile, context.middlewares || {}, Boolean(context.isDev));
+        } catch (_e) {
+          return [];
+        }
+      })(),
     }));
 
   app.__discoveredPageEntries = discoveredPageEntries;
 
   if (!app.__fragmentRefreshMounted && context.nunjucks) {
     app.__fragmentRefreshMounted = true;
+    const defaultLocale = process.env.DEFAULT_LOCALE || 'en';
     const fragmentRefreshHandler = createFragmentRefreshHandler({
       getPageEntries: () => [
         ...(app.__ssrPageEntries || []),
         ...(app.__discoveredPageEntries || []),
       ],
       nunjucksEnv: context.nunjucks,
-      buildFsy: (req) => createHelpers({ req, res: req.res }),
+      buildFsy: (req) => {
+        const locale = detectLocale(req);
+        const fsy = createHelpers({ req, res: req.res, locale });
+        if (context.pluginManager && typeof context.pluginManager.getHelpers === 'function') {
+          Object.assign(fsy, context.pluginManager.getHelpers());
+        }
+        return fsy;
+      },
       buildContext: (req, res, { fsy }) => {
+        const locale = detectLocale(req);
+        let t = (key) => key;
+        if (context.pagesDir) {
+          try {
+            const translations = loadI18n(context.pagesDir, '', locale);
+            const fallbackTranslations = locale !== defaultLocale ? loadI18n(context.pagesDir, '', defaultLocale) : undefined;
+            t = createTranslator(translations, { locale, fallbackTranslations, fallbackLocale: defaultLocale });
+          } catch (_e) { /* ignore i18n load failure */ }
+        }
         const ctx = {
           req,
           res,
           db: context.db || null,
           fsy,
+          locale,
+          t,
           params: req.params || {},
           query: req.query || {},
           user: req.user,
           auth: req.auth,
           session: req.session,
+          logger: req.logger || console,
+          queue: req.queue || context.queue || null,
+          events: req.events || context.events || null,
+          cache: req.cache || context.cache || null,
+          flags: req.flags || null,
           service: (name, input, opts) => {
             if (context.serviceRegistry) {
               return context.serviceRegistry.call(name, input, ctx, opts);

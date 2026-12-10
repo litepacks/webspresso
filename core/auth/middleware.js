@@ -399,6 +399,7 @@ function setupAuthMiddleware(app, authManager) {
   // Apply global middleware
   app.use(middleware.cookie);
   app.use(middleware.session);
+  app._webspressoSessionInitialized = true;
   app.use(middleware.authenticate);
   
   return middleware;

@@ -623,14 +623,17 @@ function createDevReloadHub(config = {}) {
           onTemplateFileChanged(filename, 'public');
         }
       });
-      const cssSub = path.join(path.resolve(publicDir), 'css');
-      if (fs.existsSync(cssSub)) {
-        watchDirectory(cssSub, (eventType, filename) => {
-          if (!filename || shouldIgnore(filename)) return;
-          if (filename.endsWith('.css')) {
-            onCssFileChanged(filename);
-          }
-        });
+      // Only watch public/css separately on platforms without native recursive fs.watch
+      if (process.platform !== 'darwin' && process.platform !== 'win32') {
+        const cssSub = path.join(path.resolve(publicDir), 'css');
+        if (fs.existsSync(cssSub)) {
+          watchDirectory(cssSub, (eventType, filename) => {
+            if (!filename || shouldIgnore(filename)) return;
+            if (filename.endsWith('.css')) {
+              onCssFileChanged(filename);
+            }
+          });
+        }
       }
     }
 

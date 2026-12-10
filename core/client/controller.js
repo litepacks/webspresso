@@ -28,8 +28,10 @@ const {
   parseRefetchMode,
   setElementBusyState, isFn, setByPath, NOOP_LOGGER, resolveConfirmation } = require('./utils');
 
+const IS_NON_PROD = typeof process !== 'undefined' && process.env && process.env.NODE_ENV !== 'production';
+
 function getClientLoggerFactory() {
-  if (process.env.NODE_ENV !== 'production') {
+  if (IS_NON_PROD) {
     return require('./debug').createClientLogger;
   }
   return () => NOOP_LOGGER;
@@ -1694,7 +1696,7 @@ function createControllerRuntime(options = {}) {
     // mutable per-instance bag for imperative helpers and non-reactive caches.
     const locals = Object.create(null);
     const instanceLogger =
-      process.env.NODE_ENV !== 'production'
+      IS_NON_PROD
         ? getClientLoggerFactory()(debug, controllerName, { console: options.logToConsole !== false })
         : NOOP_LOGGER;
 

@@ -255,11 +255,18 @@ async function executeApiPipeline(params) {
         : requestedValidateFields;
     const fieldValidationErrors = {};
 
-    // 2. Schema validation
+    // 2. Run route middlewares BEFORE schema validation (auth & rate-limit guards first)
     const pagesDir = context.pagesDir || appOptions.pagesDir || 'pages';
     const routeDir = descriptor._routeDir !== undefined
       ? descriptor._routeDir
       : (descriptor._routeDir = descriptor.file ? path.dirname(descriptor.file) : '');
+
+    if (middlewares.length > 0) {
+      await runMiddlewares(middlewares, req, res);
+      if (res && (res.headersSent || res.writableEnded || res.finished)) return;
+    }
+
+    // 2.2 Schema validation
 
     if (isFieldValidationRequest) {
       req.input = {
@@ -401,11 +408,6 @@ async function executeApiPipeline(params) {
 
     // 4. Execute within Ambient Request Context
     return await runWithContext(apiCtx, async () => {
-      if (middlewares.length > 0) {
-        await runMiddlewares(middlewares, req, res);
-        if (res && (res.headersSent || res.writableEnded || res.finished)) return;
-      }
-
       if (isFieldValidationRequest) {
         if (typeof apiDef.validate === 'function') {
           const customErrs = await apiDef.validate(apiCtx, allowedValidateFields);

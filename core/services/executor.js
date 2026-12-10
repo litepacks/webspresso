@@ -116,7 +116,10 @@ async function checkServiceAuth(serviceDef, ctx, options = {}) {
   }
 
   const authRequirement = serviceDef.auth;
-  const user = ctx.user || ctx.auth?.user || (ctx.req && (ctx.req.user || ctx.req.session?.user)) || null;
+  const authUser = ctx.auth
+    ? (typeof ctx.auth.user === 'function' ? ctx.auth.user() : ctx.auth.user)
+    : null;
+  const user = ctx.user || authUser || (ctx.req && (ctx.req.user || ctx.req.session?.user)) || null;
 
   // 1. Boolean check (must be authenticated)
   if (authRequirement === true) {

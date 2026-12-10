@@ -93,6 +93,11 @@ function adminPanelPlugin(options = {}) {
 
   const serveAdminPanel = (req, res) => {
     res.type('text/html');
+    // Scope relaxed SPA CSP strictly to admin panel HTML responses rather than weakening public pages
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' data: blob:"
+    );
     res.send(generateAdminPanelHtml(adminPath, registry));
   };
 
@@ -101,27 +106,12 @@ function adminPanelPlugin(options = {}) {
     version: '2.0.0',
     description: 'Modular admin panel for Webspresso with extensions support',
     
-    // CSP requirements for admin panel scripts, styles, and custom page iframe sources (Offline Zero-CDN)
+    // Minimal global CSP additions (Offline Zero-CDN; relaxed script/style directives are scoped to /_admin responses)
     csp: {
-      styleSrc: [
-        "'self'",
-        "'unsafe-inline'",
-        'https://cdn.quilljs.com',
-        'https://cdn.jsdelivr.net',
-        'https://unpkg.com',
-        'https://cdn.tailwindcss.com',
-      ],
-      scriptSrc: [
-        "'self'",
-        "'unsafe-inline'",
-        "'unsafe-eval'",
-        'https://cdn.quilljs.com',
-        'https://cdn.jsdelivr.net',
-        'https://unpkg.com',
-        'https://cdn.tailwindcss.com',
-      ],
-      connectSrc: ["'self'", 'https://unpkg.com', 'https://cdn.tailwindcss.com', 'https://cdn.jsdelivr.net'],
-      frameSrc: ["'self'", 'data:', 'blob:', 'https:'],
+      styleSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      connectSrc: ["'self'"],
+      frameSrc: ["'self'", 'data:', 'blob:'],
     },
     enabled,
     registry, // Expose registry for external configuration
@@ -685,14 +675,26 @@ function generateAdminPanelHtml(adminPath, registry) {
   const adminUsersComponent = generateAdminUsersComponent();
 
   const settings = registry.settings;
+  const escapeHtml = (val) => String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+  const safeTitle = escapeHtml(settings.title || 'Admin Panel');
+  const rawColor = String(settings.primaryColor || '#3B82F6').trim();
+  const safePrimaryColor = /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\([0-9.,%\s]+\)|[a-zA-Z]{1,32})$/.test(rawColor)
+    ? rawColor
+    : '#3B82F6';
   const fieldRenderersCode = Array.from(registry.fieldRenderers.entries()).map(([type, r]) => {
+    const safeTypeJson = JSON.stringify(String(type));
     return `try {
-      window.__customFieldRenderers['${type}'] = {
+      window.__customFieldRenderers[${safeTypeJson}] = {
         display: ${r.display ? serializeJs(r.display) : 'null'},
         edit: ${r.edit ? serializeJs(r.edit) : 'null'}
       };
     } catch (err) {
-      console.error('[Admin Panel] Failed to register custom field renderer "${type}":', err);
+      console.error('[Admin Panel] Failed to register custom field renderer ' + ${safeTypeJson} + ':', err);
     }`;
   }).join('\n');
 
@@ -701,7 +703,7 @@ function generateAdminPanelHtml(adminPath, registry) {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${settings.title || 'Admin Panel'}</title>
+  <title>${safeTitle}</title>
   <script>
   (function () {
     var K = 'webspresso-admin-theme';
@@ -731,7 +733,7 @@ function generateAdminPanelHtml(adminPath, registry) {
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; }
     html.dark { color-scheme: dark; }
     :root {
-      --primary-color: ${settings.primaryColor || '#3B82F6'};
+      --primary-color: ${safePrimaryColor};
     }
     .bg-primary { background-color: var(--primary-color); }
     .text-primary { color: var(--primary-color); }

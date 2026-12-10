@@ -1146,6 +1146,8 @@ function createApp(options = {}) {
   }
 
   // Wrap routing methods on app to catch uncaught async errors and register fast-path static and dynamic routes
+  let fastPathMounted = false;
+  let postRoutesSealed = false;
   const HTTP_METHODS = ['get', 'post', 'put', 'delete', 'patch', 'options', 'head', 'all'];
   for (const method of HTTP_METHODS) {
     const origMethod = app[method];
@@ -1155,6 +1157,7 @@ function createApp(options = {}) {
           return origMethod.call(this, path);
         }
         const wrappedHandlers = handlers.flat().map((h) => wrapAsync(h));
+        const registeredEntries = [];
 
         const normPath = (typeof path === 'string' && path.length > 1 && path.endsWith('/'))
           ? path.slice(0, -1)
@@ -1182,6 +1185,7 @@ function createApp(options = {}) {
             const existing = methodMap.get(normPath);
             if (existing) {
               existing.handlers.push(...wrappedHandlers);
+              registeredEntries.push(existing);
             } else {
               const entry = {
                 path: normPath,
@@ -1190,6 +1194,7 @@ function createApp(options = {}) {
               };
               methodMap.set(normPath, entry);
               fastPathStaticMap.set(key, entry);
+              registeredEntries.push(entry);
             }
           };
 
@@ -1219,6 +1224,7 @@ function createApp(options = {}) {
               const existing = dynamicRouteMap.get(key);
               if (existing) {
                 existing.handlers.push(...wrappedHandlers);
+                registeredEntries.push(existing);
               } else {
                 const entry = {
                   method: m,
@@ -1229,6 +1235,7 @@ function createApp(options = {}) {
                 };
                 dynamicRouteMap.set(key, entry);
                 dynamicRouteList.push(entry);
+                registeredEntries.push(entry);
               }
             };
 
@@ -1243,26 +1250,50 @@ function createApp(options = {}) {
           }
         }
 
+        if (registeredEntries.length > 0) {
+          const entrySet = new Set(registeredEntries);
+          const skipIfFastPathHandled = function(req, res, next) {
+            if (req.__webspressoFastPathEntry && entrySet.has(req.__webspressoFastPathEntry)) {
+              return next('route');
+            }
+            return next();
+          };
+          return origMethod.call(this, path, skipIfFastPathHandled, ...wrappedHandlers);
+        }
+
         return origMethod.call(this, path, ...wrappedHandlers);
       };
     }
   }
 
-  // Wrap app.use to track path-prefixed middlewares for fast-path dispatcher execution
+  // Wrap app.use to track middlewares registered AFTER fastPathDispatcher so they execute
+  // without double-running middlewares that Express already executed prior to fastPathDispatcher.
   const origAppUse = app.use.bind(app);
   app.use = function(pathOrHandler, ...handlers) {
-    if (typeof pathOrHandler === 'string' && handlers.length > 0) {
-      const flat = handlers.flat();
-      // Filter out sub-routers (e.g. adminRouter) which must be dispatched via standard Express routing with prefix trimming
-      const actualMiddlewares = flat.filter((h) => typeof h === 'function' && !(h.handle && Array.isArray(h.stack)));
-      if (actualMiddlewares.length > 0) {
-        const normPrefix = (pathOrHandler.length > 1 && pathOrHandler.endsWith('/'))
+    if (fastPathMounted && !postRoutesSealed) {
+      let normPrefix = null;
+      let rawHandlers = [];
+      if (typeof pathOrHandler === 'string' && handlers.length > 0) {
+        normPrefix = (pathOrHandler.length > 1 && pathOrHandler.endsWith('/'))
           ? pathOrHandler.slice(0, -1)
           : pathOrHandler;
-        prefixMiddlewares.push({
-          prefix: normPrefix,
-          handlers: actualMiddlewares.map((h) => wrapAsync(h)),
-        });
+        rawHandlers = handlers.flat();
+      } else if (typeof pathOrHandler === 'function' || Array.isArray(pathOrHandler)) {
+        normPrefix = '/';
+        rawHandlers = [pathOrHandler, ...handlers].flat();
+      }
+
+      if (normPrefix !== null && rawHandlers.length > 0) {
+        // Filter out sub-routers (which need Express prefix trimming) and 4-arg error handlers
+        const actualMiddlewares = rawHandlers.filter(
+          (h) => typeof h === 'function' && h.length < 4 && !(h.handle && Array.isArray(h.stack))
+        );
+        if (actualMiddlewares.length > 0) {
+          prefixMiddlewares.push({
+            prefix: normPrefix,
+            handlers: actualMiddlewares.map((h) => wrapAsync(h)),
+          });
+        }
       }
     }
     return origAppUse(pathOrHandler, ...handlers);
@@ -1959,7 +1990,7 @@ function createApp(options = {}) {
 
   // Fast-Path Static & Dynamic Route Dispatcher ($O(1) direct static & dynamic LRU lookup)
   // Eliminates Express linear layer regex matching (matchLayer) for static, dynamic, and 404 routes
-  app.use(function fastPathDispatcher(req, res, next) {
+  origAppUse(function fastPathDispatcher(req, res, next) {
     const rawPath = req.path || (req.url ? req.url.split('?')[0] : '/');
     const pathname = rawPath.length > 1 && rawPath.endsWith('/') ? rawPath.slice(0, -1) : rawPath;
     const method = req.method ? req.method.toUpperCase() : 'GET';
@@ -1969,7 +2000,7 @@ function createApp(options = {}) {
       const applicable = [];
       for (let i = 0; i < prefixMiddlewares.length; i++) {
         const pm = prefixMiddlewares[i];
-        if (pathname === pm.prefix || pathname.startsWith(pm.prefix + '/')) {
+        if (pm.prefix === '/' || pathname === pm.prefix || pathname.startsWith(pm.prefix + '/')) {
           applicable.push(...pm.handlers);
         }
       }
@@ -1985,6 +2016,7 @@ function createApp(options = {}) {
     if (entry) {
       if (!req.params) req.params = {};
       req.route = entry.routeInfo;
+      req.__webspressoFastPathEntry = entry;
       return dispatchFastPath(getHandlersWithMiddlewares(entry.handlers), req, res, next);
     }
 
@@ -2000,6 +2032,7 @@ function createApp(options = {}) {
       if (cached) {
         req.params = Object.assign({}, cached.params);
         req.route = cached.entry.routeInfo;
+        req.__webspressoFastPathEntry = cached.entry;
         return dispatchFastPath(getHandlersWithMiddlewares(cached.entry.handlers), req, res, next);
       }
 
@@ -2008,6 +2041,7 @@ function createApp(options = {}) {
         if (cachedGet && cachedGet !== NOT_FOUND_SENTINEL) {
           req.params = Object.assign({}, cachedGet.params);
           req.route = cachedGet.entry.routeInfo;
+          req.__webspressoFastPathEntry = cachedGet.entry;
           return dispatchFastPath(getHandlersWithMiddlewares(cachedGet.entry.handlers), req, res, next);
         }
       }
@@ -2026,6 +2060,7 @@ function createApp(options = {}) {
 
           req.params = Object.assign({}, params);
           req.route = entry.routeInfo;
+          req.__webspressoFastPathEntry = entry;
           return dispatchFastPath(getHandlersWithMiddlewares(entry.handlers), req, res, next);
         }
       }
@@ -2036,6 +2071,7 @@ function createApp(options = {}) {
 
     next();
   });
+  fastPathMounted = true;
 
   // Mount discovered routes
   const { routeMetadata: discoveredMeta, registerDynamicDiscoveredRoutes } = mountDiscoveredRoutes(app, routeTable, {
@@ -2043,7 +2079,12 @@ function createApp(options = {}) {
     middlewares,
     pluginManager,
     silent: isTest,
+    isDev,
+    pagesDir: pagesDir ? path.resolve(pagesDir) : null,
     db: options.db ?? null,
+    queue: app.queue ?? null,
+    events: app.events ?? null,
+    cache: app.cache ?? null,
     clientRuntime,
     pageAssets: options.pageAssets,
     serviceRegistry,
@@ -2142,6 +2183,7 @@ function createApp(options = {}) {
       fsy,
       locale,
       t,
+      db: options.db ?? null,
       service: (name, input, opts) =>
         serviceRegistry.call(name, input, { req, res: {}, fsy, locale, t, db: options.db ?? null, timeouts }, opts),
       timeouts,
@@ -2222,6 +2264,7 @@ function createApp(options = {}) {
       res.json({ error: 'Not Found', status: 404 });
     }
   };
+  postRoutesSealed = true;
   app.use(notFoundHandler);
   
   let customErrorHandler = null;

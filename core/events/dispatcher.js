@@ -196,7 +196,7 @@ class EventDispatcher extends EventEmitter {
     // 1. Exact listeners
     if (this.exactListeners.has(event)) {
       const list = this.exactListeners.get(event);
-      let hasOnce = false;
+      let matchedOnceIds = null;
       for (let i = 0; i < list.length; i++) {
         const item = list[i];
         if (matchesSender(item.sender, sender)) {
@@ -210,19 +210,20 @@ class EventDispatcher extends EventEmitter {
             },
             once: item.once,
           });
-        }
-        if (item.once) {
-          hasOnce = true;
+          if (item.once) {
+            if (!matchedOnceIds) matchedOnceIds = new Set();
+            matchedOnceIds.add(item.id);
+          }
         }
       }
-      if (hasOnce) {
-        this.exactListeners.set(event, list.filter((l) => !l.once));
+      if (matchedOnceIds) {
+        this.exactListeners.set(event, list.filter((l) => !matchedOnceIds.has(l.id)));
       }
     }
 
     // 2. Wildcard listeners
     if (this.wildcardListeners.length > 0) {
-      let hasOnce = false;
+      let matchedOnceIds = null;
       for (let i = 0; i < this.wildcardListeners.length; i++) {
         const item = this.wildcardListeners[i];
         if (item.regex.test(event) && matchesSender(item.sender, sender)) {
@@ -236,12 +237,13 @@ class EventDispatcher extends EventEmitter {
             once: item.once,
           });
           if (item.once) {
-            hasOnce = true;
+            if (!matchedOnceIds) matchedOnceIds = new Set();
+            matchedOnceIds.add(item.id);
           }
         }
       }
-      if (hasOnce) {
-        this.wildcardListeners = this.wildcardListeners.filter((l) => !l.once);
+      if (matchedOnceIds) {
+        this.wildcardListeners = this.wildcardListeners.filter((l) => !matchedOnceIds.has(l.id));
       }
     }
 

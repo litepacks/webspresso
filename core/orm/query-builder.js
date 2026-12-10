@@ -1026,7 +1026,7 @@ class QueryBuilder {
       );
       return self.cacheLayer.wrapRead(
         self.model,
-        self.knex,
+        self.getActiveKnex(),
         self.scopeContext,
         fingerprint,
         tags,
@@ -1095,7 +1095,7 @@ class QueryBuilder {
       const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null);
       return self.cacheLayer.wrapRead(
         self.model,
-        self.knex,
+        self.getActiveKnex(),
         self.scopeContext,
         fingerprint,
         tags,
@@ -1161,7 +1161,7 @@ class QueryBuilder {
       const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null);
       return self.cacheLayer.wrapRead(
         self.model,
-        self.knex,
+        self.getActiveKnex(),
         self.scopeContext,
         fingerprint,
         tags,
@@ -1206,7 +1206,7 @@ class QueryBuilder {
       const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null);
       return self.cacheLayer.wrapRead(
         self.model,
-        self.knex,
+        self.getActiveKnex(),
         self.scopeContext,
         fingerprint,
         tags,
@@ -1313,7 +1313,7 @@ class QueryBuilder {
       const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null);
       return self.cacheLayer.wrapRead(
         self.model,
-        self.knex,
+        self.getActiveKnex(),
         self.scopeContext,
         fingerprint,
         tags,
