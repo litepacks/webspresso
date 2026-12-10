@@ -122,7 +122,7 @@ function adminPanelPlugin(options = {}) {
       styleSrc: ["'self'"],
       scriptSrc: ["'self'"],
       connectSrc: ["'self'"],
-      frameSrc: ["'self'", 'data:', 'blob:'],
+      frameSrc: ["'self'", 'data:', 'blob:', 'https:'],
     },
     enabled,
     registry, // Expose registry for external configuration

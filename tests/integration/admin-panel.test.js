@@ -138,7 +138,7 @@ describe.sequential('Admin Panel Integration', () => {
         .get('/_admin')
         .expect(200);
 
-      expect(res.text).toContain("window.__customFieldRenderers['color']");
+      expect(res.text).toContain('window.__customFieldRenderers["color"]');
       expect(res.text).toContain("display: (value, record) => m('span', value)");
       expect(res.text).toContain("edit: (value, onChange, col) => m('input', { value })");
     });
