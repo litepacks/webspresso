@@ -485,29 +485,59 @@ function createDevReloadHub(config = {}) {
     res.send(CLIENT_RUNTIME_SCRIPT);
   }
 
-  // Auto-inject middleware into HTML responses before </body>
+  // Auto-inject middleware into HTML responses (both buffered res.send and streamed res.write/res.end) before </body>
   function autoInjectMiddleware(req, res, next) {
     if (!autoInject) return next();
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     const reqPath = req.path || req.originalUrl || '';
     if (reqPath.startsWith('/api/')) return next();
 
+    let injected = false;
+    function maybeInjectHtml(chunk) {
+      if (injected || chunk == null) return chunk;
+      const isBuf = Buffer.isBuffer(chunk);
+      if (!isBuf && typeof chunk !== 'string') return chunk;
+      const str = isBuf ? chunk.toString('utf8') : chunk;
+      if (!str.includes('</body>')) return chunk;
+
+      const skipFlag = res.locals && res.locals.skipDevReload === true;
+      const ct = typeof res.getHeader === 'function' ? String(res.getHeader('Content-Type') || '') : '';
+      const isNonHtml = ct && !ct.toLowerCase().includes('text/html');
+      const csp = typeof res.getHeader === 'function' ? String(res.getHeader('Content-Security-Policy') || '') : '';
+      const isSandboxed = /\bsandbox\b/i.test(csp) || /connect-src\s+[^;]*'none'/i.test(csp);
+
+      if (skipFlag || isNonHtml || isSandboxed || str.includes(CLIENT_SCRIPT_PATH)) {
+        return chunk;
+      }
+
+      injected = true;
+      const scriptTag = `<script defer src="${CLIENT_SCRIPT_PATH}"></script>`;
+      const updated = str.replace('</body>', scriptTag + '\n</body>');
+      return isBuf ? Buffer.from(updated, 'utf8') : updated;
+    }
+
     const origSend = res.send.bind(res);
     res.send = function(body) {
-      if (typeof body === 'string' && body.includes('</body>')) {
-        const skipFlag = res.locals && res.locals.skipDevReload === true;
-        const ct = typeof res.getHeader === 'function' ? String(res.getHeader('Content-Type') || '') : '';
-        const isNonHtml = ct && !ct.toLowerCase().includes('text/html');
-        const csp = typeof res.getHeader === 'function' ? String(res.getHeader('Content-Security-Policy') || '') : '';
-        const isSandboxed = /\bsandbox\b/i.test(csp) || /connect-src\s+[^;]*'none'/i.test(csp);
-
-        if (!skipFlag && !isNonHtml && !isSandboxed && !body.includes(CLIENT_SCRIPT_PATH)) {
-          const scriptTag = `<script defer src="${CLIENT_SCRIPT_PATH}"></script>`;
-          body = body.replace('</body>', scriptTag + '\n</body>');
-        }
-      }
-      return origSend(body);
+      return origSend(maybeInjectHtml(body));
     };
+
+    if (typeof res.write === 'function') {
+      const origWrite = res.write.bind(res);
+      res.write = function(chunk, encoding, cb) {
+        return origWrite(maybeInjectHtml(chunk), encoding, cb);
+      };
+    }
+
+    if (typeof res.end === 'function') {
+      const origEnd = res.end.bind(res);
+      res.end = function(chunk, encoding, cb) {
+        if (typeof chunk === 'string' || Buffer.isBuffer(chunk)) {
+          return origEnd(maybeInjectHtml(chunk), encoding, cb);
+        }
+        return origEnd(chunk, encoding, cb);
+      };
+    }
+
     next();
   }
 

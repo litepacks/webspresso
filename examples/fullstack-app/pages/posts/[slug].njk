@@ -11,11 +11,24 @@
   <div class="body">{{ post.body }}</div>
 </article>
 
-<section class="card">
+<section id="comments" class="card">
   <h2>{{ post.comments | length }} comments</h2>
   {% for comment in post.comments %}
     <blockquote><strong>{{ comment.author_name }}:</strong> {{ comment.body }}</blockquote>
   {% endfor %}
+
+  <form method="POST" action="/api/posts/{{ post.slug }}/comments" data-w-form="comment" class="comment-form">
+    <h3>Leave a comment</h3>
+    <label>
+      Name
+      <input type="text" name="authorName" required minlength="2" maxlength="120" placeholder="Your name">
+    </label>
+    <label>
+      Comment
+      <textarea name="body" required minlength="2" maxlength="2000" rows="3" placeholder="Write a comment..."></textarea>
+    </label>
+    <button type="submit">Post comment</button>
+  </form>
 </section>
 {% endblock %}
 

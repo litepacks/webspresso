@@ -178,13 +178,43 @@ export interface ApiRequestOptions<TBody = any, TQuery = any, TParams = any> {
     code += `export type ${routeId}_Res = ${r.responseType};\n\n`;
   });
 
+  // Build nested strongly-typed route tree for WebspressoApiClient
+  const routeTree = {};
+  for (const r of routes) {
+    const segs = Array.isArray(r.segments) ? r.segments : pathToSegments(r.path || '');
+    let node = routeTree;
+    for (const seg of segs) {
+      if (!node[seg]) node[seg] = { __methods: {} };
+      node = node[seg];
+    }
+    if (!node.__methods) node.__methods = {};
+    const m = String(r.method || 'GET').toLowerCase();
+    node.__methods[m] = r.routeId;
+  }
+
+  function renderTreeInterface(node, indent = '  ') {
+    let out = '';
+    const methods = node.__methods || {};
+    for (const [m, routeId] of Object.entries(methods)) {
+      out += `${indent}${m}: (options?: ApiRequestOptions<${routeId}_Req['body'], ${routeId}_Req['query'], ${routeId}_Req['params']>) => Promise<${routeId}_Res>;\n`;
+    }
+    for (const [key, child] of Object.entries(node)) {
+      if (key === '__methods') continue;
+      const safeKey = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key) ? key : JSON.stringify(key);
+      out += `${indent}${safeKey}: {\n`;
+      out += renderTreeInterface(child, indent + '  ');
+      out += `${indent}};\n`;
+    }
+    return out;
+  }
+
   // Client proxy factory and types
   code += `/* ============================================================================
  * Type-Safe Client Interface & Factory
  * ========================================================================= */
 
 export interface WebspressoApiClient {
-  [key: string]: any;
+${renderTreeInterface(routeTree, '  ')}  [key: string]: any;
 }
 
 /**
@@ -257,6 +287,14 @@ export function createWebspressoClient(options: WebspressoClientOptions = {}): W
             if (reqOpts.body !== undefined && prop !== 'get') {
               headers['Content-Type'] = 'application/json';
               fetchOpts.body = JSON.stringify(reqOpts.body);
+            }
+
+            if (prop !== 'get' && !headers['X-CSRF-Token'] && !headers['x-csrf-token'] && typeof document !== 'undefined') {
+              const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+              const csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : null;
+              if (csrfToken) {
+                headers['X-CSRF-Token'] = csrfToken;
+              }
             }
 
             const response = await customFetch(fullUrl, fetchOpts);

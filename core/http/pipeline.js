@@ -12,6 +12,7 @@ const { ZodError } = require('zod');
 const { translateValidationIssues, getTranslatorForRequest } = require('../../src/api/validation-i18n');
 const { runWithContext } = require('../context/request');
 const { detectLocale, loadI18n, createTranslator, resolvePageAssets, applyPageAssetsToTemplateData } = require('../../src/file-router');
+const { loadCascadingMiddlewares } = require('../../src/routing/cascading');
 const { createHelpers, getAssetManager } = require('../../src/helpers');
 const { sendEarlyHints } = require('../early-hints');
 const {
@@ -255,11 +256,25 @@ async function executeApiPipeline(params) {
         : requestedValidateFields;
     const fieldValidationErrors = {};
 
-    // 2. Run route middlewares BEFORE schema validation (auth & rate-limit guards first)
+    // 2. Run cascading (_middleware.js) & route middlewares BEFORE schema validation (auth & rate-limit guards first)
     const pagesDir = context.pagesDir || appOptions.pagesDir || 'pages';
     const routeDir = descriptor._routeDir !== undefined
       ? descriptor._routeDir
       : (descriptor._routeDir = descriptor.file ? path.dirname(descriptor.file) : '');
+
+    if (descriptor.file && pagesDir) {
+      try {
+        const absPagesDir = path.resolve(pagesDir);
+        const relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
+        if (relFile && !relFile.startsWith('..')) {
+          const cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
+          if (cascadingMw.length > 0) {
+            await runMiddlewares(cascadingMw, req, res);
+            if (res && (res.headersSent || res.writableEnded || res.finished)) return;
+          }
+        }
+      } catch (_e) { /* ignore cascading resolution failure for virtual/module routes */ }
+    }
 
     if (middlewares.length > 0) {
       await runMiddlewares(middlewares, req, res);
@@ -503,6 +518,9 @@ async function executePagePipeline(params) {
     const baseUrl = process.env.BASE_URL || `http://localhost:${process.env.PORT || 7331}`;
     const locale = detectLocale(req);
     const fsy = createHelpers({ req, res, baseUrl, locale });
+    if (context.pluginManager && typeof context.pluginManager.getHelpers === 'function') {
+      Object.assign(fsy, context.pluginManager.getHelpers());
+    }
 
     const defaultLocale = process.env.DEFAULT_LOCALE || 'en';
     let t;
@@ -593,6 +611,21 @@ async function executePagePipeline(params) {
 
     // 3. Execute within Ambient Request Context
     return await runWithContext(pageCtx, async () => {
+      // 3.0. Cascading folder middlewares (_middleware.js)
+      if (descriptor.file && pagesDir) {
+        try {
+          const absPagesDir = path.resolve(pagesDir);
+          const relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
+          if (relFile && !relFile.startsWith('..')) {
+            const cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
+            if (cascadingMw.length > 0) {
+              await runMiddlewares(cascadingMw, req, res);
+              if (res && (res.headersSent || res.writableEnded || res.finished)) return;
+            }
+          }
+        } catch (_e) { /* ignore cascading resolution failure for virtual/module routes */ }
+      }
+
       // 3.1. Middlewares
       if (middlewares.length > 0) {
         await runMiddlewares(middlewares, req, res);
@@ -647,19 +680,23 @@ async function executePagePipeline(params) {
         }
       }
 
-      // 5. Run load() lifecycle
+      // 5. Run load() lifecycle (supports both modern load(ctx) and classic load(req, ctx) signatures)
       let loadedData = {};
       if (typeof pageDef.load === 'function') {
-        loadedData = (await pageDef.load(pageCtx)) || {};
+        loadedData = (pageDef.load.length >= 2
+          ? await pageDef.load(req, pageCtx)
+          : await pageDef.load(pageCtx)) || {};
         if (loadedData.__redirected || (res && (res.headersSent || res.writableEnded || res.finished))) {
           return;
         }
       }
 
-      // 6. Run head() lifecycle
+      // 6. Run head() / meta() lifecycle
       let headData = {};
       if (typeof pageDef.head === 'function') {
         headData = (await pageDef.head(loadedData, pageCtx)) || {};
+      } else if (typeof pageDef.meta === 'function') {
+        headData = (await pageDef.meta(req, { ...pageCtx, data: loadedData })) || {};
       }
 
       // 7. Check for companion Nunjucks template

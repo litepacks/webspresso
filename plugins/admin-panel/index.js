@@ -91,6 +91,9 @@ function adminPanelPlugin(options = {}) {
   const { hash: hashPasswordUtil, verify: verifyPasswordUtil } = require('../../core/auth/hash');
   const { assertStrongSecret } = require('../../core/auth/manager');
 
+  let cachedAdminHtml = null;
+  let cachedAdminHtmlKey = null;
+
   const serveAdminPanel = (req, res) => {
     res.type('text/html');
     // Scope relaxed SPA CSP strictly to admin panel HTML responses rather than weakening public pages
@@ -98,6 +101,14 @@ function adminPanelPlugin(options = {}) {
       'Content-Security-Policy',
       "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-src 'self' data: blob:"
     );
+    if (process.env.NODE_ENV === 'production') {
+      const cacheKey = `${adminPath}|${registry.settings?.title || ''}|${registry.settings?.primaryColor || ''}|${registry.fieldRenderers.size}`;
+      if (cachedAdminHtml === null || cachedAdminHtmlKey !== cacheKey) {
+        cachedAdminHtml = generateAdminPanelHtml(adminPath, registry);
+        cachedAdminHtmlKey = cacheKey;
+      }
+      return res.send(cachedAdminHtml);
+    }
     res.send(generateAdminPanelHtml(adminPath, registry));
   };
 
