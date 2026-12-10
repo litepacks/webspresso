@@ -8,6 +8,7 @@ const { McpServer, audio, resourceLink } = require('./server');
 const { createServiceTools } = require('./providers/services');
 const { createOrmTools, createOrmResources } = require('./providers/orm');
 const { createSystemResources } = require('./providers/system');
+const { createApiTools } = require('./providers/api');
 const { createBuiltinPrompts } = require('./prompts');
 const { createMcpAuthMiddleware } = require('./auth');
 const { mountSseTransport } = require('./transports/sse');
@@ -42,6 +43,7 @@ function mcpPlugin(options = {}) {
     auth = {},
     services: servicesOption = true,
     orm: ormOption = true,
+    api: apiOption = true,
     system: systemOption = true,
     tools: extraTools = [],
     resources: extraResources = [],
@@ -179,6 +181,23 @@ function mcpPlugin(options = {}) {
         }
       }
 
+      // 3.5. Auto-bridge API Endpoints (`pages/api/**`) opted-in via `defineApi({ mcp: true })` (or `api: { all: true }`)
+      if (apiOption && Array.isArray(routes) && routes.length > 0) {
+        const aOpts = typeof apiOption === 'object' ? apiOption : {};
+        const apiTools = createApiTools({
+          routes,
+          pagesDir: ctx.pagesDir || ctx.options?.pagesDir || null,
+          db,
+          serviceRegistry: registry,
+          all: Boolean(aOpts.all),
+          include: aOpts.include,
+          exclude: aOpts.exclude,
+          readOnly: Boolean(aOpts.readOnly),
+          role: aOpts.role || 'admin',
+        });
+        serverInstance.registerTools(apiTools);
+      }
+
       // 4. Auto-bridge System Resources
       if (systemOption) {
         const sysResources = createSystemResources({
@@ -239,6 +258,7 @@ module.exports = {
   createOrmTools,
   createOrmResources,
   createSystemResources,
+  createApiTools,
   createBuiltinPrompts,
   discoverMcpDirectory,
   redirectConsoleToStderr,

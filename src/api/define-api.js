@@ -16,6 +16,7 @@
  * @param {boolean|string[]} [config.validateFields] - Opt-in field-level validation without running mutation handler
  * @param {Function} [config.validate] - Optional async read-only validation hook: async (ctx, fields) => ({ field: 'msg' })
  * @param {Object} [config.response] - Expected response schemas by status code
+ * @param {boolean|{ name?: string, title?: string, description?: string, annotations?: Object, outputSchema?: Object, icons?: Array }} [config.mcp] - Expose this API endpoint directly as an MCP Tool
  * @param {Function} config.handler - Request handler: async (req, ctx) => data
  * @returns {Object}
  */

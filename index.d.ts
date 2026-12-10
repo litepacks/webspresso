@@ -4731,6 +4731,15 @@ export interface McpToolAnnotations {
   openWorldHint?: boolean;
 }
 
+export interface McpEndpointConfig {
+  name?: string;
+  title?: string;
+  description?: string;
+  annotations?: McpToolAnnotations;
+  outputSchema?: Record<string, unknown>;
+  icons?: Array<{ src: string; mimeType?: string; sizes?: string[] }>;
+}
+
 export interface McpPluginOptions {
   path?: string;
   enabled?: boolean;
@@ -4749,6 +4758,13 @@ export interface McpPluginOptions {
   orm?: boolean | {
     readOnly?: boolean;
     models?: string[];
+  };
+  api?: boolean | {
+    all?: boolean;
+    include?: string[];
+    exclude?: string[];
+    readOnly?: boolean;
+    role?: string | string[];
   };
   system?: boolean;
   tools?: Array<{
@@ -5196,6 +5212,7 @@ export interface DefineApiOptions<
     ctx: { body: TBody; fields: string[]; req: ApiRequest<TBody, TParams, TQuery, THeaders>; res: ApiResponse<TBody, TParams, TQuery, THeaders> }
   ) => Promise<Record<string, string> | null | undefined> | Record<string, string> | null | undefined;
   response?: Record<number | string, unknown>;
+  mcp?: boolean | McpEndpointConfig;
   handler: (
     req: ApiRequest<TBody, TParams, TQuery, THeaders>,
     res: ApiResponse<TBody, TParams, TQuery, THeaders>,

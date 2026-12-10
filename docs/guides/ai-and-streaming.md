@@ -205,9 +205,34 @@ const { app } = createApp({
       },
       services: { include: ['post.*', 'stats.*'], readOnly: false },
       orm: { readOnly: true },
+      api: true, // exposes `defineApi({ mcp: true })` endpoints (or `{ all: true, include, exclude, readOnly }`)
       discovery: true,
     }),
   ],
+});
+```
+
+### Expose Any API Endpoint as an MCP Tool in One Line
+
+Add `mcp: true` (or a metadata object) to any `pages/api/**` route defined with `defineApi()`. Webspresso automatically converts `params`, `query`, and `body` Zod schemas into a clean MCP `inputSchema`, derives HTTP-method `annotations` (`GET` → `readOnlyHint: true`, `DELETE` → `destructiveHint: true`), and executes the handler in-process:
+
+```javascript
+// pages/api/posts/[slug].get.js
+const { defineApi } = require('webspresso');
+
+module.exports = defineApi({
+  mcp: {
+    name: 'get_post_by_slug',
+    title: 'Get Post by Slug',
+    description: 'Fetch a published blog post by its URL slug',
+  },
+  schema: ({ z }) => ({
+    params: z.object({ slug: z.string().min(1) }),
+  }),
+  async handler(req, res) {
+    const post = await req.service('post.getBySlug', { slug: req.input.params.slug });
+    return res.json(post);
+  },
 });
 ```
 

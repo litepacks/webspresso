@@ -594,6 +594,7 @@ Model Context Protocol (MCP) server (**`2026-07-28`** with automatic negotiation
   - `auth`: `{ token, localhostOnly, verify, oauthResourceMetadata }` (mounts `/.well-known/oauth-protected-resource` when `oauthResourceMetadata` is provided).
   - `services`: Boolean or `{ include, exclude, readOnly, role }` auto-bridging `services/` to MCP Tools.
   - `orm`: Boolean or `{ readOnly, models }` exposing models as annotated Tools (`orm_find`, `orm_create`, `orm_delete`, etc.) and Resources (`webspresso://models`).
+  - `api`: Boolean (default `true`, opt-in via `defineApi({ mcp: true | { name, title, description, annotations, outputSchema } })`) or `{ all, include, exclude, readOnly, role }` exposing `pages/api/**` endpoints directly as MCP Tools with automatic Zod-to-JSON-Schema and HTTP-method annotations.
   - `system`: Boolean, exposes `webspresso://routes`, `webspresso://services`, and `webspresso://health`.
   - `discovery`: Boolean (default: `true`), scans project `mcp/` directory for custom tools, resources, and prompts.
 - **Capabilities**: Stateless `server/discover` (`ttlMs`), tool `title` / `annotations` / `outputSchema` / `structuredContent` / `icons`, `audio()` & `resourceLink()` media helpers, `logging/setLevel` + `ctx.log()`, and JSON-RPC 2.0 batches.

@@ -47,10 +47,12 @@ function registerCommand(program) {
         createOrmTools,
         createOrmResources,
         createSystemResources,
+        createApiTools,
         createBuiltinPrompts,
         startStdioTransport,
         discoverMcpDirectory,
       } = require('../../plugins/mcp');
+      const { scanRoutes } = require('../../src/discovery/scan-routes');
       const { createServiceRegistry } = require('../../src/services');
       const { resolveDbConfigIfExists, createDbInstance } = require('../utils/db');
       const { getAllModels } = require('../../core/orm/model');
@@ -115,6 +117,33 @@ function registerCommand(program) {
               role: 'admin',
             });
             server.registerTools(serviceTools);
+          }
+        }
+
+        // 3.5. Auto-bridge API endpoints marked with `defineApi({ mcp: true })`
+        const pagesDir = path.join(rootDir, 'pages');
+        if (options.api !== false && fs.existsSync(pagesDir)) {
+          try {
+            const scanned = scanRoutes({ pagesDir });
+            const discoveredApiRoutes = (scanned?.routes || [])
+              .filter((r) => r.type === 'api')
+              .map((r) => ({
+                type: 'api',
+                method: r.method,
+                path: r.path,
+                file: r.file,
+              }));
+            const apiTools = createApiTools({
+              routes: discoveredApiRoutes,
+              pagesDir,
+              db,
+              serviceRegistry: registry,
+              readOnly: isReadOnly,
+              role: 'admin',
+            });
+            server.registerTools(apiTools);
+          } catch (apiErr) {
+            process.stderr.write(`[webspresso-mcp] API route discovery skipped: ${apiErr.message}\n`);
           }
         }
 
