@@ -172,7 +172,17 @@ function createAdminUsersApiHandlers(options) {
         return res.status(500).json({ error: 'Admin user repository not available' });
       }
 
+      const ALLOWED_ADMIN_ROLES = new Set(['editor', 'admin', 'superadmin']);
+      const currentAdmin = req.session?.adminUser;
       const { email, password, name, role = 'admin', active = true } = req.body || {};
+
+      const cleanRole = String(role || 'admin').trim();
+      if (!ALLOWED_ADMIN_ROLES.has(cleanRole)) {
+        return res.status(400).json({ error: 'Invalid admin role. Allowed roles: editor, admin, superadmin' });
+      }
+      if (cleanRole === 'superadmin' && currentAdmin && currentAdmin.role !== 'superadmin') {
+        return res.status(403).json({ error: 'Forbidden: only superadmin can assign the superadmin role' });
+      }
 
       if (!email || !String(email).trim()) {
         return res.status(400).json({ error: 'Email is required' });
@@ -208,7 +218,7 @@ function createAdminUsersApiHandlers(options) {
         email: cleanEmail,
         password: hashedPassword,
         name: String(name).trim(),
-        role: String(role).trim() || 'admin',
+        role: cleanRole,
         active: isSqlite ? (isActiveBool ? 1 : 0) : isActiveBool,
       });
 
@@ -240,6 +250,10 @@ function createAdminUsersApiHandlers(options) {
         return res.status(404).json({ error: 'Admin user not found' });
       }
 
+      if (targetUser.role === 'superadmin' && currentAdmin && currentAdmin.role !== 'superadmin') {
+        return res.status(403).json({ error: 'Forbidden: only superadmin can modify a superadmin account' });
+      }
+
       const { email, password, name, role, active } = req.body || {};
       const updates = {};
 
@@ -269,7 +283,15 @@ function createAdminUsersApiHandlers(options) {
 
       // Role
       if (role !== undefined) {
-        updates.role = String(role).trim() || 'admin';
+        const ALLOWED_ADMIN_ROLES = new Set(['editor', 'admin', 'superadmin']);
+        const cleanRole = String(role).trim() || 'admin';
+        if (!ALLOWED_ADMIN_ROLES.has(cleanRole)) {
+          return res.status(400).json({ error: 'Invalid admin role. Allowed roles: editor, admin, superadmin' });
+        }
+        if (cleanRole === 'superadmin' && currentAdmin && currentAdmin.role !== 'superadmin') {
+          return res.status(403).json({ error: 'Forbidden: only superadmin can assign the superadmin role' });
+        }
+        updates.role = cleanRole;
       }
 
       // Active status validation & protection rules
@@ -347,6 +369,10 @@ function createAdminUsersApiHandlers(options) {
       const targetUser = await repo.findById(id);
       if (!targetUser) {
         return res.status(404).json({ error: 'Admin user not found' });
+      }
+
+      if (targetUser.role === 'superadmin' && currentAdmin && currentAdmin.role !== 'superadmin') {
+        return res.status(403).json({ error: 'Forbidden: only superadmin can delete a superadmin account' });
       }
 
       // Rule 2: Last active admin protection

@@ -65,6 +65,24 @@ if (!globalThis[GLOBAL_STORAGE_KEY]) {
 }
 const sharedMemoryBackends = globalThis[GLOBAL_STORAGE_KEY];
 
+const WINDOW_FALLBACK_SYM = Symbol.for('webspresso.windowFallbackStorage');
+if (!globalThis[WINDOW_FALLBACK_SYM]) {
+  globalThis[WINDOW_FALLBACK_SYM] = new WeakMap();
+}
+const windowFallbackBackends = globalThis[WINDOW_FALLBACK_SYM];
+
+function getWindowFallbackStorage(win, type) {
+  let bucket = windowFallbackBackends.get(win);
+  if (!bucket) {
+    bucket = {
+      local: new MemoryStorage(),
+      session: new MemoryStorage(),
+    };
+    windowFallbackBackends.set(win, bucket);
+  }
+  return bucket[type] || bucket.local;
+}
+
 /**
  * Safely probe and acquire the native browser storage backend or fallback to MemoryStorage.
  *
@@ -72,14 +90,17 @@ const sharedMemoryBackends = globalThis[GLOBAL_STORAGE_KEY];
  * @returns {Storage | MemoryStorage}
  */
 function getNativeStorageBackend(type) {
-  if (type === 'memory' || typeof window === 'undefined') {
+  if (type === 'memory') {
+    return new MemoryStorage();
+  }
+  if (typeof window === 'undefined') {
     return sharedMemoryBackends[type] || sharedMemoryBackends.local;
   }
 
   try {
     const storage = type === 'session' ? window.sessionStorage : window.localStorage;
     if (!storage || typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function') {
-      return sharedMemoryBackends[type] || sharedMemoryBackends.local;
+      return getWindowFallbackStorage(window, type);
     }
     // Verify write access (Safari private browsing or sandboxed iframes may throw here)
     const probeKey = '__w_storage_probe__';
@@ -87,7 +108,7 @@ function getNativeStorageBackend(type) {
     storage.removeItem(probeKey);
     return storage;
   } catch (_e) {
-    return sharedMemoryBackends[type] || sharedMemoryBackends.local;
+    return getWindowFallbackStorage(window, type);
   }
 }
 
@@ -104,6 +125,7 @@ class StorageAdapter {
   constructor(type = 'local', options = {}) {
     this.type = type;
     this.prefix = options.prefix !== undefined ? String(options.prefix) : 'w:';
+    this._customBackend = options.backend || null;
     this._backend = options.backend || null;
   }
 
@@ -112,6 +134,12 @@ class StorageAdapter {
    * @private
    */
   _getBackend() {
+    if (this._customBackend) {
+      return this._customBackend;
+    }
+    if (this.type !== 'memory' && typeof window !== 'undefined') {
+      return getNativeStorageBackend(this.type);
+    }
     if (!this._backend) {
       this._backend = getNativeStorageBackend(this.type);
     }
@@ -292,17 +320,18 @@ class StorageAdapter {
  */
 function createClientStorage(options = {}) {
   const prefix = options.prefix !== undefined ? String(options.prefix) : 'w:';
+  const isolated = Boolean(options.isolated);
   const local = new StorageAdapter('local', {
     prefix,
-    backend: options.localBackend || null,
+    backend: options.localBackend || (isolated ? new MemoryStorage() : null),
   });
   const session = new StorageAdapter('session', {
     prefix,
-    backend: options.sessionBackend || null,
+    backend: options.sessionBackend || (isolated ? new MemoryStorage() : null),
   });
   const memory = new StorageAdapter('memory', {
     prefix,
-    backend: options.memoryBackend || null,
+    backend: options.memoryBackend || new MemoryStorage(),
   });
 
   return Object.freeze({

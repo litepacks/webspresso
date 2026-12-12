@@ -16,11 +16,12 @@ const ambientTransactionStorage = new AsyncLocalStorage();
  * @param {Function} callback - Function to execute
  * @returns {Promise<*>} Result of callback
  */
-function runWithAmbientTransaction(trx, callback) {
+function runWithAmbientTransaction(trx, callback, options = {}) {
   const actualTrx = (trx && trx.trx) ? trx.trx : trx;
   const parentStore = ambientTransactionStorage.getStore();
+  // Use a fresh local array when isolated=true (nested savepoints) so rolled-back savepoints never leak callbacks to parent
   const afterCommitCallbacks =
-    parentStore && Array.isArray(parentStore.afterCommitCallbacks)
+    !options.isolated && parentStore && Array.isArray(parentStore.afterCommitCallbacks)
       ? parentStore.afterCommitCallbacks
       : [];
   return ambientTransactionStorage.run({ trx: actualTrx, afterCommitCallbacks }, callback);
@@ -204,6 +205,7 @@ async function runTransaction(knex, callback, scopeContext, ormCacheLayer = null
   }
 
   const isOutermost = !ambientTrx;
+  const parentStore = ambientTransactionStorage.getStore();
   let capturedAfterCommit = [];
   let originalError = null;
   try {
@@ -212,20 +214,25 @@ async function runTransaction(knex, callback, scopeContext, ormCacheLayer = null
       try {
         return await runWithAmbientTransaction(trx, async () => {
           const store = ambientTransactionStorage.getStore();
-          if (isOutermost && store && Array.isArray(store.afterCommitCallbacks)) {
+          if (store && Array.isArray(store.afterCommitCallbacks)) {
             capturedAfterCommit = store.afterCommitCallbacks;
           }
           return await callback(ctx);
-        });
+        }, { isolated: true });
       } catch (err) {
         originalError = err;
         throw err;
       }
     });
 
-    if (isOutermost && capturedAfterCommit.length > 0) {
-      for (const cb of capturedAfterCommit) {
-        await cb();
+    if (capturedAfterCommit.length > 0) {
+      if (isOutermost) {
+        for (const cb of capturedAfterCommit) {
+          await cb();
+        }
+      } else if (parentStore && Array.isArray(parentStore.afterCommitCallbacks)) {
+        // Merge nested savepoint callbacks into parent only AFTER the savepoint succeeded
+        parentStore.afterCommitCallbacks.push(...capturedAfterCommit);
       }
     }
 

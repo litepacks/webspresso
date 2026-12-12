@@ -119,7 +119,9 @@ class DatabaseQueueAdapter {
 
       // If Postgres or MySQL support forUpdate / skipLocked
       const client = this.knex.client?.config?.client;
-      if (client === 'pg' || client === 'postgres' || client === 'mysql' || client === 'mysql2') {
+      const supportsSkipLocked =
+        client === 'pg' || client === 'postgres' || client === 'postgresql' || client === 'mysql' || client === 'mysql2';
+      if (supportsSkipLocked) {
         try {
           query = query.forUpdate().skipLocked();
         } catch {}
@@ -134,13 +136,16 @@ class DatabaseQueueAdapter {
       if (take === 1) {
         const row = rows[0];
         const nextAttempts = Number(row.attempts) + 1;
-        await trx(this.tableName)
+        const updated = await trx(this.tableName)
           .where('id', row.id)
+          .where('status', 'pending')
           .update({
             status: 'running',
             attempts: nextAttempts,
             updated_at: updatedAt,
           });
+
+        if (!updated) return [];
 
         return [this._rowToJob({
           ...row,
@@ -150,13 +155,43 @@ class DatabaseQueueAdapter {
         })];
       }
 
-      await trx(this.tableName)
+      if (!supportsSkipLocked) {
+        // Claim each row atomically on dialects without FOR UPDATE SKIP LOCKED (e.g. SQLite)
+        const claimed = [];
+        for (const row of rows) {
+          const nextAttempts = Number(row.attempts) + 1;
+          const updated = await trx(this.tableName)
+            .where('id', row.id)
+            .where('status', 'pending')
+            .update({
+              status: 'running',
+              attempts: nextAttempts,
+              updated_at: updatedAt,
+            });
+          if (updated) {
+            claimed.push(
+              this._rowToJob({
+                ...row,
+                status: 'running',
+                attempts: nextAttempts,
+                updated_at: updatedAt,
+              })
+            );
+          }
+        }
+        return claimed;
+      }
+
+      const updated = await trx(this.tableName)
         .whereIn('id', ids)
+        .where('status', 'pending')
         .update({
           status: 'running',
           attempts: trx.raw('attempts + 1'),
           updated_at: updatedAt,
         });
+
+      if (!updated) return [];
 
       return rows.map((row) =>
         this._rowToJob({

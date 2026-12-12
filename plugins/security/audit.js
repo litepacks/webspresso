@@ -23,8 +23,10 @@ function auditSecurityPosture(context = {}) {
   let scorePoints = 0;
   const maxPoints = 100;
 
+  const headersEnabled = options.headers !== false;
+
   // 1. Content Security Policy (CSP) (15 pts)
-  const cspEnabled = options.headers?.csp !== false && options.csp !== false;
+  const cspEnabled = headersEnabled && options.headers?.csp !== false && options.csp !== false;
   checks.push({
     id: 'csp',
     category: 'headers',
@@ -37,7 +39,7 @@ function auditSecurityPosture(context = {}) {
   if (cspEnabled) scorePoints += 15;
 
   // 2. Strict-Transport-Security (HSTS) (15 pts)
-  const hstsEnabled = options.headers?.hsts !== false && options.hsts !== false;
+  const hstsEnabled = headersEnabled && options.headers?.hsts !== false && options.hsts !== false;
   checks.push({
     id: 'hsts',
     category: 'headers',
@@ -50,7 +52,7 @@ function auditSecurityPosture(context = {}) {
   if (hstsEnabled) scorePoints += 15;
 
   // 3. Clickjacking Protection (X-Frame-Options) (10 pts)
-  const frameGuard = options.headers?.frameGuard !== false && options.frameGuard !== false;
+  const frameGuard = headersEnabled && options.headers?.frameGuard !== false && options.frameGuard !== false;
   checks.push({
     id: 'clickjacking',
     category: 'headers',
@@ -63,7 +65,7 @@ function auditSecurityPosture(context = {}) {
   if (frameGuard) scorePoints += 10;
 
   // 4. MIME Sniffing Defense (X-Content-Type-Options) (10 pts)
-  const noSniff = options.headers?.noSniff !== false && options.noSniff !== false;
+  const noSniff = headersEnabled && options.headers?.noSniff !== false && options.noSniff !== false;
   checks.push({
     id: 'nosniff',
     category: 'headers',

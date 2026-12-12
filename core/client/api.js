@@ -843,6 +843,30 @@ function createApiClient(config = {}) {
       Boolean(options.retryMutations)
     );
 
+    // Register logical 'latest' entry once per executeRequest (survives retry attempts without self-aborting)
+    let logicalLatestEntry = null;
+    if (policy === 'latest') {
+      const logicalController = new AbortController();
+      const prev = latestMap.get(requestKey);
+      let nextSeq = 1;
+      if (prev) {
+        nextSeq = prev.seq + 1;
+        prev.superseded = true;
+        try {
+          prev.controller.abort();
+        } catch (_e) {
+          // Ignore
+        }
+      }
+      logicalLatestEntry = {
+        seq: nextSeq,
+        controller: logicalController,
+        requestId,
+        superseded: false,
+      };
+      latestMap.set(requestKey, logicalLatestEntry);
+    }
+
     async function executeWithRetry(runFn) {
       if (!retryConfig) {
         return runFn(requestId);
@@ -858,6 +882,7 @@ function createApiClient(config = {}) {
           const canRetry =
             attempt <= retryConfig.count &&
             isConnected() &&
+            (!logicalLatestEntry || !logicalLatestEntry.superseded) &&
             (!lifecycleSignal || !lifecycleSignal.aborted) &&
             (!effectiveOptions.signal || !effectiveOptions.signal.aborted) &&
             isRetryableError(err, retryConfig.statusCodes);
@@ -886,18 +911,26 @@ function createApiClient(config = {}) {
             });
           }
 
-          const activeSignals = [effectiveOptions.signal, lifecycleSignal].filter(Boolean);
+          const activeSignals = [
+            effectiveOptions.signal,
+            lifecycleSignal,
+            logicalLatestEntry ? logicalLatestEntry.controller.signal : null,
+          ].filter(Boolean);
           try {
             await abortableSleep(delayMs, activeSignals);
           } catch (_sleepErr) {
+            const isSuperseded = Boolean(logicalLatestEntry && logicalLatestEntry.superseded);
             throw new ClientRequestError(
-              `Request canceled during retry backoff (${upperMethod} ${requestUrl}).`,
+              isSuperseded
+                ? `Request superseded during retry backoff (${upperMethod} ${requestUrl}).`
+                : `Request canceled during retry backoff (${upperMethod} ${requestUrl}).`,
               {
                 kind: 'canceled',
-                code: 'REQUEST_CANCELED',
+                code: isSuperseded ? 'REQUEST_SUPERSEDED' : 'REQUEST_CANCELED',
                 method: upperMethod,
                 url: requestUrl,
                 key: requestKey,
+                isSuperseded,
               }
             );
           }
@@ -911,7 +944,7 @@ function createApiClient(config = {}) {
         .catch(() => {})
         .then(() =>
           executeWithRetry((subReqId) =>
-            runSingleRequest(upperMethod, requestUrl, body, effectiveOptions, requestKey, subReqId, 'queue')
+            runSingleRequest(upperMethod, requestUrl, body, effectiveOptions, requestKey, subReqId, 'queue', null)
           )
         );
       const tailPromise = nextTask
@@ -925,17 +958,23 @@ function createApiClient(config = {}) {
       return nextTask;
     }
 
-    return executeWithRetry((subReqId) =>
-      runSingleRequest(upperMethod, requestUrl, body, effectiveOptions, requestKey, subReqId, policy)
-    );
+    try {
+      return await executeWithRetry((subReqId) =>
+        runSingleRequest(upperMethod, requestUrl, body, effectiveOptions, requestKey, subReqId, policy, logicalLatestEntry)
+      );
+    } finally {
+      if (logicalLatestEntry && latestMap.get(requestKey) === logicalLatestEntry) {
+        latestMap.delete(requestKey);
+      }
+    }
   }
 
-  async function runSingleRequest(upperMethod, requestUrl, body, options, requestKey, requestId, policy) {
+  async function runSingleRequest(upperMethod, requestUrl, body, options, requestKey, requestId, policy, logicalLatestEntry = null) {
     const abortController = new AbortController();
     let superseded = false;
     let timedOut = false;
     let timeoutTimer = null;
-    let currentSeq = 1;
+    let currentSeq = logicalLatestEntry ? logicalLatestEntry.seq : 1;
 
     if (isNumber(options.timeout) && options.timeout > 0) {
       timeoutTimer = setTimeout(() => {
@@ -947,28 +986,15 @@ function createApiClient(config = {}) {
       }
     }
 
-    // Policy: 'latest' -> Abort previous in-flight request for this key and increment sequence
-    if (policy === 'latest') {
-      const prev = latestMap.get(requestKey);
-      if (prev) {
-        currentSeq = prev.seq + 1;
-        prev.superseded = true;
-        try {
-          prev.controller.abort();
-        } catch (_e) {
-          // Ignore
-        }
-      }
-      latestMap.set(requestKey, {
-        seq: currentSeq,
-        controller: abortController,
-        requestId,
-        superseded: false,
-      });
-    }
-
-    // Link caller AbortSignal and controller lifecycleSignal
+    // Link caller AbortSignal, logical 'latest' signal, and controller lifecycleSignal
     const onCallerAbort = () => abortController.abort();
+    if (logicalLatestEntry && logicalLatestEntry.controller) {
+      if (logicalLatestEntry.controller.signal.aborted) {
+        abortController.abort();
+      } else {
+        logicalLatestEntry.controller.signal.addEventListener('abort', onCallerAbort, { once: true });
+      }
+    }
     if (options.signal) {
       if (options.signal.aborted) {
         abortController.abort();
@@ -1127,7 +1153,10 @@ function createApiClient(config = {}) {
       const checkSupersededOrDisconnected = () => {
         if (policy === 'latest') {
           const latestEntry = latestMap.get(requestKey);
-          if (latestEntry && (latestEntry.seq !== currentSeq || latestEntry.superseded)) {
+          const isSuperseded =
+            Boolean(logicalLatestEntry && logicalLatestEntry.superseded) ||
+            Boolean(latestEntry && (latestEntry.seq !== currentSeq || latestEntry.superseded));
+          if (isSuperseded) {
             if (debug) {
               debug.trackDiscardedResponse({
                 source: 'api',
@@ -1135,7 +1164,7 @@ function createApiClient(config = {}) {
                 url: requestUrl,
                 reason: 'superseded-by-latest',
                 version: currentSeq,
-                currentVersion: latestEntry.seq,
+                currentVersion: latestEntry ? latestEntry.seq : currentSeq + 1,
               });
               debug.trackRequestEnd(requestId, {
                 status: 'discarded',
@@ -1380,10 +1409,10 @@ function createApiClient(config = {}) {
         set.delete(requestId);
         if (set.size === 0) {
           inFlightMap.delete(requestKey);
-          if (policy === 'latest') {
-            latestMap.delete(requestKey);
-          }
         }
+      }
+      if (logicalLatestEntry && logicalLatestEntry.controller) {
+        logicalLatestEntry.controller.signal.removeEventListener('abort', onCallerAbort);
       }
       if (options.signal) {
         options.signal.removeEventListener('abort', onCallerAbort);
@@ -1451,15 +1480,26 @@ function createApiClient(config = {}) {
       }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
+      let streamDone = false;
       try {
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) {
+            streamDone = true;
+            break;
+          }
           yield decoder.decode(value, { stream: true });
         }
         const tail = decoder.decode();
         if (tail) yield tail;
       } finally {
+        if (!streamDone && typeof reader.cancel === 'function') {
+          try {
+            await reader.cancel();
+          } catch (_e) {
+            // Ignore cancel errors on closed/errored streams
+          }
+        }
         try {
           reader.releaseLock();
         } catch (_e) {

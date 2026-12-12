@@ -160,7 +160,7 @@ function generateColumnLine(columnName, meta) {
 
     case 'enum':
       const enumValues = meta.enumValues || [];
-      const valuesStr = enumValues.map(v => `'${v}'`).join(', ');
+      const valuesStr = enumValues.map(v => toJsSingleQuotedString(v)).join(', ');
       parts.push(`table.enum('${columnName}', [${valuesStr}])`);
       break;
 
@@ -209,9 +209,11 @@ function generateColumnLine(columnName, meta) {
 
   if (meta.default !== undefined) {
     if (typeof meta.default === 'string') {
-      parts.push(`.defaultTo('${meta.default}')`);
+      parts.push(`.defaultTo(${toJsSingleQuotedString(meta.default)})`);
     } else if (meta.default === null) {
       parts.push('.defaultTo(null)');
+    } else if (typeof meta.default === 'object') {
+      parts.push(`.defaultTo(${toJsSingleQuotedString(JSON.stringify(meta.default))})`);
     } else {
       parts.push(`.defaultTo(${meta.default})`);
     }
@@ -234,13 +236,24 @@ function generateColumnLine(columnName, meta) {
   };
 }
 
+function toJsSingleQuotedString(str) {
+  return `'${String(str)
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')}'`;
+}
+
 /**
- * Generate migration code for adding columns to existing table
+ * Generate migration code for adding/dropping columns on existing table
  * @param {string} tableName - Table name
  * @param {Map<string, import('../types').ColumnMeta>} columns - Columns to add
+ * @param {string[]} [removedColumns=[]] - Column names to drop
  * @returns {string} Migration file content
  */
-function scaffoldAlterMigration(tableName, columns) {
+function scaffoldAlterMigration(tableName, columns, removedColumns = []) {
   const columnLines = [];
   const indexLines = [];
   const foreignKeyLines = [];
@@ -252,6 +265,10 @@ function scaffoldAlterMigration(tableName, columns) {
     if (indexLine) indexLines.push(indexLine);
     if (fkLine) foreignKeyLines.push(fkLine);
     dropLines.push(`table.dropColumn('${columnName}');`);
+  }
+
+  for (const removedCol of removedColumns) {
+    columnLines.push(`table.dropColumn('${removedCol}');`);
   }
 
   const lines = [

@@ -220,41 +220,49 @@ function createClientServiceRegistry(options = {}) {
    * Clean up all resources, callbacks, and UI hosts associated with a single service attempt/entry.
    */
   function cleanupAttemptResources(attempt, serviceName, phase = 'service:dispose') {
-    if (attempt.cleanedUp) return;
+    const alreadyCleaned = Boolean(attempt.cleanedUp);
+    const hasUndisposedInstance = Boolean(attempt.instance && !attempt.instanceDisposed);
+
+    if (alreadyCleaned && !hasUndisposedInstance) return;
     attempt.cleanedUp = true;
 
-    try {
-      attempt.abortController.abort();
-    } catch (_e) {}
-
-    // 1. Run explicit dispose hook(s)
-    const ranDisposeFns = new Set();
-    for (let i = attempt.disposeFns.length - 1; i >= 0; i--) {
-      const fn = attempt.disposeFns[i];
-      if (typeof fn !== 'function' || ranDisposeFns.has(fn)) continue;
-      ranDisposeFns.add(fn);
+    if (!alreadyCleaned) {
       try {
-        fn(attempt.instance, attempt.serviceCtx);
-      } catch (err) {
-        if (debug && isFn(debug.trackCleanupError)) {
-          debug.trackCleanupError(`service_${serviceName}`, serviceName, phase, err);
-        }
-      }
+        attempt.abortController.abort();
+      } catch (_e) {}
     }
 
-    // 2. If instance itself has a `.dispose()` method not already in disposeFns, invoke it when no explicit dispose hook was provided
-    if (
-      attempt.disposeFns.length === 0 &&
-      attempt.instance &&
-      typeof attempt.instance === 'object' &&
-      isFn(attempt.instance.dispose) &&
-      !ranDisposeFns.has(attempt.instance.dispose)
-    ) {
-      try {
-        attempt.instance.dispose();
-      } catch (err) {
-        if (debug && isFn(debug.trackCleanupError)) {
-          debug.trackCleanupError(`service_${serviceName}`, serviceName, phase, err);
+    // 1. Run explicit dispose hook(s) and/or instance.dispose() only once an instance exists
+    if (hasUndisposedInstance) {
+      attempt.instanceDisposed = true;
+      const ranDisposeFns = new Set();
+      for (let i = attempt.disposeFns.length - 1; i >= 0; i--) {
+        const fn = attempt.disposeFns[i];
+        if (typeof fn !== 'function' || ranDisposeFns.has(fn)) continue;
+        ranDisposeFns.add(fn);
+        try {
+          fn(attempt.instance, attempt.serviceCtx);
+        } catch (err) {
+          if (debug && isFn(debug.trackCleanupError)) {
+            debug.trackCleanupError(`service_${serviceName}`, serviceName, phase, err);
+          }
+        }
+      }
+
+      // 2. If instance itself has a `.dispose()` method not already in disposeFns, invoke it when no explicit dispose hook was provided
+      if (
+        attempt.disposeFns.length === 0 &&
+        attempt.instance &&
+        typeof attempt.instance === 'object' &&
+        isFn(attempt.instance.dispose) &&
+        !ranDisposeFns.has(attempt.instance.dispose)
+      ) {
+        try {
+          attempt.instance.dispose();
+        } catch (err) {
+          if (debug && isFn(debug.trackCleanupError)) {
+            debug.trackCleanupError(`service_${serviceName}`, serviceName, phase, err);
+          }
         }
       }
     }

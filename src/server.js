@@ -1557,8 +1557,6 @@ function createApp(options = {}) {
   if (cookieSecret && flashConfig.secret === undefined) {
     flashConfig.secret = cookieSecret;
   }
-  app.use(createFlashMiddleware(flashConfig));
-  
 
   // Native Health & Readiness Probes (/healthz & /readyz)
   const { setupHealthMiddleware } = require('../core/health');
@@ -1593,6 +1591,9 @@ function createApp(options = {}) {
     middlewares.guest = authMiddleware.guest;
     middlewares.jwt = authMiddleware.jwt;
   }
+
+  // Mount flash middleware AFTER auth/session middleware so req.session is available on GET redirects
+  app.use(createFlashMiddleware(flashConfig));
 
   // Feature Flags & Canary Traffic Splitter
   const flagsOpt = options.flags;
@@ -2587,12 +2588,39 @@ async function handleWebRequest(app, webReq, env = {}) {
 
       const nodeRes = new http.ServerResponse(nodeReq);
       const chunks = [];
-      nodeRes.write = (chunk) => {
-        if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      let ended = false;
+      nodeRes.write = (chunk, encoding, cb) => {
+        if (typeof chunk === 'function') {
+          cb = chunk;
+          chunk = undefined;
+          encoding = undefined;
+        } else if (typeof encoding === 'function') {
+          cb = encoding;
+          encoding = undefined;
+        }
+        if (chunk !== undefined && chunk !== null) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? encoding : 'utf8'));
+        }
+        if (typeof cb === 'function') cb();
         return true;
       };
-      nodeRes.end = (chunk) => {
-        if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      nodeRes.end = (chunk, encoding, cb) => {
+        if (typeof chunk === 'function') {
+          cb = chunk;
+          chunk = undefined;
+          encoding = undefined;
+        } else if (typeof encoding === 'function') {
+          cb = encoding;
+          encoding = undefined;
+        }
+        if (ended) {
+          if (typeof cb === 'function') cb();
+          return nodeRes;
+        }
+        ended = true;
+        if (chunk !== undefined && chunk !== null) {
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? encoding : 'utf8'));
+        }
         const bodyBuffer = Buffer.concat(chunks);
         const headers = new Headers();
         const rawHeaders = typeof nodeRes.getHeaders === 'function' ? nodeRes.getHeaders() : {};
@@ -2610,7 +2638,10 @@ async function handleWebRequest(app, webReq, env = {}) {
           statusText: nodeRes.statusMessage || 'OK',
           headers,
         });
+        if (typeof cb === 'function') cb();
+        nodeRes.emit('finish');
         resolve(response);
+        return nodeRes;
       };
 
       app(nodeReq, nodeRes, (err) => {

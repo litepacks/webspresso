@@ -134,10 +134,16 @@ class SqsQueueAdapter {
       sessionToken: this.sessionToken,
     });
 
+    const requestTimeout =
+      action === 'ReceiveMessage'
+        ? Math.max(15000, (this.waitTimeSeconds + 10) * 1000)
+        : 15000;
+
     const response = await this.httpTransport(this.queueUrl, {
       method: 'POST',
       headers: signedHeaders,
       body,
+      timeout: requestTimeout,
     });
 
     if (response.statusCode >= 300) {
@@ -222,12 +228,19 @@ class SqsQueueAdapter {
       payload = { name: 'raw', data: msg.Body };
     }
 
+    const receiveCount = Number(
+      msg.Attributes?.ApproximateReceiveCount ?? msg.attributes?.ApproximateReceiveCount
+    );
+    const attempts = Number.isFinite(receiveCount) && receiveCount > 0
+      ? receiveCount
+      : (payload.attempts || 0) + 1;
+
     const job = new Job({
       id: payload.id || msg.MessageId || msg.messageId,
       name: payload.name || 'default',
       data: payload.data || {},
       status: 'running',
-      attempts: (payload.attempts || 0) + 1,
+      attempts,
       maxAttempts: payload.maxAttempts ?? 3,
       priority: payload.priority ?? 10,
       runAt: payload.runAt ? new Date(payload.runAt) : new Date(),

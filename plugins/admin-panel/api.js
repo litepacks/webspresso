@@ -112,8 +112,25 @@ function createApiHandlers(options) {
 
       const admin = await setupAdmin(AdminUserRepo, { email, password, name }, hashPassword);
       
-      // Set session
-      req.session.adminUser = admin;
+      // Regenerate session ID to prevent session fixation while preserving any public site session keys
+      if (req.session && typeof req.session.regenerate === 'function') {
+        const preserved = {};
+        for (const key of Object.keys(req.session)) {
+          if (key !== 'cookie' && key !== 'adminUser') {
+            preserved[key] = req.session[key];
+          }
+        }
+        await new Promise((resolve, reject) => {
+          req.session.regenerate((err) => {
+            if (err) return reject(err);
+            Object.assign(req.session, preserved);
+            req.session.adminUser = admin;
+            resolve();
+          });
+        });
+      } else if (req.session) {
+        req.session.adminUser = admin;
+      }
       
       res.json({ success: true, user: admin });
     } catch (error) {

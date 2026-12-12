@@ -19,6 +19,8 @@ async function checkAdminExists(adminUserRepo) {
   }
 }
 
+let _setupAdminLock = Promise.resolve();
+
 /**
  * Create first admin user
  * @param {Object} adminUserRepo - AdminUser repository
@@ -33,28 +35,39 @@ async function setupAdmin(adminUserRepo, data, hashPassword) {
     throw new Error('Email, password, and name are required');
   }
 
-  // Check if admin already exists
-  const exists = await checkAdminExists(adminUserRepo);
-  if (exists) {
-    throw new Error('Admin user already exists');
-  }
-
-  // Hash password
+  // Hash password before acquiring lock so the critical section stays minimal
   const hashedPassword = await hashPassword(password, 10);
 
-  // Create admin user
-  const admin = await adminUserRepo.create({
-    email,
-    password: hashedPassword,
-    name,
-    role: 'admin',
-    active: true,
+  let releaseLock;
+  const prevLock = _setupAdminLock;
+  _setupAdminLock = new Promise((resolve) => {
+    releaseLock = resolve;
   });
 
-  // Remove password from response
-  delete admin.password;
+  await prevLock;
+  try {
+    // Check if admin already exists
+    const exists = await checkAdminExists(adminUserRepo);
+    if (exists) {
+      throw new Error('Admin user already exists');
+    }
 
-  return admin;
+    // Create admin user
+    const admin = await adminUserRepo.create({
+      email,
+      password: hashedPassword,
+      name,
+      role: 'admin',
+      active: true,
+    });
+
+    // Remove password from response
+    delete admin.password;
+
+    return admin;
+  } finally {
+    releaseLock();
+  }
 }
 
 /**
@@ -68,8 +81,22 @@ async function verifyPassword(password, hash, compare) {
   return await compare(password, hash);
 }
 
-// Precomputed dummy bcrypt hash (cost factor 10) to mitigate timing attacks / user enumeration
-const DUMMY_HASH = '$2b$10$wKzS8Vp0qXn8mY2bQv5eUu6R.kZbN8vA8Y7o7u4d1w2x3y4z5a6b7';
+// Precomputed dummy hashes matching either bcrypt or native scrypt fallback to mitigate timing attacks
+const DUMMY_BCRYPT_HASH = '$2b$10$wKzS8Vp0qXn8mY2bQv5eUu6R.kZbN8vA8Y7o7u4d1w2x3y4z5a6b7';
+const DUMMY_SCRYPT_HASH = `${'0'.repeat(32)}:${'0'.repeat(128)}`;
+let _hasBcrypt = false;
+try {
+  require.resolve('bcrypt');
+  _hasBcrypt = true;
+} catch {
+  try {
+    require.resolve('bcryptjs');
+    _hasBcrypt = true;
+  } catch {
+    _hasBcrypt = false;
+  }
+}
+const DUMMY_HASH = _hasBcrypt ? DUMMY_BCRYPT_HASH : DUMMY_SCRYPT_HASH;
 
 /**
  * Login user and set session

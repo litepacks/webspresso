@@ -690,8 +690,19 @@ class QueueManager extends EventEmitter {
       // Found job(s) -> reset polling interval
       this._currentPollInterval = this.pollInterval;
 
-      for (const job of jobs) {
-        if (this.isPaused || this.isDraining) break;
+      for (let i = 0; i < jobs.length; i++) {
+        if (this.isPaused || this.isDraining) {
+          // Requeue any already-dequeued jobs that were not started so they are not stranded in 'running'
+          if (typeof this.adapter.retry === 'function') {
+            for (let j = i; j < jobs.length; j++) {
+              try {
+                await this.adapter.retry(jobs[j].id, 0);
+              } catch (_) {}
+            }
+          }
+          break;
+        }
+        const job = jobs[i];
 
         this.runningCount++;
         this.activeJobs.set(job.id, job);

@@ -94,7 +94,7 @@ class PubSubQueueAdapter {
    * @private
    */
   async _call(urlPath, body = {}) {
-    if (this.client) {
+    if (this.client && typeof this.client.request === 'function') {
       return this.client.request({ method: 'POST', url: urlPath, data: body });
     }
 
@@ -216,12 +216,17 @@ class PubSubQueueAdapter {
       payload = { name: msg.attributes?.jobName || 'raw', data: {} };
     }
 
+    const deliveryAttempt = Number(received.deliveryAttempt);
+    const attempts = Number.isFinite(deliveryAttempt) && deliveryAttempt > 0
+      ? deliveryAttempt
+      : (payload.attempts || 0) + 1;
+
     const job = new Job({
       id: payload.id || msg.messageId,
       name: payload.name || msg.attributes?.jobName || 'default',
       data: payload.data || {},
       status: 'running',
-      attempts: (payload.attempts || 0) + 1,
+      attempts,
       maxAttempts: payload.maxAttempts ?? 3,
       priority: payload.priority ? Number(payload.priority) : 10,
       runAt: payload.runAt ? new Date(payload.runAt) : new Date(),

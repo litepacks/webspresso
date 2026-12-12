@@ -353,6 +353,35 @@ function createSeeder(faker, knex) {
     return createFactoryBuilder(factoryDef, 0, new Set());
   }
 
+  function prepareRecordForInsert(model, record) {
+    const serialized = { ...record };
+    if (model && model.columns && typeof model.columns.entries === 'function') {
+      for (const [colName, meta] of model.columns.entries()) {
+        if (
+          (meta.type === 'json' || meta.type === 'array' || meta.type === 'files') &&
+          serialized[colName] !== undefined &&
+          serialized[colName] !== null &&
+          typeof serialized[colName] === 'object'
+        ) {
+          serialized[colName] = JSON.stringify(serialized[colName]);
+        }
+      }
+    }
+    return serialized;
+  }
+
+  async function insertSeedRecord(dbRunner, model, record) {
+    const primaryKey = model.primaryKey || 'id';
+    const serialized = prepareRecordForInsert(model, record);
+    const clientName = dbRunner.client?.config?.client || knex.client?.config?.client || '';
+    const supportsReturning = ['pg', 'postgres', 'postgresql', 'mssql', 'oracledb', 'cockroachdb'].includes(clientName);
+    const query = dbRunner(model.table).insert(serialized);
+    const res = supportsReturning ? await query.returning(primaryKey) : await query;
+    const rawInserted = Array.isArray(res) ? res[0] : res;
+    const insertedId = (rawInserted && typeof rawInserted === 'object') ? rawInserted[primaryKey] : rawInserted;
+    return record[primaryKey] !== undefined ? record[primaryKey] : insertedId;
+  }
+
   /**
    * Create factory builder with fluent API
    * @param {FactoryDefinition} factoryDef - Factory definition
@@ -493,9 +522,8 @@ function createSeeder(faker, knex) {
           }
 
           // Insert record
-          const [insertedId] = await knex(model.table).insert(record);
           const primaryKey = model.primaryKey || 'id';
-          const id = record[primaryKey] || insertedId;
+          const id = await insertSeedRecord(knex, model, record);
 
           // Fetch the created record
           const created = await knex(model.table).where(primaryKey, id).first();
@@ -570,16 +598,14 @@ function createSeeder(faker, knex) {
                   const relatedModel = relation.model();
                   if (relatedModel) {
                     const parentRecord = generateRecord(relatedModel, {}, {});
-                    const [parentId] = await trx(relatedModel.table).insert(parentRecord);
-                    record[relation.foreignKey] = parentRecord[relatedModel.primaryKey || 'id'] || parentId;
+                    record[relation.foreignKey] = await insertSeedRecord(trx, relatedModel, parentRecord);
                   }
                 }
               }
             }
 
-            const [insertedId] = await trx(model.table).insert(record);
             const primaryKey = model.primaryKey || 'id';
-            const id = record[primaryKey] || insertedId;
+            const id = await insertSeedRecord(trx, model, record);
             const created = await trx(model.table).where(primaryKey, id).first();
             records.push(created);
           }

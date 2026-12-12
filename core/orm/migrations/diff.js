@@ -80,11 +80,19 @@ async function diffSchema(options = {}) {
       }
     }
 
-    if (addedColumns.size > 0) {
+    if (addedColumns.size > 0 || removedColumnNames.length > 0) {
       const addedKeys = Array.from(addedColumns.keys());
-      const prefix = addedKeys.slice(0, 3).join('_');
-      const migrationName = `add_${prefix}${addedKeys.length > 3 ? '_etc' : ''}_to_${model.table}_table`;
-      const content = scaffoldAlterMigration(model.table, addedColumns);
+      let migrationName;
+      if (addedKeys.length > 0 && removedColumnNames.length === 0) {
+        const prefix = addedKeys.slice(0, 3).join('_');
+        migrationName = `add_${prefix}${addedKeys.length > 3 ? '_etc' : ''}_to_${model.table}_table`;
+      } else if (addedKeys.length === 0 && removedColumnNames.length > 0) {
+        const prefix = removedColumnNames.slice(0, 3).join('_');
+        migrationName = `drop_${prefix}${removedColumnNames.length > 3 ? '_etc' : ''}_from_${model.table}_table`;
+      } else {
+        migrationName = `alter_${model.table}_table`;
+      }
+      const content = scaffoldAlterMigration(model.table, addedColumns, removedColumnNames);
 
       changes.push({
         model: model.name,

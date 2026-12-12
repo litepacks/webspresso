@@ -392,7 +392,9 @@ class PluginManager {
       if (typeof plugin.shutdown === 'function') {
         this.registerDisposer(plugin.name, () => plugin.shutdown(ctx.app || ctx));
       } else if (typeof plugin.dispose === 'function') {
-        this.registerDisposer(plugin.name, () => plugin.dispose(ctx));
+        const disposeWrapper = () => plugin.dispose(ctx);
+        disposeWrapper._isPluginDispose = true;
+        this.registerDisposer(plugin.name, disposeWrapper);
       }
     }
 
@@ -422,8 +424,12 @@ class PluginManager {
     this.disposers = remainingDisposers;
 
     // Run disposers registered so far by this plugin in reverse order
+    let ranPluginDispose = false;
     for (let i = rollbackDisposers.length - 1; i >= 0; i--) {
       try {
+        if (rollbackDisposers[i].fn && rollbackDisposers[i].fn._isPluginDispose) {
+          ranPluginDispose = true;
+        }
         const res = rollbackDisposers[i].fn();
         if (res && typeof res.then === 'function') {
           await res;
@@ -433,7 +439,7 @@ class PluginManager {
       }
     }
 
-    if (plugin && typeof plugin.dispose === 'function') {
+    if (!ranPluginDispose && plugin && typeof plugin.dispose === 'function') {
       try {
         const res = plugin.dispose(ctx);
         if (res && typeof res.then === 'function') {
@@ -466,17 +472,31 @@ class PluginManager {
     }
     this.disposers = remainingDisposers;
 
+    let ranPluginDispose = false;
     for (let i = rollbackDisposers.length - 1; i >= 0; i--) {
       try {
-        rollbackDisposers[i].fn();
+        if (rollbackDisposers[i].fn && rollbackDisposers[i].fn._isPluginDispose) {
+          ranPluginDispose = true;
+        }
+        const res = rollbackDisposers[i].fn();
+        if (res && typeof res.then === 'function') {
+          res.catch((cleanupErr) => {
+            console.warn(`[plugin-manager] Async rollback disposer for "${name}" failed:`, cleanupErr?.message);
+          });
+        }
       } catch (cleanupErr) {
         console.warn(`[plugin-manager] Rollback disposer for "${name}" failed:`, cleanupErr?.message);
       }
     }
 
-    if (plugin && typeof plugin.dispose === 'function') {
+    if (!ranPluginDispose && plugin && typeof plugin.dispose === 'function') {
       try {
-        plugin.dispose(ctx);
+        const res = plugin.dispose(ctx);
+        if (res && typeof res.then === 'function') {
+          res.catch((cleanupErr) => {
+            console.warn(`[plugin-manager] Async rollback dispose() for "${name}" failed:`, cleanupErr?.message);
+          });
+        }
       } catch (cleanupErr) {
         console.warn(`[plugin-manager] Rollback dispose() for "${name}" failed:`, cleanupErr?.message);
       }
@@ -516,10 +536,18 @@ class PluginManager {
           this.registerDisposer(plugin.name, result);
           hasDisposer = true;
         } else if (result && typeof result.then === 'function') {
-          this.pendingAsyncOperations.push(result);
-          result.catch(err => {
-            console.warn(`[plugin-manager] Plugin "${plugin.name}" async setup() failed:`, err?.message || err);
-          });
+          const tracked = result.then(
+            (resolved) => {
+              if (typeof resolved === 'function') {
+                this.registerDisposer(plugin.name, resolved);
+              }
+            },
+            (err) => {
+              console.warn(`[plugin-manager] Plugin "${plugin.name}" async setup() failed:`, err?.message || err);
+              return this._rollbackPlugin(plugin.name, plugin, ctx);
+            }
+          );
+          this.pendingAsyncOperations.push(tracked);
         }
       } catch (err) {
         console.warn(`[plugin-manager] Plugin "${plugin.name}" setup() failed:`, err.message);
@@ -536,10 +564,18 @@ class PluginManager {
           this.registerDisposer(plugin.name, result);
           hasDisposer = true;
         } else if (result && typeof result.then === 'function') {
-          this.pendingAsyncOperations.push(result);
-          result.catch(err => {
-            console.warn(`[plugin-manager] Plugin "${plugin.name}" async register() failed:`, err?.message || err);
-          });
+          const tracked = result.then(
+            (resolved) => {
+              if (typeof resolved === 'function') {
+                this.registerDisposer(plugin.name, resolved);
+              }
+            },
+            (err) => {
+              console.warn(`[plugin-manager] Plugin "${plugin.name}" async register() failed:`, err?.message || err);
+              return this._rollbackPlugin(plugin.name, plugin, ctx);
+            }
+          );
+          this.pendingAsyncOperations.push(tracked);
         }
       } catch (err) {
         console.warn(`[plugin-manager] Plugin "${plugin.name}" register() failed:`, err.message);
@@ -553,7 +589,9 @@ class PluginManager {
       if (typeof plugin.shutdown === 'function') {
         this.registerDisposer(plugin.name, () => plugin.shutdown(ctx.app || ctx));
       } else if (typeof plugin.dispose === 'function') {
-        this.registerDisposer(plugin.name, () => plugin.dispose(ctx));
+        const disposeWrapper = () => plugin.dispose(ctx);
+        disposeWrapper._isPluginDispose = true;
+        this.registerDisposer(plugin.name, disposeWrapper);
       }
     }
 

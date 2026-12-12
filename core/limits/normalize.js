@@ -111,13 +111,13 @@ function normalizeLimits(options = {}) {
   } else if (typeof opts.json === 'string' || typeof opts.json === 'number') {
     json.limit = parseByteSize(opts.json);
   } else if (opts.json && typeof opts.json === 'object') {
-    const { limit, strict, verify, enabled, ...rest } = opts.json;
+    const { limit, strict, verify, enabled, options: nestedOptions, ...rest } = opts.json;
     json = {
       enabled: enabled !== false,
       limit: limit !== undefined ? parseByteSize(limit) : parseByteSize('1mb'),
       strict: strict !== false,
       verify: typeof verify === 'function' ? verify : undefined,
-      options: rest,
+      options: { ...(nestedOptions && typeof nestedOptions === 'object' ? nestedOptions : {}), ...rest },
     };
   }
 
@@ -128,14 +128,14 @@ function normalizeLimits(options = {}) {
   } else if (typeof opts.urlencoded === 'string' || typeof opts.urlencoded === 'number') {
     urlencoded.limit = parseByteSize(opts.urlencoded);
   } else if (opts.urlencoded && typeof opts.urlencoded === 'object') {
-    const { limit, extended, parameterLimit, verify, enabled, ...rest } = opts.urlencoded;
+    const { limit, extended, parameterLimit, verify, enabled, options: nestedOptions, ...rest } = opts.urlencoded;
     urlencoded = {
       enabled: enabled !== false,
       limit: limit !== undefined ? parseByteSize(limit) : parseByteSize('1mb'),
       extended: extended !== false,
       parameterLimit: typeof parameterLimit === 'number' ? Math.max(1, Math.floor(parameterLimit)) : globalParamLimit,
       verify: typeof verify === 'function' ? verify : undefined,
-      options: rest,
+      options: { ...(nestedOptions && typeof nestedOptions === 'object' ? nestedOptions : {}), ...rest },
     };
   }
 
@@ -148,13 +148,13 @@ function normalizeLimits(options = {}) {
     rawBody.enabled = true;
     rawBody.limit = parseByteSize(opts.raw);
   } else if (opts.raw && typeof opts.raw === 'object') {
-    const { limit, type, verify, enabled, ...rest } = opts.raw;
+    const { limit, type, verify, enabled, options: nestedOptions, ...rest } = opts.raw;
     rawBody = {
       enabled: enabled !== false,
       limit: limit !== undefined ? parseByteSize(limit) : parseByteSize('1mb'),
       type: type || 'application/octet-stream',
       verify: typeof verify === 'function' ? verify : undefined,
-      options: rest,
+      options: { ...(nestedOptions && typeof nestedOptions === 'object' ? nestedOptions : {}), ...rest },
     };
   }
 
@@ -167,13 +167,13 @@ function normalizeLimits(options = {}) {
     textBody.enabled = true;
     textBody.limit = parseByteSize(opts.text);
   } else if (opts.text && typeof opts.text === 'object') {
-    const { limit, type, verify, enabled, ...rest } = opts.text;
+    const { limit, type, verify, enabled, options: nestedOptions, ...rest } = opts.text;
     textBody = {
       enabled: enabled !== false,
       limit: limit !== undefined ? parseByteSize(limit) : parseByteSize('1mb'),
       type: type || 'text/plain',
       verify: typeof verify === 'function' ? verify : undefined,
-      options: rest,
+      options: { ...(nestedOptions && typeof nestedOptions === 'object' ? nestedOptions : {}), ...rest },
     };
   }
 
@@ -196,6 +196,10 @@ function normalizeLimits(options = {}) {
           urlencoded: { enabled: true, limit: size, extended: true, parameterLimit: globalParamLimit, options: {} },
           raw: { enabled: false, limit: size, type: 'application/octet-stream', options: {} },
           text: { enabled: false, limit: size, type: 'text/plain', options: {} },
+          parameterLimit: globalParamLimit,
+          captureRawBody: false,
+          exclude: [],
+          routes: {},
         };
       } else if (routeConfig && typeof routeConfig === 'object') {
         routes[pattern] = normalizeLimits(routeConfig);

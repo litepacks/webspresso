@@ -342,9 +342,15 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
       const alreadyInTx = Boolean(activeCtx.trx || hasAmbientTransaction());
 
       if (shouldUseTx && knexInstance && !alreadyInTx) {
-        return await knexInstance.transaction(async (trxOrCtx) => {
+        let committedCallbacks = [];
+        const txResult = await knexInstance.transaction(async (trxOrCtx) => {
           const actualTrx = (trxOrCtx && trxOrCtx.trx) ? trxOrCtx.trx : trxOrCtx;
           return await runWithAmbientTransaction(actualTrx, async () => {
+            const { ambientTransactionStorage } = require('../orm/transaction');
+            const store = ambientTransactionStorage.getStore();
+            if (store && Array.isArray(store.afterCommitCallbacks)) {
+              committedCallbacks = store.afterCommitCallbacks;
+            }
             const txCtx = Object.create(activeCtx);
             txCtx.trx = actualTrx;
             if (activeCtx.db && typeof activeCtx.db.getRepository === 'function') {
@@ -426,6 +432,11 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
             ]);
           });
         });
+
+        for (const cb of committedCallbacks) {
+          await cb();
+        }
+        return txResult;
       }
 
       return await runWithContext(activeCtx, () => serviceDef.handler(currentInput, activeCtx));

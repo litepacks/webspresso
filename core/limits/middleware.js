@@ -225,9 +225,23 @@ function setupLimitsMiddleware(app, options = {}) {
         // Entirely exclude this route from global body parsing
         allExcludes.push(routePattern);
       } else if (routeConfig && typeof routeConfig === 'object') {
-        // Mount route-specific body parsers on the path
-        const routeMw = createLimitsMiddleware(routeConfig);
-        app.use(routePattern, routeMw);
+        // Exclude from global body parsers so route override is authoritative (e.g. json: false)
+        allExcludes.push(routePattern);
+        // Inherit top-level captureRawBody if route override didn't specify one
+        const effectiveRouteConfig = {
+          ...routeConfig,
+          captureRawBody: routeConfig.captureRawBody || limits.captureRawBody,
+        };
+        const routeMw = createLimitsMiddleware(effectiveRouteConfig);
+        // Wrap with matchesPath predicate instead of app.use(routePattern, ...) for Express 5 wildcard safety
+        app.use(function matchedRouteLimits(req, res, next) {
+          const currentPath = req.path || '';
+          const originalUrl = req.originalUrl ? req.originalUrl.split('?')[0] : '';
+          if (matchesPath(routePattern, currentPath) || matchesPath(routePattern, originalUrl)) {
+            return routeMw(req, res, next);
+          }
+          return next();
+        });
       }
     }
   }
