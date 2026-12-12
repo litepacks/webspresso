@@ -213,17 +213,21 @@ function createPreviewHandler(opts) {
         if (req.file && req.file.buffer) {
           buffer = req.file.buffer;
           originalName = (req.file.originalname || '').toLowerCase();
-        } else if (req.body && req.body.csvText) {
+        } else if (req.body && typeof req.body.csvText === 'string' && req.body.csvText.length > 0) {
           buffer = Buffer.from(req.body.csvText, 'utf8');
           originalName = 'upload.csv';
-        } else if (req.body && req.body.base64) {
+        } else if (req.body && typeof req.body.base64 === 'string' && req.body.base64.length > 0) {
           const match = req.body.base64.match(/^data:([^;]+);base64,(.+)$/);
           buffer = Buffer.from(match ? match[2] : req.body.base64, 'base64');
-          originalName = req.body.filename ? req.body.filename.toLowerCase() : 'upload.xlsx';
+          originalName = typeof req.body.filename === 'string' ? req.body.filename.toLowerCase() : 'upload.xlsx';
         }
 
         if (!buffer || buffer.length === 0) {
           return res.status(400).json({ error: 'No file uploaded or file is empty.' });
+        }
+
+        if (buffer.length > maxFileBytes) {
+          return res.status(413).json({ error: `File exceeds maximum allowed size (${maxFileBytes} bytes).` });
         }
 
         const isCsv = originalName.endsWith('.csv') || (req.file && (req.file.mimetype || '').includes('csv'));

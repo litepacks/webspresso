@@ -127,6 +127,9 @@ function pathMatches(compiled, pathForMatch, rawPath) {
     }
     return false;
   }
+  if (compiled.from.global || compiled.from.sticky) {
+    compiled.from.lastIndex = 0;
+  }
   return compiled.from.test(pathForMatch);
 }
 

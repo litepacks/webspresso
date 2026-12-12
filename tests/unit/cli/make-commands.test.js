@@ -132,9 +132,9 @@ describe('Webspresso make:* CLI Scaffolding Commands', () => {
       const apiDir = path.join(tempDir, 'pages', 'api');
       const listFile = path.join(apiDir, 'posts.get.js');
       const createFile = path.join(apiDir, 'posts.post.js');
-      const detailFile = path.join(apiDir, 'posts', '[id]', '[id].get.js');
-      const updateFile = path.join(apiDir, 'posts', '[id]', '[id].patch.js');
-      const deleteFile = path.join(apiDir, 'posts', '[id]', '[id].delete.js');
+      const detailFile = path.join(apiDir, 'posts', '[id].get.js');
+      const updateFile = path.join(apiDir, 'posts', '[id].patch.js');
+      const deleteFile = path.join(apiDir, 'posts', '[id].delete.js');
 
       expect(fs.existsSync(listFile)).toBe(true);
       expect(fs.existsSync(createFile)).toBe(true);

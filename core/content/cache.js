@@ -6,7 +6,7 @@
 /**
  * @param {number|null|undefined} [ttlMs] - Expiry in ms; null/undefined = no TTL (invalidate only on writes)
  */
-function createContentCache(ttlMs = null) {
+function createContentCache(ttlMs = null, maxEntries = 2000) {
   /** @type {Map<string, { value: unknown, expires: number }>} */
   const store = new Map();
   const noExpiry = ttlMs == null || ttlMs === Infinity;
@@ -30,6 +30,10 @@ function createContentCache(ttlMs = null) {
    * @param {unknown} value
    */
   function set(key, value) {
+    if (!store.has(key) && store.size >= maxEntries) {
+      const oldestKey = store.keys().next().value;
+      if (oldestKey !== undefined) store.delete(oldestKey);
+    }
     store.set(key, {
       value,
       expires: noExpiry ? Number.POSITIVE_INFINITY : Date.now() + ttlMs,

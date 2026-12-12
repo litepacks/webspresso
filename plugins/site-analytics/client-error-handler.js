@@ -58,16 +58,18 @@ function createErrorReportHandler(options) {
         return res.status(400).json({ error: 'message or stack required' });
       }
 
+      const parsedLine = line != null ? parseInt(line, 10) : null;
+      const parsedColumn = column != null ? parseInt(column, 10) : null;
       await knex(tableName).insert({
-        error_type: type || 'error',
+        error_type: String(type || 'error').slice(0, 50),
         message: String(message || '').slice(0, 500),
         stack: stack ? String(stack).slice(0, 5000) : null,
         path: path ? String(path).slice(0, 500) : null,
         referrer: referrer ? String(referrer).slice(0, 500) : null,
         user_agent: userAgent ? String(userAgent).slice(0, 1000) : null,
         source: source ? String(source).slice(0, 500) : null,
-        line: line != null ? parseInt(line) : null,
-        column: column != null ? parseInt(column) : null,
+        line: Number.isFinite(parsedLine) ? parsedLine : null,
+        column: Number.isFinite(parsedColumn) ? parsedColumn : null,
         created_at: knex.fn.now(),
       });
 

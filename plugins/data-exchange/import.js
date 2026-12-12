@@ -145,7 +145,9 @@ function parseCsvToRows(buffer) {
   return records.map((row) => row.map((c) => (c === '' ? '' : c)));
 }
 
-async function parseXlsxToRows(buffer) {
+async function parseXlsxToRows(buffer, options = {}) {
+  const maxRows = typeof options.maxRows === 'number' ? options.maxRows : 20000;
+  const maxCols = typeof options.maxCols === 'number' ? options.maxCols : 512;
   const ExcelLib = getExcelJS();
   const wb = new ExcelLib.Workbook();
   await wb.xlsx.load(buffer);
@@ -153,9 +155,12 @@ async function parseXlsxToRows(buffer) {
   if (!ws) return [];
   const rows = [];
   ws.eachRow({ includeEmpty: true }, (row) => {
+    if (rows.length > maxRows) return;
     let maxCol = 0;
     row.eachCell({ includeEmpty: true }, (_cell, colNumber) => {
-      maxCol = Math.max(maxCol, colNumber);
+      if (colNumber <= maxCols) {
+        maxCol = Math.max(maxCol, colNumber);
+      }
     });
     const arr = [];
     for (let c = 1; c <= maxCol; c++) {

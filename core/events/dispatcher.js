@@ -357,8 +357,8 @@ class EventDispatcher extends EventEmitter {
           listener.handler(payload, meta);
         }
       } catch (err) {
-        // Emit error on dispatcher or log
-        if (this.listenerCount('error') > 0) {
+        // Emit error on dispatcher only if event is not already 'error' and an explicit 'error' listener exists
+        if (event !== 'error' && (this.exactListeners.get('error')?.length || 0) > 0) {
           this.emit('error', err);
         } else if (this.logger && typeof this.logger.error === 'function') {
           this.logger.error(`[EventDispatcher] Error in listener for event "${event}":`, err);
@@ -396,7 +396,7 @@ class EventDispatcher extends EventEmitter {
         }
         return await listener.handler(payload, meta);
       } catch (err) {
-        if (this.listenerCount('error') > 0) {
+        if (event !== 'error' && (this.exactListeners.get('error')?.length || 0) > 0) {
           this.emit('error', err);
         } else if (this.logger && typeof this.logger.error === 'function') {
           this.logger.error(`[EventDispatcher] Error in async listener for event "${event}":`, err);
@@ -449,7 +449,7 @@ class EventDispatcher extends EventEmitter {
           : await listener.handler(payload, meta);
         results.push(res);
       } catch (err) {
-        if (this.listenerCount('error') > 0) {
+        if (event !== 'error' && (this.exactListeners.get('error')?.length || 0) > 0) {
           this.emit('error', err);
         } else if (this.logger && typeof this.logger.error === 'function') {
           this.logger.error(`[EventDispatcher] Error in serial listener for event "${event}":`, err);
@@ -491,7 +491,7 @@ class EventDispatcher extends EventEmitter {
           currentData = res;
         }
       } catch (err) {
-        if (this.listenerCount('error') > 0) {
+        if (event !== 'error' && (this.exactListeners.get('error')?.length || 0) > 0) {
           this.emit('error', err);
         } else if (this.logger && typeof this.logger.error === 'function') {
           this.logger.error(`[EventDispatcher] Error in waterfall listener for event "${event}":`, err);

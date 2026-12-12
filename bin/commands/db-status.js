@@ -19,7 +19,10 @@ function registerCommand(program) {
       const knex = await createDbInstance(config, options.env);
       
       try {
-        const migrationConfig = config.migrations || {};
+        const envConfig = (config && config[options.env] && typeof config[options.env] === 'object')
+          ? config[options.env]
+          : config;
+        const migrationConfig = (envConfig && envConfig.migrations) || config.migrations || {};
         const [completed, pending] = await knex.migrate.list(migrationConfig);
         
         console.log('Migration Status');

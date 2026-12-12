@@ -124,8 +124,14 @@ function registerCommand(program) {
         const pagesDir = path.join(rootDir, 'pages');
         if (options.api !== false && fs.existsSync(pagesDir)) {
           try {
-            const scanned = scanRoutes({ pagesDir });
-            const discoveredApiRoutes = (scanned?.routes || [])
+            const hasPagesApiDir = fs.existsSync(path.join(pagesDir, 'api'));
+            const scanned = scanRoutes({
+              rootDir,
+              pages: { dir: 'pages' },
+              api: hasPagesApiDir ? { dir: 'pages/api' } : false,
+            });
+            const routeList = Array.isArray(scanned) ? scanned : (scanned?.routes || []);
+            const discoveredApiRoutes = routeList
               .filter((r) => r.type === 'api')
               .map((r) => ({
                 type: 'api',

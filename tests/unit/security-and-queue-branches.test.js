@@ -101,7 +101,7 @@ describe('Security & Queue Branch Coverage', () => {
       };
       pluginV3.register(ctxV3);
       expect(helpersV3.recaptchaScript()).toContain('render=site-key-v3');
-      expect(helpersV3.recaptchaV3Token()).toContain("grecaptcha.execute('site-key-v3'");
+      expect(helpersV3.recaptchaV3Token()).toContain('grecaptcha.execute("site-key-v3"');
 
       // Test verifyRequest without req.body
       const req = { ip: '127.0.0.1' };

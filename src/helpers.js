@@ -255,7 +255,7 @@ class AssetManager {
             normalized = normalized.slice(pubBase.length + 1);
           }
           const file = normalized.startsWith('/') ? normalized : '/' + normalized;
-          result = this.prefix ? (this.prefix + file).replace(/\/+/g, '/') : file;
+          result = this.prefix ? this.prefix.replace(/\/+$/, '') + file : file;
         }
         if (result !== undefined) {
           lruSet(this._resolveCache, assetPath, result, MAX_ASSET_CACHE);

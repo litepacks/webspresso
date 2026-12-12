@@ -134,11 +134,13 @@ function registerCommand(program) {
           input = parseInputPayload(inputAnswer.rawInput);
         }
 
-        // Initialize DB if config exists
+        // Initialize DB if config exists (wrap raw Knex in ORM DatabaseInstance so db.getRepository works)
         const dbConfigResult = resolveDbConfigIfExists(options.config);
         if (dbConfigResult) {
           try {
-            db = await createDbInstance(dbConfigResult.config, options.env);
+            const knexInstance = await createDbInstance(dbConfigResult.config, options.env);
+            const { createDatabase } = require('../../core/orm');
+            db = createDatabase({ knex: knexInstance });
           } catch (dbErr) {
             console.warn(`\n⚠️  Could not connect to database: ${dbErr.message}`);
           }

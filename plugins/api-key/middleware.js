@@ -15,10 +15,24 @@ const { hasRequiredScopes, normalizeScopes } = require('./scopes');
  * @param {string|string[]|boolean} routes
  * @returns {boolean}
  */
+function normalizeRoutePath(rawPath) {
+  const pathMod = require('path');
+  const withoutQuery = String(rawPath || '/').split('?')[0];
+  const normalized = pathMod.posix.normalize(withoutQuery.replace(/\/+/g, '/')).toLowerCase();
+  return normalized.length > 1 && normalized.endsWith('/') ? normalized.slice(0, -1) : normalized;
+}
+
+function matchesPrefixWithBoundary(reqPath, prefix) {
+  const normPath = normalizeRoutePath(reqPath);
+  const normPrefix = normalizeRoutePath(prefix);
+  if (normPrefix === '/') return true;
+  return normPath === normPrefix || normPath.startsWith(`${normPrefix}/`);
+}
+
 function shouldApplyToRoute(path, routes) {
   if (routes === true || routes == null) return true;
   const list = Array.isArray(routes) ? routes : [routes];
-  return list.some((prefix) => path.startsWith(prefix));
+  return list.some((prefix) => matchesPrefixWithBoundary(path, prefix));
 }
 
 /**
@@ -34,7 +48,7 @@ function isSkipped(req, skipPaths = [], skipFn) {
     return true;
   }
   const p = req.path || req.url || '';
-  if (Array.isArray(skipPaths) && skipPaths.some((prefix) => p.startsWith(prefix))) {
+  if (Array.isArray(skipPaths) && skipPaths.some((prefix) => matchesPrefixWithBoundary(p, prefix))) {
     return true;
   }
   return false;

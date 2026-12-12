@@ -142,6 +142,13 @@ function createAuthMiddleware(authManager) {
 
         if (payload.id) {
           const user = await authManager.findUserById(payload.id);
+          const hasStore = Boolean(authManager.db || authManager.userRepository);
+          if (!user && hasStore && !options.stateless) {
+            return res.status(401).json({
+              error: 'Unauthorized',
+              message: 'User account no longer exists',
+            });
+          }
           req.user = user || payload;
         } else {
           req.user = payload;

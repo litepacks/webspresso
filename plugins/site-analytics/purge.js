@@ -98,11 +98,11 @@ async function purgeAnalyticsData(knex, options = {}) {
     if (isSqlite) {
       const iso = cutoffDate.toISOString();
       const formatted = iso.replace('T', ' ').replace(/\..+$/, '');
+      const cutoffMs = cutoffDate.getTime();
       return query.where((builder) => {
         builder
-          .where(columnName, '<', iso)
-          .orWhere(columnName, '<', formatted)
-          .orWhere(columnName, '<', cutoffDate.getTime());
+          .whereRaw('(typeof(??) = ? AND ?? < ?)', [columnName, 'integer', columnName, cutoffMs])
+          .orWhereRaw('(typeof(??) = ? AND (?? < ? OR ?? < ?))', [columnName, 'text', columnName, iso, columnName, formatted]);
       });
     }
     return query.where(columnName, '<', cutoffDate);

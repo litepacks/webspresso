@@ -43,6 +43,6 @@ describe('recaptcha helpers', () => {
     });
     expect(out).toContain('type="hidden"');
     expect(out).toContain('tok&quot;&gt;&lt;id');
-    expect(out).toContain("getElementById('tok&quot;&gt;&lt;id')");
+    expect(out).toContain('getElementById("tok\\"\\u003e\\u003cid")');
   });
 });

@@ -273,7 +273,18 @@ function createCompressionMiddleware(options = {}) {
     };
 
     res.write = function(chunk, encoding, callback) {
-      if (!chunk) return true;
+      if (typeof chunk === 'function') {
+        callback = chunk;
+        chunk = undefined;
+        encoding = undefined;
+      } else if (typeof encoding === 'function') {
+        callback = encoding;
+        encoding = undefined;
+      }
+      if (!chunk) {
+        if (typeof callback === 'function') callback();
+        return true;
+      }
 
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? encoding : 'utf8');
 
@@ -296,6 +307,14 @@ function createCompressionMiddleware(options = {}) {
     };
 
     res.end = function(chunk, encoding, callback) {
+      if (typeof chunk === 'function') {
+        callback = chunk;
+        chunk = undefined;
+        encoding = undefined;
+      } else if (typeof encoding === 'function') {
+        callback = encoding;
+        encoding = undefined;
+      }
       if (chunk) {
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? encoding : 'utf8');
         if (!decided) {

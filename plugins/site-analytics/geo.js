@@ -29,16 +29,18 @@ const LANGUAGE_TO_COUNTRY = {
 function detectCountry(req) {
   // Cloudflare
   const cfCountry = req.headers['cf-ipcountry'];
-  if (cfCountry && cfCountry !== 'XX' && cfCountry !== 'T1') {
-    return cfCountry.toUpperCase();
+  if (typeof cfCountry === 'string' && cfCountry !== 'XX' && cfCountry !== 'T1') {
+    const norm = cfCountry.trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(norm)) return norm;
   }
 
   // Vercel / various CDNs
   const xCountry = req.headers['x-vercel-ip-country']
     || req.headers['x-country-code']
     || req.headers['x-country'];
-  if (xCountry) {
-    return xCountry.toUpperCase();
+  if (typeof xCountry === 'string') {
+    const norm = xCountry.trim().toUpperCase();
+    if (/^[A-Z]{2}$/.test(norm)) return norm;
   }
 
   // Fallback: Accept-Language header

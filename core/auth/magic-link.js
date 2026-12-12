@@ -41,9 +41,10 @@ function buildMagicLinkUrl(options = {}) {
  * @returns {string} Clean HTML email body
  */
 function formatMagicLinkHtml(data) {
-  const name = data.name || 'there';
-  const url = data.magicLinkUrl;
-  const minutes = data.expiresMinutes || 15;
+  const { escapeHtml } = require('../utils/html');
+  const name = escapeHtml(data.name || 'there');
+  const url = escapeHtml(data.magicLinkUrl || '');
+  const minutes = Number(data.expiresMinutes) || 15;
 
   return `<!DOCTYPE html>
 <html>

@@ -90,7 +90,7 @@ async function buildXlsxBuffer(model, records, options = {}) {
       if (v instanceof Date) return v.toISOString();
       if (Buffer.isBuffer(v)) return v.toString('base64');
       if (typeof v === 'object') v = JSON.stringify(v);
-      if (typeof v === 'string' && /^[=+\-@]/.test(v)) return ` ${v}`;
+      if (typeof v === 'string' && (/^[\s\t\r\n]*[=+\-@]/.test(v) || /^[\t\r]/.test(v))) return `'${v}`;
       return v;
     });
     ws.addRow(rowValues);

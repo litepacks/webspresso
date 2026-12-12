@@ -24,10 +24,15 @@ function formatEnvFile(entries) {
   ];
 
   for (const [key, val] of Object.entries(entries)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
     const stringVal = String(val ?? '');
-    // Wrap in quotes if it contains spaces, newlines, or quotes
-    if (stringVal.includes('\n') || stringVal.includes(' ') || stringVal.includes('"') || stringVal.includes('#')) {
-      const escaped = stringVal.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+    // Wrap in quotes if it contains spaces, newlines, CR, quotes, or comment chars
+    if (stringVal.includes('\n') || stringVal.includes('\r') || stringVal.includes(' ') || stringVal.includes('"') || stringVal.includes('#')) {
+      const escaped = stringVal
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, '\\n')
+        .replace(/\r/g, '\\r');
       lines.push(`${key}="${escaped}"`);
     } else {
       lines.push(`${key}=${stringVal}`);
@@ -133,7 +138,8 @@ async function runSecretsPull(options = {}) {
 
   if (!dryRun && count > 0) {
     const outputPath = path.isAbsolute(outputFile) ? outputFile : path.join(cwd, outputFile);
-    fs.writeFileSync(outputPath, formattedContent, 'utf8');
+    fs.writeFileSync(outputPath, formattedContent, { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(outputPath, 0o600); } catch (_) {}
   }
 
   return {

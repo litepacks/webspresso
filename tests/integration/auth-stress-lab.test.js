@@ -136,9 +136,20 @@ describe('Auth Architecture Stress Lab', () => {
     // Access token cannot be used in refreshAccessToken
     await expect(auth.refreshAccessToken(access1)).rejects.toThrow();
 
-    // Concurrent refresh bursts produce unique rotated tokens (unique jti)
-    const rotated = await Promise.all(
+    // Concurrent replay of the SAME refresh token must only succeed once (TOCTOU replay protection)
+    const burst = await Promise.allSettled(
       Array.from({ length: 15 }, () => auth.refreshAccessToken(refresh1, { rotate: true }))
+    );
+    const fulfilled = burst.filter((r) => r.status === 'fulfilled');
+    const rejected = burst.filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(14);
+    expect(auth.verifyJwt(fulfilled[0].value.accessToken).id).toBe(42);
+
+    // Distinct refresh tokens concurrently produce unique rotated tokens (unique jti)
+    const distinctTokens = Array.from({ length: 15 }, () => auth.generateRefreshToken(user));
+    const rotated = await Promise.all(
+      distinctTokens.map((tok) => auth.refreshAccessToken(tok, { rotate: true }))
     );
     const refreshSet = new Set(rotated.map((r) => r.refreshToken));
     expect(refreshSet.size).toBe(15);

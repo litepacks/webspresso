@@ -213,12 +213,18 @@ function memoize(fn, options = {}) {
       }
     }
 
-    // 3. Execute and track in-flight promise
-    const executionPromise = (async () => {
+    // 3. Execute underlying function with stampede protection
+    let executionPromise;
+    let wasInvalidated = false;
+    executionPromise = (async () => {
       try {
         return await fn(input, ctx);
       } finally {
-        inFlight.delete(key);
+        if (inFlight.get(key) === executionPromise) {
+          inFlight.delete(key);
+        } else {
+          wasInvalidated = true;
+        }
       }
     })();
 
@@ -230,6 +236,11 @@ function memoize(fn, options = {}) {
     } catch (execErr) {
       // Do not cache failed executions
       throw execErr;
+    }
+
+    // Skip caching if this key was invalidated while in-flight
+    if (wasInvalidated) {
+      return shouldClone ? safeClone(result) : result;
     }
 
     // 4. Store result with tags

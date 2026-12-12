@@ -334,7 +334,7 @@ function createTrackingMiddleware(options = {}) {
         queue.push({
           session_id: sessionId,
           visitor_id: visitorId,
-          path,
+          path: String(path || '/').slice(0, 500),
           referrer: referrer ? referrer.slice(0, 500) : null,
           user_agent: userAgent.slice(0, 1000),
           ip_hash: ipHash,

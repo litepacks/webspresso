@@ -35,7 +35,8 @@ async function authenticateRequest(req, res, authManager) {
       req.jwtPayload = payload;
       if (payload.id) {
         const user = await authManager.findUserById(payload.id);
-        req.user = user || payload;
+        const hasStore = Boolean(authManager.db || authManager.userRepository);
+        req.user = user || (hasStore ? null : payload);
       } else {
         req.user = payload;
       }

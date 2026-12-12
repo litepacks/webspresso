@@ -251,7 +251,6 @@ function createContentService(db, options = {}) {
 
     const entry = await EntryRepo().findOne(where);
     if (!entry) {
-      cache.set(key, null);
       return null;
     }
 

@@ -46,6 +46,14 @@ function recaptchaV2WidgetHtml(opts = {}) {
  * @param {string} [opts.inputName=g-recaptcha-response]
  * @returns {string}
  */
+function serializeJsString(s) {
+  return JSON.stringify(String(s))
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 function recaptchaV3ExecuteScript(opts = {}) {
   const { siteKey, action, inputId = 'recaptcha-token', inputName = 'g-recaptcha-response' } = opts;
   if (!siteKey || !action) {
@@ -57,11 +65,11 @@ function recaptchaV3ExecuteScript(opts = {}) {
   const script = [
     '<script>',
     '(function(){',
-    "function setToken(t){var el=document.getElementById('" + id + "');if(el)el.value=t;}",
+    'function setToken(t){var el=document.getElementById(' + serializeJsString(inputId) + ');if(el)el.value=t;}',
     'function run(){',
     "if(!window.grecaptcha||!grecaptcha.execute){setTimeout(run,100);return;}",
     'grecaptcha.ready(function(){',
-    "grecaptcha.execute('" + escapeJsInline(siteKey) + "',{action:'" + escapeJsInline(action) + "'})",
+    'grecaptcha.execute(' + serializeJsString(siteKey) + ',{action:' + serializeJsString(action) + '})',
     '.then(setToken).catch(function(){});',
     '});',
     '}',

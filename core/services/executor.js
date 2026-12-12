@@ -434,11 +434,12 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
     const invokeOperation = () => {
       if (timeoutMs && timeoutMs > 0) {
         let timerId;
+        const attemptContext = Object.create(executionContext);
         const controller = (!executionContext.signal && typeof AbortController !== 'undefined')
           ? new AbortController()
           : null;
         if (controller && !executionContext.signal) {
-          executionContext.signal = controller.signal;
+          attemptContext.signal = controller.signal;
         }
         // Internal signal, independent of any caller-provided ctx.signal, used to roll back transactions
         const timeoutController = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -462,7 +463,7 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
           }
         });
 
-        const handlerPromise = executeHandler(executionContext, timeoutController && timeoutController.signal);
+        const handlerPromise = executeHandler(attemptContext, timeoutController && timeoutController.signal);
         if (handlerPromise && typeof handlerPromise.catch === 'function') {
           handlerPromise.catch(() => {});
         }

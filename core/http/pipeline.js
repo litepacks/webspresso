@@ -263,17 +263,19 @@ async function executeApiPipeline(params) {
       : (descriptor._routeDir = descriptor.file ? path.dirname(descriptor.file) : '');
 
     if (descriptor.file && pagesDir) {
+      let cascadingMw = [];
       try {
         const absPagesDir = path.resolve(pagesDir);
         const relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
         if (relFile && !relFile.startsWith('..')) {
-          const cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
-          if (cascadingMw.length > 0) {
-            await runMiddlewares(cascadingMw, req, res);
-            if (res && (res.headersSent || res.writableEnded || res.finished)) return;
-          }
+          cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
         }
       } catch (_e) { /* ignore cascading resolution failure for virtual/module routes */ }
+
+      if (cascadingMw.length > 0) {
+        await runMiddlewares(cascadingMw, req, res);
+        if (res && (res.headersSent || res.writableEnded || res.finished)) return;
+      }
     }
 
     if (middlewares.length > 0) {
@@ -613,17 +615,19 @@ async function executePagePipeline(params) {
     return await runWithContext(pageCtx, async () => {
       // 3.0. Cascading folder middlewares (_middleware.js)
       if (descriptor.file && pagesDir) {
+        let cascadingMw = [];
         try {
           const absPagesDir = path.resolve(pagesDir);
           const relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
           if (relFile && !relFile.startsWith('..')) {
-            const cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
-            if (cascadingMw.length > 0) {
-              await runMiddlewares(cascadingMw, req, res);
-              if (res && (res.headersSent || res.writableEnded || res.finished)) return;
-            }
+            cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
           }
         } catch (_e) { /* ignore cascading resolution failure for virtual/module routes */ }
+
+        if (cascadingMw.length > 0) {
+          await runMiddlewares(cascadingMw, req, res);
+          if (res && (res.headersSent || res.writableEnded || res.finished)) return;
+        }
       }
 
       // 3.1. Middlewares
@@ -631,6 +635,11 @@ async function executePagePipeline(params) {
         await runMiddlewares(middlewares, req, res);
         if (res && (res.headersSent || res.writableEnded || res.finished)) return;
       }
+
+      // Sync auth/session state populated by cascading or route middlewares
+      pageCtx.user = req.user;
+      pageCtx.auth = req.auth;
+      pageCtx.session = req.session;
 
       // 4. Early Hints
       const earlyHintsOpt = pageDef.earlyHints !== undefined

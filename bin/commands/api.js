@@ -67,8 +67,7 @@ function parseRouteAndMethod(rawInput, optionMethod) {
 function generateCrudFiles(apiDir, route, modelName, middlewareStr) {
   const cleanRoute = route.replace(/^\/+|\/+$/g, '');
   const baseDir = path.join(apiDir, cleanRoute);
-  const detailDir = path.join(baseDir, '[id]');
-  fs.mkdirSync(detailDir, { recursive: true });
+  fs.mkdirSync(baseDir, { recursive: true });
 
   const files = [
     {
@@ -116,7 +115,7 @@ module.exports = defineApi({
 `,
     },
     {
-      path: path.join(detailDir, '[id].get.js'),
+      path: path.join(baseDir, '[id].get.js'),
       label: `GET /api/${cleanRoute}/:id (Detail)`,
       content: `'use strict';
 
@@ -140,7 +139,7 @@ module.exports = defineApi({
 `,
     },
     {
-      path: path.join(detailDir, '[id].patch.js'),
+      path: path.join(baseDir, '[id].patch.js'),
       label: `PATCH /api/${cleanRoute}/:id (Update)`,
       content: `'use strict';
 
@@ -165,7 +164,7 @@ module.exports = defineApi({
 `,
     },
     {
-      path: path.join(detailDir, '[id].delete.js'),
+      path: path.join(baseDir, '[id].delete.js'),
       label: `DELETE /api/${cleanRoute}/:id (Delete)`,
       content: `'use strict';
 

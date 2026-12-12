@@ -364,7 +364,11 @@ function registerCommand(program) {
     .option('-f, --force', 'Overwrite existing files')
     .action((opts) => {
       console.log(`\n⚡ Scaffolding Database Migration Job for [${opts.platform}]...`);
-      const files = runAddMigrationJob(process.cwd(), opts);
+      const files = runAddMigrationJob(process.cwd(), {
+        ...opts,
+        appName: opts.appName || opts.app,
+        cloudSql: opts.cloudSql || opts.cloudsql,
+      });
 
       for (const f of files) {
         if (f.skipped) {

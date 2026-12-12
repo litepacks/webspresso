@@ -1276,18 +1276,43 @@ class AuthManager extends EventEmitter {
       this._revokedRefreshJtis = new Map();
     }
     const now = Date.now();
+    const rotate = options.rotate ?? true;
+    const expiresAtMs = typeof payload.exp === 'number'
+      ? payload.exp * 1000
+      : now + 30 * 24 * 60 * 60 * 1000;
+
+    // Claim jti BEFORE awaiting findUserById to prevent TOCTOU concurrent replay
     if (payload.jti) {
       if (revocationStore && typeof revocationStore.has === 'function') {
         const isRevoked = await revocationStore.has(payload.jti);
         if (isRevoked) {
           throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
         }
-      } else if (this._revokedRefreshJtis.has(payload.jti)) {
-        const expMs = this._revokedRefreshJtis.get(payload.jti);
-        if (expMs > now) {
-          throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
+        if (rotate && typeof revocationStore.add === 'function') {
+          await revocationStore.add(payload.jti, expiresAtMs);
         }
-        this._revokedRefreshJtis.delete(payload.jti);
+      } else {
+        if (this._revokedRefreshJtis.has(payload.jti)) {
+          const expMs = this._revokedRefreshJtis.get(payload.jti);
+          if (expMs > now) {
+            throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
+          }
+          this._revokedRefreshJtis.delete(payload.jti);
+        }
+        if (rotate) {
+          // Prune expired entries and enforce bounded cap (LRU eviction) to prevent unbounded memory growth
+          if (this._revokedRefreshJtis.size >= 5000) {
+            for (const [k, expMs] of this._revokedRefreshJtis.entries()) {
+              if (expMs <= now) this._revokedRefreshJtis.delete(k);
+            }
+            while (this._revokedRefreshJtis.size >= 5000) {
+              const oldestKey = this._revokedRefreshJtis.keys().next().value;
+              if (oldestKey === undefined) break;
+              this._revokedRefreshJtis.delete(oldestKey);
+            }
+          }
+          this._revokedRefreshJtis.set(payload.jti, expiresAtMs);
+        }
       }
     }
 
@@ -1297,23 +1322,6 @@ class AuthManager extends EventEmitter {
     }
 
     const accessToken = this.generateUserToken(user, options.accessOptions);
-    const rotate = options.rotate ?? true;
-    if (rotate && payload.jti) {
-      const expiresAtMs = typeof payload.exp === 'number'
-        ? payload.exp * 1000
-        : now + 30 * 24 * 60 * 60 * 1000;
-      if (revocationStore && typeof revocationStore.add === 'function') {
-        await revocationStore.add(payload.jti, expiresAtMs);
-      } else {
-        // Prune expired entries when map grows to keep memory bounded
-        if (this._revokedRefreshJtis.size >= 5000) {
-          for (const [k, expMs] of this._revokedRefreshJtis.entries()) {
-            if (expMs <= now) this._revokedRefreshJtis.delete(k);
-          }
-        }
-        this._revokedRefreshJtis.set(payload.jti, expiresAtMs);
-      }
-    }
     const newRefreshToken = rotate ? this.generateRefreshToken(user, options.refreshOptions) : refreshToken;
 
     return {

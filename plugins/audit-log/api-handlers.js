@@ -28,7 +28,12 @@ function createAuditLogHandlers(options) {
     }
     const actorId = query.actorId || query.actor_id;
     if (actorId !== undefined && actorId !== null && String(actorId).trim() !== '') {
-      qb.where('actor_id', Number(actorId));
+      const parsedActorId = Number(actorId);
+      if (Number.isInteger(parsedActorId)) {
+        qb.where('actor_id', parsedActorId);
+      } else {
+        qb.whereRaw('1 = 0');
+      }
     }
     const actorEmail = query.actorEmail || query.actor_email;
     if (actorEmail) {
@@ -94,12 +99,14 @@ function createAuditLogHandlers(options) {
         return res.status(400).json({ error: 'model and id are required to fetch timeline' });
       }
 
+      const maxTimelineRows = Math.min(500, Math.max(1, parseInt(req.query?.limit, 10) || 500));
       const rows = await knex(tableName)
         .where({
           resource_model: String(model),
           resource_id: String(recordId),
         })
-        .orderBy('created_at', 'asc');
+        .orderBy('created_at', 'asc')
+        .limit(maxTimelineRows);
 
       const totalChanges = rows.length;
       const createdEvent = rows.find((r) => r.action === 'create') || null;

@@ -115,13 +115,19 @@ function registerCommand(program) {
         pm = detectPackageManager(cwd);
       }
 
-      const args = buildInstallArgs(pm, options.tag, found.saveDev);
+      const tag = String(options.tag || 'latest').trim();
+      if (!/^[a-zA-Z0-9._-]+$/.test(tag)) {
+        console.error('❌ Invalid --tag value. Allowed characters: letters, digits, ".", "_", "-".');
+        process.exit(1);
+      }
+
+      const args = buildInstallArgs(pm, tag, found.saveDev);
       const cmd = `${pm} ${args.join(' ')}`;
 
       console.log('\nWebspresso upgrade');
       console.log('==================\n');
       console.log(`  Package manager: ${pm}`);
-      console.log(`  Target:          ${PKG_NAME}@${options.tag}`);
+      console.log(`  Target:          ${PKG_NAME}@${tag}`);
       console.log(`  Save as:         ${found.saveDev ? 'devDependency' : 'dependency'}`);
       console.log(`  Current range:   ${found.specifier}\n`);
 
@@ -131,7 +137,8 @@ function registerCommand(program) {
       }
 
       try {
-        execSync(cmd, { stdio: 'inherit', cwd, shell: true });
+        const { execFileSync } = require('child_process');
+        execFileSync(pm, args, { stdio: 'inherit', cwd, shell: false });
         console.log(
           '\n✅ Upgrade finished. If you use native addons (better-sqlite3, bcrypt, sharp), run:\n' +
             '   npm run rebuild:native\n' +

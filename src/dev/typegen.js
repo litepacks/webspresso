@@ -254,8 +254,10 @@ function collectModelMetadata(modelsDir) {
       for (const file of files) {
         if (file.endsWith('.js') && !file.startsWith('_') && !file.startsWith('.')) {
           const filePath = path.join(modelsDir, file);
+          const resolvedModelPath = path.resolve(filePath);
           try {
-            require(path.resolve(filePath));
+            delete require.cache[resolvedModelPath];
+            require(resolvedModelPath);
           } catch {
             // ignore if requires database connection
           }
@@ -351,8 +353,10 @@ function scanServicesDir(dir, baseDir = dir) {
       let inputTsType = 'unknown';
       let hasSchema = false;
 
+      const resolvedServicePath = path.resolve(fullPath);
       try {
-        const mod = require(path.resolve(fullPath));
+        delete require.cache[resolvedServicePath];
+        const mod = require(resolvedServicePath);
         const def = mod && mod.default ? mod.default : mod;
         let schema = def && def.schema;
         if (typeof schema === 'function') {

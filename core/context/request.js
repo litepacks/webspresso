@@ -66,19 +66,33 @@ function useDb() {
   return store?.db || store?.req?.db || null;
 }
 
+function resolveUserFromAuth(authObj) {
+  if (!authObj) return null;
+  if (typeof authObj.user === 'function') {
+    return authObj.user() || null;
+  }
+  if (authObj.user !== undefined) {
+    return authObj.user || null;
+  }
+  // If authObj is a plain user-like principal (not a RequestAuth helper with login/logout methods)
+  if (typeof authObj.login === 'function' || typeof authObj.logout === 'function' || typeof authObj.check === 'function') {
+    return null;
+  }
+  return authObj;
+}
+
 /**
  * Hook to access the ambient authenticated user / principal
  * @returns {Object|null} User / Auth object or null
  */
 function useAuth() {
   const store = requestContextStorage.getStore();
+  if (!store) return null;
   return (
-    store?.user ||
-    store?.auth?.user ||
-    store?.auth ||
-    store?.req?.user ||
-    store?.req?.auth?.user ||
-    store?.req?.auth ||
+    store.user ||
+    resolveUserFromAuth(store.auth) ||
+    store.req?.user ||
+    resolveUserFromAuth(store.req?.auth) ||
     null
   );
 }

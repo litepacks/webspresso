@@ -20,12 +20,12 @@ function registerCommand(program) {
       const knex = await createDbInstance(config, options.env);
       
       try {
-        const migrationConfig = {
-          ...(config.migrations || {}),
-          ...(options.all ? { all: true } : {}),
-        };
+        const envConfig = (config && config[options.env] && typeof config[options.env] === 'object')
+          ? config[options.env]
+          : config;
+        const migrationConfig = (envConfig && envConfig.migrations) || config.migrations || {};
         
-        const [batch, migrations] = await knex.migrate.rollback(migrationConfig);
+        const [batch, migrations] = await knex.migrate.rollback(migrationConfig, Boolean(options.all));
         
         if (migrations.length === 0) {
           console.log('✅ Nothing to rollback.\n');
