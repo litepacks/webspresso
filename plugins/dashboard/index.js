@@ -106,7 +106,7 @@ function generateDashboardHtml(data) {
 <body>
   <div id="app"></div>
   <script>
-    window.__DASHBOARD_DATA__ = ${JSON.stringify(data)};
+    window.__DASHBOARD_DATA__ = ${JSON.stringify(data).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')};
   </script>
   <script>${appScript}</script>
 </body>

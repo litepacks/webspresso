@@ -393,7 +393,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
 
     if (cacheLayer && cacheLayer.strategyFor(model)) {
       const strat = cacheLayer.strategyFor(model);
-      const fingerprint = cacheLayer.findAllFingerprint(model, scopeContext, select || []);
+      const fingerprint = cacheLayer.findAllFingerprint(model, scopeContext, select || [], withs);
       const tags = cacheLayer.buildReadTags(model, strat, 'collection', null);
       return cacheLayer.wrapRead(model, getActiveKnex(), scopeContext, fingerprint, tags, loadFromDb, () => true);
     }
@@ -726,6 +726,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
         let insertData = applyInsertModifiers(validatedData, scopeContext, model);
         insertData = applyUpdateModifiers(insertData, model);
         insertData = await applyInsertRls(insertData, scopeContext, model);
+        await checkUpdateRls(insertData, scopeContext, model);
 
         if (hasJson) {
           insertData = serializeJsonFields(insertData, jsonColumns);
@@ -734,12 +735,23 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
         preparedRows.push(insertData);
       }
 
+      const immutableOwnershipCols = new Set();
+      if (!scopeContext?.rlsDisabled && model.rls && typeof model.rls === 'object') {
+        if (model.rls.userColumn) immutableOwnershipCols.add(model.rls.userColumn);
+        if (model.rls.tenantColumn) immutableOwnershipCols.add(model.rls.tenantColumn);
+      }
+      if (model.scopes?.tenant && scopeContext?.tenantId !== undefined) {
+        immutableOwnershipCols.add(model.scopes.tenant);
+      }
+
       let mergeCols = customUpdateCols;
       if (!mergeCols) {
         const sampleKeys = Object.keys(preparedRows[0] || {});
         mergeCols = sampleKeys.filter(
-          (k) => !targetCols.includes(k) && k !== 'created_at' && k !== 'createdAt'
+          (k) => !targetCols.includes(k) && k !== 'created_at' && k !== 'createdAt' && !immutableOwnershipCols.has(k)
         );
+      } else if (Array.isArray(mergeCols) && immutableOwnershipCols.size > 0) {
+        mergeCols = mergeCols.filter((k) => !immutableOwnershipCols.has(k));
       }
 
       const sampleCols = Object.keys(preparedRows[0] || {}).length;
@@ -1007,15 +1019,19 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       if (scopeContext && scopeContext.tenantId !== undefined && relatedModel.scopes.tenant) {
         childQuery = childQuery.where(relatedModel.scopes.tenant, scopeContext.tenantId);
       }
+      childQuery = applyRlsScope(childQuery, scopeContext, relatedModel, 'delete');
 
       const children = await childQuery.select('*');
       if (!children || children.length === 0) continue;
 
       const childIds = children.map(c => c[relatedModel.primaryKey]);
-
-      await activeKnex(relatedModel.table)
-        .whereIn(relatedModel.primaryKey, childIds)
-        .update(getSoftDeleteData(deletedAt, relatedModel));
+      const idChunks = chunkArray(childIds, calculateSafeChunkSize(activeKnex, 1));
+      const softDelPayload = getSoftDeleteData(deletedAt, relatedModel);
+      for (const idChunk of idChunks) {
+        await activeKnex(relatedModel.table)
+          .whereIn(relatedModel.primaryKey, idChunk)
+          .update(softDelPayload);
+      }
 
       if (cacheLayer) {
         cacheLayer.invalidateModelAll(relatedModel);
@@ -1078,6 +1094,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       if (scopeContext && scopeContext.tenantId !== undefined && relatedModel.scopes.tenant) {
         childQuery = childQuery.where(relatedModel.scopes.tenant, scopeContext.tenantId);
       }
+      childQuery = applyRlsScope(childQuery, scopeContext, relatedModel, 'delete');
 
       const children = await childQuery.select('*');
       if (!children || children.length === 0) continue;
@@ -1093,9 +1110,12 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       }
 
       const childIds = children.map(c => c[relatedModel.primaryKey]);
-      await activeKnex(relatedModel.table)
-        .whereIn(relatedModel.primaryKey, childIds)
-        .delete();
+      const idChunks = chunkArray(childIds, calculateSafeChunkSize(activeKnex, 1));
+      for (const idChunk of idChunks) {
+        await activeKnex(relatedModel.table)
+          .whereIn(relatedModel.primaryKey, idChunk)
+          .delete();
+      }
 
       if (cacheLayer) {
         cacheLayer.invalidateModelAll(relatedModel);
@@ -1152,6 +1172,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       if (scopeContext && scopeContext.tenantId !== undefined && relatedModel.scopes.tenant) {
         childQuery = childQuery.where(relatedModel.scopes.tenant, scopeContext.tenantId);
       }
+      childQuery = applyRlsScope(childQuery, scopeContext, relatedModel, 'update');
 
       // Selective restore by matching deletion timestamp
       if (!options.allChildren && parentDeletedAt != null) {
@@ -1172,9 +1193,13 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       }
 
       const childIds = children.map(c => c[relatedModel.primaryKey]);
-      await activeKnex(relatedModel.table)
-        .whereIn(relatedModel.primaryKey, childIds)
-        .update(getRestoreData(relatedModel));
+      const idChunks = chunkArray(childIds, calculateSafeChunkSize(activeKnex, 1));
+      const restorePayload = getRestoreData(relatedModel);
+      for (const idChunk of idChunks) {
+        await activeKnex(relatedModel.table)
+          .whereIn(relatedModel.primaryKey, idChunk)
+          .update(restorePayload);
+      }
 
       if (cacheLayer) {
         cacheLayer.invalidateModelAll(relatedModel);
@@ -1198,10 +1223,13 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
   async function del(id, options = {}) {
     const ctx = createEventContext(model.name, 'delete', getHookTrx());
     
-    // Get the record before deletion for hooks and cascading
-    const record = await findById(id);
+    // Get the record using 'delete' action scope so RLS delete policy is enforced BEFORE hooks & cascading
+    const record = await baseQuery('delete').where(model.primaryKey, id).first();
     if (!record) {
       return false;
+    }
+    if (hasJson) {
+      deserializeJsonFields(record, jsonColumns);
     }
 
     // Emit beforeDelete

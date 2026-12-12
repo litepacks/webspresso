@@ -22,8 +22,13 @@ function resolveRedirectUri(req, providerName, providerConfig, pathPrefix) {
     return providerConfig.redirectUri;
   }
 
-  const proto = req.headers['x-forwarded-proto'] || (req.connection?.encrypted ? 'https' : req.protocol) || 'http';
-  const host = req.headers['x-forwarded-host'] || req.headers.host;
+  const trustProxy = Boolean(req.app && typeof req.app.get === 'function' && req.app.get('trust proxy'));
+  const rawForwardedProto = trustProxy ? req.headers['x-forwarded-proto'] : null;
+  const forwardedProto = rawForwardedProto ? String(rawForwardedProto).split(',')[0].trim() : null;
+  const proto = forwardedProto || (req.connection?.encrypted ? 'https' : req.protocol) || 'http';
+  const rawForwardedHost = trustProxy ? req.headers['x-forwarded-host'] : null;
+  const forwardedHost = rawForwardedHost ? String(rawForwardedHost).split(',')[0].trim() : null;
+  const host = forwardedHost || req.headers.host;
   const cleanPrefix = pathPrefix.startsWith('/') ? pathPrefix : `/${pathPrefix}`;
   return `${proto}://${host}${cleanPrefix}/${providerName}/callback`;
 }
@@ -280,6 +285,27 @@ function oauthPlugin(options = {}) {
 
       const cleanPrefix = pathPrefix.startsWith('/') ? pathPrefix : `/${pathPrefix}`;
 
+      const OAUTH_NONCE_COOKIE = '__ws_oauth_nonce';
+      const crypto = require('crypto');
+      const { safeCompare } = require('../../core/utils/crypto');
+
+      function readCookieValue(req, name) {
+        if (req.cookies && typeof req.cookies[name] === 'string') {
+          return req.cookies[name];
+        }
+        const header = req.headers?.cookie;
+        if (typeof header !== 'string') return null;
+        for (const part of header.split(';')) {
+          const eqIdx = part.indexOf('=');
+          if (eqIdx === -1) continue;
+          const k = part.slice(0, eqIdx).trim();
+          if (k === name) {
+            return decodeURIComponent(part.slice(eqIdx + 1).trim());
+          }
+        }
+        return null;
+      }
+
       // Initiation Route: GET /auth/:provider
       ctx.addRoute('get', `${cleanPrefix}/:provider`, async (req, res, next) => {
         const providerName = req.params.provider;
@@ -293,10 +319,23 @@ function oauthPlugin(options = {}) {
 
           const returnTo = safeReturnTo(req.query.returnTo || req.query.redirect);
           const extraState = req.query.state ? { customState: req.query.state } : {};
+          const csrfNonce = crypto.randomBytes(16).toString('hex');
           const stateData = {
             returnTo,
+            _nonce: csrfNonce,
             ...extraState,
           };
+
+          if (typeof res.cookie === 'function') {
+            const isSecure = Boolean(req.secure || process.env.NODE_ENV === 'production');
+            res.cookie(OAUTH_NONCE_COOKIE, csrfNonce, {
+              httpOnly: true,
+              sameSite: 'lax',
+              secure: isSecure,
+              maxAge: 10 * 60 * 1000,
+              path: cleanPrefix,
+            });
+          }
 
           const scopes = req.query.scope ? req.query.scope.split(/[\s,]+/) : undefined;
 
@@ -349,6 +388,17 @@ function oauthPlugin(options = {}) {
             state,
             redirectUri,
           });
+
+          // Verify browser-bound CSRF nonce when state was created by initiation route
+          if (result.state && result.state._nonce) {
+            const cookieNonce = readCookieValue(req, OAUTH_NONCE_COOKIE);
+            if (typeof res.clearCookie === 'function') {
+              res.clearCookie(OAUTH_NONCE_COOKIE, { path: cleanPrefix });
+            }
+            if (!cookieNonce || !safeCompare(String(cookieNonce), String(result.state._nonce))) {
+              throw new OAuthError('OAuth CSRF state mismatch', 'CSRF_MISMATCH');
+            }
+          }
 
           return handleSuccess(result, req, res, next);
         } catch (err) {

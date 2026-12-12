@@ -136,19 +136,30 @@ function createStudioApp(options = {}) {
       res.flushHeaders();
     }
 
+    let closed = false;
+    let timer = null;
+    req.on('close', () => {
+      closed = true;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    });
+
     const sendData = async () => {
+      if (closed || res.writableEnded || res.destroyed) return;
       try {
         const snapshot = await getTelemetrySnapshot(knex, options);
-        res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+        if (!closed && !res.writableEnded && !res.destroyed) {
+          res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+        }
       } catch (_) {}
     };
 
     await sendData();
-    const timer = setInterval(sendData, 1500);
-
-    req.on('close', () => {
-      clearInterval(timer);
-    });
+    if (!closed && !res.writableEnded && !res.destroyed) {
+      timer = setInterval(sendData, 1500);
+    }
   });
 
   // Circuit Breaker reset action

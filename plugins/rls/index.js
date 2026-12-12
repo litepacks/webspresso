@@ -57,61 +57,53 @@ function createRlsMiddleware(options = {}) {
   return (req, res, next) => {
     if (!enabled) return next();
 
-    const user = typeof getUser === 'function' ? getUser(req) : null;
-    const tenantId = typeof getTenantId === 'function' ? getTenantId(req, user) : null;
+    const resolveRlsContext = (customContext = {}) => {
+      const user = typeof getUser === 'function' ? getUser(req) : null;
+      const tenantId = typeof getTenantId === 'function' ? getTenantId(req, user) : null;
 
-    // Check if user has global bypass role
-    let isBypassed = false;
-    if (user && bypassRoles) {
-      if (typeof bypassRoles === 'function') {
-        isBypassed = Boolean(bypassRoles(user, req));
-      } else if (Array.isArray(bypassRoles)) {
-        const uRole = user.role || user.roleName || user.type;
-        const uRoles = Array.isArray(user.roles) ? user.roles : (uRole ? [uRole] : []);
-        isBypassed = bypassRoles.some((r) => uRoles.includes(r));
+      let isBypassed = false;
+      if (user && bypassRoles) {
+        if (typeof bypassRoles === 'function') {
+          isBypassed = Boolean(bypassRoles(user, req));
+        } else if (Array.isArray(bypassRoles)) {
+          const uRole = user.role || user.roleName || user.type;
+          const uRoles = Array.isArray(user.roles) ? user.roles : (uRole ? [uRole] : []);
+          isBypassed = bypassRoles.some((r) => uRoles.includes(r));
+        }
       }
-    }
 
-    // Wrap req.db if it exists on the request
-    if (req.db && typeof req.db.getRepository === 'function' && !req.db._rlsWrapped) {
-      const origGetRepo = req.db.getRepository.bind(req.db);
-      const origQuery = req.db.query ? req.db.query.bind(req.db) : null;
-      const origCreateRepo = req.db.createRepository ? req.db.createRepository.bind(req.db) : null;
+      return {
+        user,
+        tenantId: customContext.tenantId !== undefined ? customContext.tenantId : tenantId,
+        rlsDisabled: isBypassed || customContext.rlsDisabled === true,
+        ...customContext,
+      };
+    };
 
-      const reqDb = Object.create(req.db);
+    // Wrap req.db (using base db if already wrapped so route-level RLS overrides global options cleanly)
+    if (req.db && typeof req.db.getRepository === 'function') {
+      const baseDb = req.db._rlsBaseDb || req.db;
+      const origGetRepo = baseDb.getRepository.bind(baseDb);
+      const origQuery = baseDb.query ? baseDb.query.bind(baseDb) : null;
+      const origCreateRepo = baseDb.createRepository ? baseDb.createRepository.bind(baseDb) : null;
+
+      const reqDb = Object.create(baseDb);
       reqDb._rlsWrapped = true;
+      reqDb._rlsBaseDb = baseDb;
 
       reqDb.getRepository = (modelName, customContext = {}) => {
-        const ctx = {
-          user,
-          tenantId: customContext.tenantId !== undefined ? customContext.tenantId : tenantId,
-          rlsDisabled: isBypassed || customContext.rlsDisabled === true,
-          ...customContext,
-        };
-        return origGetRepo(modelName, ctx);
+        return origGetRepo(modelName, resolveRlsContext(customContext));
       };
 
       if (origCreateRepo) {
         reqDb.createRepository = (model, customContext = {}) => {
-          const ctx = {
-            user,
-            tenantId: customContext.tenantId !== undefined ? customContext.tenantId : tenantId,
-            rlsDisabled: isBypassed || customContext.rlsDisabled === true,
-            ...customContext,
-          };
-          return origCreateRepo(model, ctx);
+          return origCreateRepo(model, resolveRlsContext(customContext));
         };
       }
 
       if (origQuery) {
         reqDb.query = (modelName, customContext = {}) => {
-          const ctx = {
-            user,
-            tenantId: customContext.tenantId !== undefined ? customContext.tenantId : tenantId,
-            rlsDisabled: isBypassed || customContext.rlsDisabled === true,
-            ...customContext,
-          };
-          return origQuery(modelName, ctx);
+          return origQuery(modelName, resolveRlsContext(customContext));
         };
       }
 

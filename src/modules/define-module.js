@@ -78,16 +78,16 @@ function defineModule(config = {}) {
           }
         }
 
-        // 3. Run onInit lifecycle hook if provided
-        if (typeof onInit === 'function') {
-          onInit(ctx);
-        }
-
-        // 4. Register onDestroy hook with ShutdownManager if provided
+        // 3. Register onDestroy hook with ShutdownManager before running onInit
         if (typeof onDestroy === 'function' && ctx.shutdownManager) {
           ctx.shutdownManager.registerDisposer(onDestroy, {
             name: `module:${name}`,
           });
+        }
+
+        // 4. Run onInit lifecycle hook (return Promise if async so PluginManager awaits & handles errors)
+        if (typeof onInit === 'function') {
+          return onInit(ctx);
         }
       },
     };

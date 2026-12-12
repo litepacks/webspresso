@@ -289,10 +289,11 @@ class OrmCacheLayer {
    * @param {import('../types').ScopeContext} scopeContext
    * @param {string[]} [select]
    */
-  findAllFingerprint(model, scopeContext, select = []) {
+  findAllFingerprint(model, scopeContext, select = [], withs = []) {
     return hashKey(model, scopeContext, {
       op: 'findAll',
       select: [...select].sort(),
+      withs: [...withs].sort(),
     });
   }
 

@@ -145,7 +145,7 @@ class CloudLogger {
         break;
       case 'pretty':
       default:
-        formatted = formatPretty(entry);
+        formatted = formatPretty(entry, formatOpts);
         break;
     }
 

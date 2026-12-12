@@ -214,7 +214,8 @@ function formatJson(entry, options = {}) {
  * @param {Object} entry
  * @returns {string}
  */
-function formatPretty(entry) {
+function formatPretty(entry, options = {}) {
+  const { safeJsonStringify } = require('../utils/json');
   const {
     level = 'info',
     message = '',
@@ -248,7 +249,8 @@ function formatPretty(entry) {
   }
 
   const hasMeta = Object.keys(meta).length > 0;
-  const metaStr = hasMeta ? ` ${colors.dim}${JSON.stringify(meta)}${colors.reset}` : '';
+  const safeMeta = hasMeta ? redactSensitive(meta, options.redact) : null;
+  const metaStr = hasMeta ? ` ${colors.dim}${safeJsonStringify(safeMeta)}${colors.reset}` : '';
 
   return `${colors.dim}${timeStr}${colors.reset} ${badge} ${message}${metaStr}`;
 }

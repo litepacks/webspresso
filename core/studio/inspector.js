@@ -133,11 +133,19 @@ async function getTableSchema(knex, tableName) {
  * @param {Object} [options]
  * @returns {Promise<{ rows: Array<any>, total: number, page: number, limit: number, totalPages: number }>}
  */
+function assertSafeIdentifier(value, label) {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9_]+$/.test(value)) {
+    throw new Error(`Invalid ${label}: "${String(value)}"`);
+  }
+  return value;
+}
+
 async function getTableRows(knex, tableName, options = {}) {
+  assertSafeIdentifier(tableName, 'table name');
   const page = Math.max(1, parseInt(options.page, 10) || 1);
   const limit = Math.max(1, Math.min(100, parseInt(options.limit, 10) || 25));
   const offset = (page - 1) * limit;
-  const sort = options.sort;
+  const sort = options.sort ? assertSafeIdentifier(options.sort, 'sort column') : null;
   const order = options.order === 'desc' ? 'desc' : 'asc';
   const search = options.search ? String(options.search).trim() : '';
 
@@ -189,6 +197,7 @@ async function getTableRows(knex, tableName, options = {}) {
  * @returns {Promise<any>}
  */
 async function insertRow(knex, tableName, data) {
+  assertSafeIdentifier(tableName, 'table name');
   const res = await knex(tableName).insert(data);
   return { success: true, result: res };
 }
@@ -203,6 +212,8 @@ async function insertRow(knex, tableName, data) {
  * @returns {Promise<any>}
  */
 async function updateRow(knex, tableName, id, data, pkField = 'id') {
+  assertSafeIdentifier(tableName, 'table name');
+  assertSafeIdentifier(pkField, 'primary key column');
   const count = await knex(tableName).where(pkField, id).update(data);
   return { success: true, updated: count };
 }
@@ -216,6 +227,8 @@ async function updateRow(knex, tableName, id, data, pkField = 'id') {
  * @returns {Promise<any>}
  */
 async function deleteRow(knex, tableName, id, pkField = 'id') {
+  assertSafeIdentifier(tableName, 'table name');
+  assertSafeIdentifier(pkField, 'primary key column');
   const count = await knex(tableName).where(pkField, id).delete();
   return { success: true, deleted: count };
 }

@@ -22,9 +22,9 @@ const { stripTrailingSlash } = require('../core/utils/url');
  */
 function buildSwaggerUiHtml(specUrl, options = {}) {
   const title = escapeHtml(options.title || 'API Documentation');
-  const docExpansion = JSON.stringify(options.docExpansion || 'list');
+  const docExpansion = JSON.stringify(options.docExpansion || 'list').replace(/</g, '\\u003c');
   const filter = JSON.stringify(options.filter !== false);
-  const urlJson = JSON.stringify(specUrl);
+  const urlJson = JSON.stringify(specUrl).replace(/</g, '\\u003c');
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -237,10 +237,18 @@ function swaggerPlugin(options = {}) {
         return;
       }
 
-      const forbid = (req, res) => {
-        if (authorize && !authorize(req)) {
-          res.status(403).json({ error: 'Forbidden' });
-          return true;
+      const forbid = async (req, res) => {
+        if (authorize) {
+          try {
+            const allowed = await authorize(req);
+            if (!allowed) {
+              res.status(403).json({ error: 'Forbidden' });
+              return true;
+            }
+          } catch (_) {
+            res.status(403).json({ error: 'Forbidden' });
+            return true;
+          }
         }
         return false;
       };
@@ -250,8 +258,8 @@ function swaggerPlugin(options = {}) {
       let cachedDoc = null;
 
       // 1. OpenAPI 3 JSON Endpoint
-      ctx.addRoute('get', jsonPath, (req, res) => {
-        if (forbid(req, res)) return;
+      ctx.addRoute('get', jsonPath, async (req, res) => {
+        if (await forbid(req, res)) return;
         try {
           if (cachedDoc && process.env.NODE_ENV === 'production') {
             return res.json(cachedDoc);
@@ -284,8 +292,8 @@ function swaggerPlugin(options = {}) {
       });
 
       // 2. Swagger UI Explicit Endpoint
-      ctx.addRoute('get', swaggerSubPath, (req, res) => {
-        if (forbid(req, res)) return;
+      ctx.addRoute('get', swaggerSubPath, async (req, res) => {
+        if (await forbid(req, res)) return;
         res.type('html').send(
           buildSwaggerUiHtml(jsonPath, {
             title: `${docTitle} - Swagger UI`,
@@ -295,8 +303,8 @@ function swaggerPlugin(options = {}) {
       });
 
       // 3. Scalar UI Explicit Endpoint
-      ctx.addRoute('get', scalarSubPath, (req, res) => {
-        if (forbid(req, res)) return;
+      ctx.addRoute('get', scalarSubPath, async (req, res) => {
+        if (await forbid(req, res)) return;
         res.type('html').send(
           buildScalarUiHtml(jsonPath, {
             title: `${docTitle} - Scalar API Reference`,
@@ -308,8 +316,8 @@ function swaggerPlugin(options = {}) {
       });
 
       // 4. Primary UI Endpoint (Swagger or Scalar based on options.ui)
-      ctx.addRoute('get', uiPath, (req, res) => {
-        if (forbid(req, res)) return;
+      ctx.addRoute('get', uiPath, async (req, res) => {
+        if (await forbid(req, res)) return;
         if (isScalarPrimary) {
           res.type('html').send(
             buildScalarUiHtml(jsonPath, {

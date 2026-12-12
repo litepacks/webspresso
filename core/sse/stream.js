@@ -385,9 +385,6 @@ class ServerSentEventsStream extends EventEmitter {
    */
   close() {
     if (this.isClosed) return;
-    this.isOpen = false;
-    this.isClosed = true;
-
     this._stopHeartbeat();
 
     try {

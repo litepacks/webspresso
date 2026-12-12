@@ -41,29 +41,30 @@ function copyDirRecursive(src, dest) {
  * @returns {string}
  */
 function urlToFilePath(urlPath, outDir, cleanUrls = true) {
-  const cleanPath = urlPath.replace(/[?#].*$/, '');
+  const root = path.resolve(outDir);
+  const cleanPath = String(urlPath || '').replace(/[?#].*$/, '');
 
+  let target;
   if (cleanPath === '/' || cleanPath === '') {
-    return path.join(outDir, 'index.html');
+    target = path.resolve(root, 'index.html');
+  } else if (cleanPath === '/404' || cleanPath === '/404.html') {
+    target = path.resolve(root, '404.html');
+  } else {
+    const rel = cleanPath.startsWith('/') ? cleanPath.slice(1) : cleanPath;
+    if (cleanUrls) {
+      target = path.resolve(root, rel, 'index.html');
+    } else if (rel.endsWith('.html')) {
+      target = path.resolve(root, rel);
+    } else {
+      target = path.resolve(root, `${rel}.html`);
+    }
   }
 
-  // Standalone 404 handler
-  if (cleanPath === '/404' || cleanPath === '/404.html') {
-    return path.join(outDir, '404.html');
+  if (target !== root && !target.startsWith(root + path.sep)) {
+    throw new Error(`Unsafe export path outside output directory: "${urlPath}"`);
   }
 
-  // Strip leading slash
-  const rel = cleanPath.startsWith('/') ? cleanPath.slice(1) : cleanPath;
-
-  if (cleanUrls) {
-    return path.join(outDir, rel, 'index.html');
-  }
-
-  if (rel.endsWith('.html')) {
-    return path.join(outDir, rel);
-  }
-
-  return path.join(outDir, `${rel}.html`);
+  return target;
 }
 
 /**

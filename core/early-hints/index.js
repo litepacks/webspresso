@@ -52,16 +52,26 @@ function inferAsType(url) {
  * @param {string|Object} item - URL string or link options object
  * @returns {string|null}
  */
+function sanitizeHeaderToken(value) {
+  const clean = String(value || '').trim();
+  return /^[a-z0-9-]+$/i.test(clean) ? clean : null;
+}
+
+function sanitizeQuotedParam(value) {
+  return String(value || '').replace(/[\r\n\u0000-\u001f"\\]/g, '').trim();
+}
+
 function formatLink(item) {
   if (!item) return null;
 
   // Already a serialized RFC 8288 Link header
   if (typeof item === 'string') {
-    const trimmed = item.trim();
+    const trimmed = item.replace(/[\r\n\u0000-\u001f]/g, '').trim();
     if (!trimmed) return null;
     if (trimmed.startsWith('<') && trimmed.includes('>')) {
       return trimmed;
     }
+    if (trimmed.includes('>')) return null;
     const deducedAs = inferAsType(trimmed);
     const parts = [`<${trimmed}>`, 'rel=preload'];
     if (deducedAs) {
@@ -76,13 +86,14 @@ function formatLink(item) {
   if (typeof item === 'object') {
     const rawUrl = item.url || item.href;
     if (!rawUrl || typeof rawUrl !== 'string') return null;
-    const url = rawUrl.trim();
-    if (!url) return null;
+    const url = rawUrl.replace(/[\r\n\u0000-\u001f]/g, '').trim();
+    if (!url || url.includes('>')) return null;
 
-    const rel = item.rel || 'preload';
+    const rel = sanitizeHeaderToken(item.rel || 'preload') || 'preload';
     const parts = [`<${url}>`, `rel=${rel}`];
 
-    const asType = item.as || (rel === 'preload' ? inferAsType(url) : null);
+    const rawAsType = item.as || (rel === 'preload' ? inferAsType(url) : null);
+    const asType = rawAsType ? sanitizeHeaderToken(rawAsType) : null;
     if (asType) {
       parts.push(`as=${asType}`);
     }
@@ -98,16 +109,19 @@ function formatLink(item) {
     }
 
     if (item.type) {
-      parts.push(`type="${item.type}"`);
+      const safeType = sanitizeQuotedParam(item.type);
+      if (safeType) parts.push(`type="${safeType}"`);
     }
 
     if (item.media) {
-      parts.push(`media="${item.media}"`);
+      const safeMedia = sanitizeQuotedParam(item.media);
+      if (safeMedia) parts.push(`media="${safeMedia}"`);
     }
 
     const fetchPriority = item.fetchPriority || item.fetchpriority;
     if (fetchPriority) {
-      parts.push(`fetchpriority=${fetchPriority}`);
+      const safePriority = sanitizeHeaderToken(fetchPriority);
+      if (safePriority) parts.push(`fetchpriority=${safePriority}`);
     }
 
     const noPush = item.noPush !== undefined ? item.noPush : item.nopush;

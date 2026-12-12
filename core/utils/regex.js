@@ -46,23 +46,23 @@ function globToRegExp(pattern, options = {}) {
   // 1. Fully escape all regex characters first
   let escaped = escapeRegExp(pattern);
 
-  // 2. Replace escaped wildcard sequences
+  // 2. Replace escaped wildcard sequences (collapse repeated * runs to prevent ReDoS)
   if (separator === '/') {
     // URL or path globbing
     escaped = escaped
-      .replace(/\\\*\\\*/g, '.*')
+      .replace(/(?:\\\*){2,}/g, '.*')
       .replace(/\\\*/g, '[^/]*')
       .replace(/\\\?/g, '.');
   } else if (separator === '.') {
     // Dot-notation event globbing (e.g. order.* or order.**)
     escaped = escaped
-      .replace(/\\\*\\\*/g, '.*')
+      .replace(/(?:\\\*){2,}/g, '.*')
       .replace(/\\\*/g, '[^.]+')
       .replace(/\\\?/g, '.');
   } else {
     // Flat wildcard matching
     escaped = escaped
-      .replace(/\\\*+/g, '.*')
+      .replace(/(?:\\\*)+/g, '.*')
       .replace(/\\\?/g, '.');
   }
 

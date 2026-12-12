@@ -10,8 +10,8 @@ const { stripTrailingSlash } = require('../core/utils/url');
  * Escape XML special characters
  */
 function escapeXml(str) {
-  if (!str) return '';
-  return str
+  if (str === null || str === undefined || str === '') return '';
+  return String(str)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -73,11 +73,11 @@ function generateSitemapXml(urls, options = {}) {
     xml += `    <loc>${escapeXml(url.loc)}</loc>\n`;
     
     if (url.lastmod) {
-      xml += `    <lastmod>${url.lastmod}</lastmod>\n`;
+      xml += `    <lastmod>${escapeXml(url.lastmod)}</lastmod>\n`;
     }
     
-    xml += `    <changefreq>${url.changefreq || defaultChangefreq}</changefreq>\n`;
-    xml += `    <priority>${url.priority || defaultPriority}</priority>\n`;
+    xml += `    <changefreq>${escapeXml(url.changefreq || defaultChangefreq)}</changefreq>\n`;
+    xml += `    <priority>${escapeXml(url.priority ?? defaultPriority)}</priority>\n`;
     
     // Add hreflang alternates for i18n
     if (url.alternates && url.alternates.length > 0) {
@@ -384,8 +384,9 @@ function sitemapPlugin(options = {}) {
      */
     onRoutesReady(ctx) {
       const dbInstance = db || ctx.options?.db;
+      let inFlightBuild = null;
       
-      // Register sitemap route (async handler for dynamic sources)
+      // Register sitemap route (async handler for dynamic sources with stampede deduplication)
       ctx.addRoute('get', '/sitemap.xml', async (req, res) => {
         try {
           // Check cache
@@ -394,20 +395,25 @@ function sitemapPlugin(options = {}) {
             res.type('application/xml');
             return res.send(cachedXml);
           }
-          
-          // Build URLs
-          const urls = await buildAllUrls(ctx.routes, dbInstance);
-          const xml = generateSitemapXml(urls, { 
-            hostname, 
-            defaultChangefreq: changefreq, 
-            defaultPriority: priority 
-          });
-          
-          // Cache results
-          cachedUrls = urls;
-          cachedXml = xml;
-          cacheTime = now;
-          
+
+          if (!inFlightBuild) {
+            inFlightBuild = (async () => {
+              const urls = await buildAllUrls(ctx.routes, dbInstance);
+              const xml = generateSitemapXml(urls, {
+                hostname,
+                defaultChangefreq: changefreq,
+                defaultPriority: priority,
+              });
+              cachedUrls = urls;
+              cachedXml = xml;
+              cacheTime = Date.now();
+              return xml;
+            })().finally(() => {
+              inFlightBuild = null;
+            });
+          }
+
+          const xml = await inFlightBuild;
           res.type('application/xml');
           res.send(xml);
         } catch (err) {

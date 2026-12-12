@@ -154,13 +154,26 @@ function schemaExplorerPlugin(options = {}) {
       const isDev = process.env.NODE_ENV !== 'production';
       const isRawEnabled = enabled !== undefined ? enabled : isDev;
 
+      const checkAuthorized = async (req, res) => {
+        if (!authorize) return true;
+        try {
+          const allowed = await authorize(req);
+          if (!allowed) {
+            res.status(403).json({ error: 'Forbidden' });
+            return false;
+          }
+          return true;
+        } catch (_) {
+          res.status(403).json({ error: 'Forbidden' });
+          return false;
+        }
+      };
+
       // 1. Raw API Endpoints (if enabled or dev mode)
       if (isRawEnabled) {
         // List all models with schema metadata
-        ctx.addRoute('get', path, (req, res) => {
-          if (authorize && !authorize(req)) {
-            return res.status(403).json({ error: 'Forbidden' });
-          }
+        ctx.addRoute('get', path, async (req, res) => {
+          if (!(await checkAuthorized(req, res))) return;
 
           const rawModels = serializeAllModels({ exclude, includeColumns, includeRelations, includeScopes });
           const relationships = extractAllRelationships(rawModels);
@@ -179,10 +192,8 @@ function schemaExplorerPlugin(options = {}) {
         });
 
         // OpenAPI/JSON Schema export (must be registered before :modelName route)
-        ctx.addRoute('get', `${path}/openapi`, (req, res) => {
-          if (authorize && !authorize(req)) {
-            return res.status(403).json({ error: 'Forbidden' });
-          }
+        ctx.addRoute('get', `${path}/openapi`, async (req, res) => {
+          if (!(await checkAuthorized(req, res))) return;
 
           const openApiSchemas = generateOrmOpenApiSchemas({ exclude });
 
@@ -199,10 +210,8 @@ function schemaExplorerPlugin(options = {}) {
         });
 
         // Mermaid ER Diagram export
-        ctx.addRoute('get', `${path}/mermaid`, (req, res) => {
-          if (authorize && !authorize(req)) {
-            return res.status(403).json({ error: 'Forbidden' });
-          }
+        ctx.addRoute('get', `${path}/mermaid`, async (req, res) => {
+          if (!(await checkAuthorized(req, res))) return;
 
           const rawModels = serializeAllModels({ exclude, includeColumns, includeRelations, includeScopes });
           const relationships = extractAllRelationships(rawModels);
@@ -216,10 +225,8 @@ function schemaExplorerPlugin(options = {}) {
         });
 
         // Get single model by name
-        ctx.addRoute('get', `${path}/:modelName`, (req, res) => {
-          if (authorize && !authorize(req)) {
-            return res.status(403).json({ error: 'Forbidden' });
-          }
+        ctx.addRoute('get', `${path}/:modelName`, async (req, res) => {
+          if (!(await checkAuthorized(req, res))) return;
 
           const { modelName } = req.params;
           const model = getModel(modelName);

@@ -510,9 +510,17 @@ function createDevReloadHub(config = {}) {
         return chunk;
       }
 
+      const hasContentLength = typeof res.getHeader === 'function' && res.getHeader('Content-Length') !== undefined;
+      if (hasContentLength && res.headersSent) {
+        return chunk;
+      }
+
       injected = true;
       const scriptTag = `<script defer src="${CLIENT_SCRIPT_PATH}"></script>`;
       const updated = str.replace('</body>', scriptTag + '\n</body>');
+      if (hasContentLength && !res.headersSent && typeof res.removeHeader === 'function') {
+        res.removeHeader('Content-Length');
+      }
       return isBuf ? Buffer.from(updated, 'utf8') : updated;
     }
 

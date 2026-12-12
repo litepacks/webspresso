@@ -37,8 +37,14 @@ function healthCheckPlugin(options = {}) {
       }
 
       ctx.addRoute('get', normalizedPath, async (req, res) => {
-        if (authorize && !authorize(req)) {
-          return res.status(403).json({ error: 'Forbidden' });
+        if (authorize) {
+          try {
+            if (!(await authorize(req))) {
+              return res.status(403).json({ error: 'Forbidden' });
+            }
+          } catch (_) {
+            return res.status(403).json({ error: 'Forbidden' });
+          }
         }
 
         const body = {

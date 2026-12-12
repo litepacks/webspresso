@@ -25,30 +25,34 @@ function getClientIp(req, fallback) {
   }
 
   const headers = req.headers;
+  const hasApp = Boolean(req.app && typeof req.app.get === 'function');
+  const trustProxy = hasApp ? Boolean(req.app.get('trust proxy')) : true;
 
-  // 1. x-forwarded-for (can be string or array in Node HTTP/proxies)
-  let forwarded = headers ? (headers['x-forwarded-for'] || headers['X-Forwarded-For']) : undefined;
-  if (!forwarded && typeof req.get === 'function') {
-    forwarded = req.get('x-forwarded-for');
-  }
+  if (trustProxy) {
+    // 1. x-forwarded-for (can be string or array in Node HTTP/proxies)
+    let forwarded = headers ? (headers['x-forwarded-for'] || headers['X-Forwarded-For']) : undefined;
+    if (!forwarded && typeof req.get === 'function') {
+      forwarded = req.get('x-forwarded-for');
+    }
 
-  if (forwarded) {
-    const ips = typeof forwarded === 'string' ? forwarded.split(',') : forwarded;
-    const first = Array.isArray(ips) ? ips[0] : ips;
-    if (first && typeof first === 'string') {
-      const trimmed = first.trim();
+    if (forwarded) {
+      const ips = typeof forwarded === 'string' ? forwarded.split(',') : forwarded;
+      const first = Array.isArray(ips) ? ips[0] : ips;
+      if (first && typeof first === 'string') {
+        const trimmed = first.trim();
+        if (trimmed) return trimmed;
+      }
+    }
+
+    // 2. x-real-ip
+    let realIp = headers ? (headers['x-real-ip'] || headers['X-Real-IP']) : undefined;
+    if (!realIp && typeof req.get === 'function') {
+      realIp = req.get('x-real-ip');
+    }
+    if (realIp && typeof realIp === 'string') {
+      const trimmed = realIp.trim();
       if (trimmed) return trimmed;
     }
-  }
-
-  // 2. x-real-ip
-  let realIp = headers ? (headers['x-real-ip'] || headers['X-Real-IP']) : undefined;
-  if (!realIp && typeof req.get === 'function') {
-    realIp = req.get('x-real-ip');
-  }
-  if (realIp && typeof realIp === 'string') {
-    const trimmed = realIp.trim();
-    if (trimmed) return trimmed;
   }
 
   // 3. req.ip

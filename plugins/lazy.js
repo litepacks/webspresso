@@ -166,12 +166,7 @@ function lazyPlugin(pluginFactory, lazyOptions = {}) {
         }
       }
 
-      // 4. Update exposed API
-      if (realPlugin.api && lazyWrapper.api) {
-        Object.assign(lazyWrapper.api, realPlugin.api);
-      }
-
-      // 5. Fire optional callback
+      // 4. Fire optional callback (reads already delegate through apiProxy without triggering getter-only setter crashes)
       if (typeof lazyOptions.onHydrate === 'function') {
         try {
           lazyOptions.onHydrate(realPlugin);
@@ -251,13 +246,14 @@ function lazyPlugin(pluginFactory, lazyOptions = {}) {
       // Register proxy helpers in template engine
       if (typeof ctx.addHelper === 'function' && lazyHelpers.length > 0) {
         for (const helperName of lazyHelpers) {
-          ctx.addHelper(helperName, (...args) => {
+          const proxyHelper = (...args) => {
             hydrate();
             const helpers = regCtx?.pluginManager?.getHelpers ? regCtx.pluginManager.getHelpers() : {};
-            if (typeof helpers[helperName] === 'function') {
+            if (typeof helpers[helperName] === 'function' && helpers[helperName] !== proxyHelper) {
               return helpers[helperName](...args);
             }
-          });
+          };
+          ctx.addHelper(helperName, proxyHelper);
         }
       }
 

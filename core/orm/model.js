@@ -98,6 +98,10 @@ function defineModel(options) {
     }
   }
 
+  let customCreatedCol = null;
+  let customUpdatedCol = null;
+  let customDeletedCol = null;
+
   if (timestampsConfig) {
     const isSnake = typeof timestampsConfig === 'object'
       ? Boolean(timestampsConfig.snakeCase || timestampsConfig.format === 'snake')
@@ -106,6 +110,12 @@ function defineModel(options) {
       || (isSnake ? 'created_at' : 'createdAt');
     const updatedCol = (typeof timestampsConfig === 'object' && timestampsConfig.updatedAt)
       || (isSnake ? 'updated_at' : 'updatedAt');
+    if (typeof timestampsConfig === 'object' && typeof timestampsConfig.createdAt === 'string') {
+      customCreatedCol = timestampsConfig.createdAt;
+    }
+    if (typeof timestampsConfig === 'object' && typeof timestampsConfig.updatedAt === 'string') {
+      customUpdatedCol = timestampsConfig.updatedAt;
+    }
 
     const hasCreated = isPlainObject
       ? (schema[createdCol] !== undefined || schema.created_at !== undefined || schema.createdAt !== undefined)
@@ -128,6 +138,9 @@ function defineModel(options) {
       : (softDeleteConfig === 'snake');
     const deletedCol = (typeof softDeleteConfig === 'object' && softDeleteConfig.deletedAt)
       || (isSnake ? 'deleted_at' : 'deletedAt');
+    if (typeof softDeleteConfig === 'object' && typeof softDeleteConfig.deletedAt === 'string') {
+      customDeletedCol = softDeleteConfig.deletedAt;
+    }
 
     const hasDeleted = isPlainObject
       ? (schema[deletedCol] !== undefined || schema.deleted_at !== undefined || schema.deletedAt !== undefined)
@@ -234,9 +247,9 @@ function defineModel(options) {
     : null;
 
   const hasShape = normalizedSchema && normalizedSchema.shape;
-  const resolvedDeletedCol = ((columns && columns.has('deletedAt')) || (hasShape && normalizedSchema.shape.deletedAt)) ? 'deletedAt' : 'deleted_at';
-  const resolvedCreatedCol = ((columns && columns.has('createdAt')) || (hasShape && normalizedSchema.shape.createdAt)) ? 'createdAt' : 'created_at';
-  const resolvedUpdatedCol = ((columns && columns.has('updatedAt')) || (hasShape && normalizedSchema.shape.updatedAt)) ? 'updatedAt' : 'updated_at';
+  const resolvedDeletedCol = customDeletedCol || (((columns && columns.has('deletedAt')) || (hasShape && normalizedSchema.shape.deletedAt)) ? 'deletedAt' : 'deleted_at');
+  const resolvedCreatedCol = customCreatedCol || (((columns && columns.has('createdAt')) || (hasShape && normalizedSchema.shape.createdAt)) ? 'createdAt' : 'created_at');
+  const resolvedUpdatedCol = customUpdatedCol || (((columns && columns.has('updatedAt')) || (hasShape && normalizedSchema.shape.updatedAt)) ? 'updatedAt' : 'updated_at');
 
   // Precompute insert schema: only auto-managed columns (primaryKey, timestamps, softDelete, tenant, autoIncrement)
   // are allowed to be optional on insert. All required user fields remain strictly enforced.
@@ -358,9 +371,16 @@ function defineModel(options) {
  * @param {string} modelName - Model name
  * @param {Object} hooks - Hooks object
  */
+const modelHookUnsubs = new Map();
+
 function registerModelHooks(modelName, hooks) {
   const validHooks = Object.values(Hooks);
-  
+  const existing = modelHookUnsubs.get(modelName) || [];
+  for (const unsub of existing) {
+    try { unsub(); } catch (_) {}
+  }
+  const unsubs = [];
+
   for (const [hookName, callback] of Object.entries(hooks)) {
     if (!validHooks.includes(hookName)) {
       console.warn(`Unknown hook "${hookName}" in model "${modelName}". Valid hooks: ${validHooks.join(', ')}`);
@@ -372,8 +392,12 @@ function registerModelHooks(modelName, hooks) {
       continue;
     }
 
-    ModelEvents.on(`${modelName}.${hookName}`, callback);
+    const unsub = ModelEvents.on(`${modelName}.${hookName}`, callback);
+    if (typeof unsub === 'function') {
+      unsubs.push(unsub);
+    }
   }
+  modelHookUnsubs.set(modelName, unsubs);
 }
 
 /**
@@ -430,6 +454,12 @@ function hasModel(name) {
  * Clear the model registry (useful for testing)
  */
 function clearRegistry() {
+  for (const unsubs of modelHookUnsubs.values()) {
+    for (const unsub of unsubs) {
+      try { unsub(); } catch (_) {}
+    }
+  }
+  modelHookUnsubs.clear();
   modelRegistry.clear();
 }
 
@@ -440,6 +470,13 @@ function clearRegistry() {
  */
 function unregisterModel(name) {
   const modelName = resolveModelName(name);
+  const unsubs = modelHookUnsubs.get(modelName);
+  if (unsubs) {
+    for (const unsub of unsubs) {
+      try { unsub(); } catch (_) {}
+    }
+    modelHookUnsubs.delete(modelName);
+  }
   return modelRegistry.delete(modelName);
 }
 

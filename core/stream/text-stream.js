@@ -262,8 +262,6 @@ class TextStreamController extends EventEmitter {
    */
   close() {
     if (this.isClosed) return;
-    this.isOpen = false;
-    this.isClosed = true;
 
     try {
       if (!this.res.writableEnded && !this.res.destroyed) {
