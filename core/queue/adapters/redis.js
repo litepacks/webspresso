@@ -85,15 +85,23 @@ class RedisQueueAdapter {
 
       if (dueIds && dueIds.length > 0) {
         for (const id of dueIds) {
+          const strId = String(id);
+          // Atomically remove from delayed set first so concurrent workers cannot double-promote
+          let removed = 0;
+          if (typeof this.client.zrem === 'function') {
+            removed = await this.client.zrem(delayedKey, strId);
+          } else if (typeof this.client.zRem === 'function') {
+            removed = await this.client.zRem(delayedKey, strId);
+          }
+          if (!removed) continue;
+
           const job = await this.getJob(id);
           if (job) {
             const score = (100 - (job.priority || 10)) * 1000000000000 + now;
             if (typeof this.client.zadd === 'function') {
-              await this.client.zadd(waitingKey, score, String(id));
-              await this.client.zrem(delayedKey, String(id));
+              await this.client.zadd(waitingKey, score, strId);
             } else if (typeof this.client.zAdd === 'function') {
-              await this.client.zAdd(waitingKey, [{ score, value: String(id) }]);
-              await this.client.zRem(delayedKey, String(id));
+              await this.client.zAdd(waitingKey, [{ score, value: strId }]);
             }
           }
         }

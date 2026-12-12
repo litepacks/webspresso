@@ -95,7 +95,7 @@ const DEFAULT_PROVIDERS = {
         id: String(raw.id),
         username: raw.login,
         email,
-        emailVerified: Boolean(extra ? extra.emailVerified : raw.email),
+        emailVerified: Boolean(extra?.emailVerified),
         name: raw.name || raw.login,
         avatarUrl: raw.avatar_url || null,
         bio: raw.bio || null,
@@ -138,14 +138,18 @@ function createSignedState(payload, secret) {
     nonce: randomToken(16, 'hex'),
   };
 
-  const body = base64UrlEncode(JSON.stringify(dataWithMeta));
-  const signature = hmacSha256(body, secret, 'base64url');
+  // Encrypt & authenticate state with AES-256-GCM so PKCE codeVerifier is never exposed in plaintext URLs
+  const key = crypto.createHash('sha256').update(String(secret)).digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(dataWithMeta), 'utf8'), cipher.final()]);
+  const authTag = cipher.getAuthTag();
 
-  return `${body}.${signature}`;
+  return `v1.${iv.toString('base64url')}.${encrypted.toString('base64url')}.${authTag.toString('base64url')}`;
 }
 
 /**
- * Verify and decode an HMAC-signed state parameter
+ * Verify and decode an encrypted (v1 AES-256-GCM) or legacy HMAC-signed state parameter
  * @param {string} stateString
  * @param {string} secret
  * @param {number} [maxAgeMs=600000] - 10 minutes default TTL
@@ -157,23 +161,37 @@ function verifySignedState(stateString, secret, maxAgeMs = 10 * 60 * 1000) {
   }
 
   const parts = stateString.split('.');
-  if (parts.length !== 2) {
-    throw new OAuthError('Malformed OAuth state parameter', 'INVALID_STATE');
-  }
-
-  const [body, signature] = parts;
-  const expectedSignature = hmacSha256(body, secret, 'base64url');
-
-  if (!safeCompare(signature, expectedSignature)) {
-    throw new OAuthError('OAuth state signature verification failed', 'INVALID_STATE');
-  }
-
   let payload;
-  try {
-    const jsonStr = base64UrlDecode(body);
-    payload = JSON.parse(jsonStr);
-  } catch {
-    throw new OAuthError('Failed to parse OAuth state payload', 'INVALID_STATE');
+
+  if (parts.length === 4 && parts[0] === 'v1') {
+    try {
+      const key = crypto.createHash('sha256').update(String(secret)).digest();
+      const iv = Buffer.from(parts[1], 'base64url');
+      const ciphertext = Buffer.from(parts[2], 'base64url');
+      const authTag = Buffer.from(parts[3], 'base64url');
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAuthTag(authTag);
+      const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+      payload = JSON.parse(decrypted);
+    } catch {
+      throw new OAuthError('OAuth state decryption or authentication failed', 'INVALID_STATE');
+    }
+  } else if (parts.length === 2) {
+    const [body, signature] = parts;
+    const expectedSignature = hmacSha256(body, secret, 'base64url');
+
+    if (!safeCompare(signature, expectedSignature)) {
+      throw new OAuthError('OAuth state signature verification failed', 'INVALID_STATE');
+    }
+
+    try {
+      const jsonStr = base64UrlDecode(body);
+      payload = JSON.parse(jsonStr);
+    } catch {
+      throw new OAuthError('Failed to parse OAuth state payload', 'INVALID_STATE');
+    }
+  } else {
+    throw new OAuthError('Malformed OAuth state parameter', 'INVALID_STATE');
   }
 
   if (typeof payload.timestamp === 'number' && Date.now() - payload.timestamp > maxAgeMs) {

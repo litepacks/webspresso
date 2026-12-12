@@ -36,6 +36,8 @@ describe('scopeFingerprint', () => {
       tenantId: 't1',
       withTrashed: true,
       onlyTrashed: false,
+      rlsDisabled: false,
+      userId: null,
     });
   });
 });

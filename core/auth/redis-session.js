@@ -226,7 +226,7 @@ class MiniRedisClient extends EventEmitter {
     this.connected = false;
     this.connecting = false;
     this._queue = [];
-    this._buffer = '';
+    this._buffer = Buffer.alloc(0);
     this.status = 'init';
   }
 
@@ -302,25 +302,35 @@ class MiniRedisClient extends EventEmitter {
       this.socket.setKeepAlive(true, 10000);
 
       this.socket.on('data', (chunk) => {
-        this._buffer += chunk.toString('utf8');
+        const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
+        this._buffer = this._buffer.length === 0 ? bufChunk : Buffer.concat([this._buffer, bufChunk]);
         this._processBuffer();
       });
 
       this.socket.on('error', (err) => {
-        this.emit('error', err);
+        if (this.connecting) {
+          onError(err);
+        } else {
+          this.emit('error', err);
+        }
       });
 
       this.socket.on('close', () => {
         this.connected = false;
         this.connecting = false;
         this.status = 'close';
+        this._buffer = Buffer.alloc(0);
+        while (this._queue.length > 0) {
+          const item = this._queue.shift();
+          item.reject(new Error('Redis connection closed'));
+        }
         this.emit('close');
       });
     });
   }
 
   /**
-   * Parse RESP stream response
+   * Parse RESP stream response from UTF-8 Buffer
    * @private
    */
   _processBuffer() {
@@ -328,7 +338,7 @@ class MiniRedisClient extends EventEmitter {
       const parsed = this._parseResp(this._buffer);
       if (!parsed) break; // Incomplete response in buffer, wait for more data
 
-      this._buffer = this._buffer.slice(parsed.bytesRead);
+      this._buffer = this._buffer.subarray(parsed.bytesRead);
       const pending = this._queue.shift();
 
       if (parsed.isError) {
@@ -340,54 +350,50 @@ class MiniRedisClient extends EventEmitter {
   }
 
   /**
-   * Parse a single RESP token
-   * @param {string} str
+   * Parse a single RESP token using byte offsets (UTF-8 safe for multi-byte characters)
+   * @param {Buffer|string} input
    * @returns {{ value: any, bytesRead: number, isError?: boolean }|null}
    * @private
    */
-  _parseResp(str) {
-    if (!str || str.length === 0) return null;
-    const type = str[0];
-    const crlf = str.indexOf('\r\n');
+  _parseResp(input) {
+    const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input || ''), 'utf8');
+    if (buf.length === 0) return null;
+    const type = buf[0];
+    const crlf = buf.indexOf('\r\n');
     if (crlf === -1) return null;
 
-    if (type === '+') {
-      // Simple string
-      return { value: str.slice(1, crlf), bytesRead: crlf + 2 };
+    if (type === 43 /* '+' */) {
+      return { value: buf.subarray(1, crlf).toString('utf8'), bytesRead: crlf + 2 };
     }
 
-    if (type === '-') {
-      // Error string
-      return { value: str.slice(1, crlf), bytesRead: crlf + 2, isError: true };
+    if (type === 45 /* '-' */) {
+      return { value: buf.subarray(1, crlf).toString('utf8'), bytesRead: crlf + 2, isError: true };
     }
 
-    if (type === ':') {
-      // Integer
-      return { value: parseInt(str.slice(1, crlf), 10), bytesRead: crlf + 2 };
+    if (type === 58 /* ':' */) {
+      return { value: parseInt(buf.subarray(1, crlf).toString('ascii'), 10), bytesRead: crlf + 2 };
     }
 
-    if (type === '$') {
-      // Bulk string
-      const len = parseInt(str.slice(1, crlf), 10);
+    if (type === 36 /* '$' */) {
+      const len = parseInt(buf.subarray(1, crlf).toString('ascii'), 10);
       if (len === -1) {
         return { value: null, bytesRead: crlf + 2 };
       }
       const start = crlf + 2;
       const end = start + len;
-      if (str.length < end + 2) return null; // Not enough data yet
-      return { value: str.slice(start, end), bytesRead: end + 2 };
+      if (buf.length < end + 2) return null; // Not enough bytes yet
+      return { value: buf.subarray(start, end).toString('utf8'), bytesRead: end + 2 };
     }
 
-    if (type === '*') {
-      // Array
-      const count = parseInt(str.slice(1, crlf), 10);
+    if (type === 42 /* '*' */) {
+      const count = parseInt(buf.subarray(1, crlf).toString('ascii'), 10);
       if (count === -1) {
         return { value: null, bytesRead: crlf + 2 };
       }
       let offset = crlf + 2;
       const arr = [];
       for (let i = 0; i < count; i++) {
-        const item = this._parseResp(str.slice(offset));
+        const item = this._parseResp(buf.subarray(offset));
         if (!item) return null;
         arr.push(item.value);
         offset += item.bytesRead;

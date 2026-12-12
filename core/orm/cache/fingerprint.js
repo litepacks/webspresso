@@ -78,7 +78,9 @@ function stableValue(v) {
 function scopeFingerprint(scopeContext) {
   return {
     onlyTrashed: !!scopeContext.onlyTrashed,
+    rlsDisabled: !!scopeContext.rlsDisabled,
     tenantId: scopeContext.tenantId ?? null,
+    userId: scopeContext.user?.id ?? scopeContext.user?.userId ?? null,
     withTrashed: !!scopeContext.withTrashed,
   };
 }

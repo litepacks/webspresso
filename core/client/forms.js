@@ -583,12 +583,17 @@ function createFormHandle(formEl, options = {}) {
     (options.storage && options.storage[draftStorageType]) ||
     (draftStorageType === 'local' ? defaultStorage.local : defaultStorage.session);
 
+  function escapeAttrSelector(str) {
+    return String(str).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  }
+
   function extractDraftValues(el) {
     if (!el || !isFn(el.querySelectorAll)) return {};
     const { data } = parseFormElement(el);
     const safeData = {};
     for (const [key, val] of Object.entries(data)) {
-      const ctrl = el.querySelector(`[name="${key}"], [name="${key}[]"]`);
+      const escKey = escapeAttrSelector(key);
+      const ctrl = el.querySelector(`[name="${escKey}"], [name="${escKey}[]"]`);
       if (!ctrl) {
         safeData[key] = val;
         continue;
@@ -738,8 +743,8 @@ function createFormHandle(formEl, options = {}) {
       if (errMsg) {
         ctrl.setAttribute('aria-invalid', 'true');
         const errSpan =
-          formEl.querySelector(`[data-w-error="${normName}"]`) ||
-          formEl.querySelector(`[data-w-error="${rawName}"]`);
+          formEl.querySelector(`[data-w-error="${escapeAttrSelector(normName)}"]`) ||
+          formEl.querySelector(`[data-w-error="${escapeAttrSelector(rawName)}"]`);
         if (errSpan && errSpan.id) {
           ctrl.setAttribute('aria-describedby', errSpan.id);
         }

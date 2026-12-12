@@ -869,8 +869,26 @@ function loadI18n(pagesDir, routeDir, locale, isDev = (process.env.NODE_ENV !== 
     return mergedCached.data;
   }
 
-  // Merge: route-specific overrides global
-  const data = { ...globalTranslations, ...routeTranslations };
+  // Deep merge plain objects: route-specific overrides global while preserving sibling nested keys
+  function deepMergeTranslations(baseObj, overrideObj) {
+    if (!baseObj || typeof baseObj !== 'object' || Array.isArray(baseObj)) return overrideObj;
+    if (!overrideObj || typeof overrideObj !== 'object' || Array.isArray(overrideObj)) return overrideObj;
+    const merged = { ...baseObj };
+    for (const [k, v] of Object.entries(overrideObj)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (
+        v && typeof v === 'object' && !Array.isArray(v) &&
+        merged[k] && typeof merged[k] === 'object' && !Array.isArray(merged[k])
+      ) {
+        merged[k] = deepMergeTranslations(merged[k], v);
+      } else {
+        merged[k] = v;
+      }
+    }
+    return merged;
+  }
+
+  const data = deepMergeTranslations(globalTranslations, routeTranslations);
   lruSet(mergedI18nCache, cacheKey, { gm, rm, data }, MAX_I18N_CACHE);
   return data;
 }
@@ -1174,11 +1192,31 @@ function detectLocale(req, supported = parseSupportedLocaleSet(), def = getDefau
     ? req.get('Accept-Language')
     : (req.headers && (req.headers['accept-language'] || req.headers['Accept-Language']));
   if (acceptLanguage) {
-    const langPart = acceptLanguage.split(',')[0];
-    const a = normalizeLocaleCandidate(langPart);
-    const hit = pickMatchingLocale(a, supported);
-    if (hit) {
-      return hit;
+    const candidates = String(acceptLanguage)
+      .split(',')
+      .map((part, idx) => {
+        const trimmed = part.trim();
+        if (!trimmed) return null;
+        const [rawTag, ...params] = trimmed.split(';');
+        let q = 1;
+        for (const p of params) {
+          const m = /^\s*q\s*=\s*([0-9.]+)\s*$/i.exec(p);
+          if (m) {
+            const parsed = parseFloat(m[1]);
+            if (Number.isFinite(parsed)) q = parsed;
+          }
+        }
+        return { tag: rawTag.trim(), q, idx };
+      })
+      .filter((entry) => entry && entry.tag && entry.q > 0)
+      .sort((a, b) => (b.q - a.q) || (a.idx - b.idx));
+
+    for (const entry of candidates) {
+      const a = normalizeLocaleCandidate(entry.tag);
+      const hit = pickMatchingLocale(a, supported);
+      if (hit) {
+        return hit;
+      }
     }
   }
 

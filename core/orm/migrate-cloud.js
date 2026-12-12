@@ -105,7 +105,7 @@ async function runCloudMigration(knex, options = {}) {
   const {
     migrationConfig = {},
     dryRun = false,
-    unlockIfStale = true,
+    unlockIfStale = false,
     waitForDb = true,
     retries = 5,
     logger = null,

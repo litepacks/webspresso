@@ -141,7 +141,9 @@ function defineFragment(config = {}) {
  * @returns {{ __isWebspressoApiResult: true, data: T, invalidate: string[], status?: number, headers?: Record<string, string> }}
  */
 function apiResult(data, meta = {}) {
-  const rawInvalidate = meta && isArray(meta.invalidate) ? meta.invalidate : [];
+  const rawInvalidate = meta && typeof meta.invalidate === 'string'
+    ? [meta.invalidate]
+    : (meta && isArray(meta.invalidate) ? meta.invalidate : []);
   const invalidate = Array.from(
     new Set(rawInvalidate.filter((t) => typeof t === 'string' && t.trim()).map((t) => t.trim()))
   );

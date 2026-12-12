@@ -29,7 +29,7 @@ describe.sequential('Polar plugin integration', () => {
   let userId;
   let userPublicId;
 
-  function signPayload(payloadObj, secret = webhookSecret, id = 'msg_test_123', timestamp = '1788547000') {
+  function signPayload(payloadObj, secret = webhookSecret, id = 'msg_test_123', timestamp = String(Math.floor(Date.now() / 1000))) {
     const rawPayload = typeof payloadObj === 'string' ? payloadObj : JSON.stringify(payloadObj);
     const cleanSecret = secret.startsWith('whsec_') ? Buffer.from(secret.slice(6), 'base64') : secret;
     const toSign = `${id}.${timestamp}.${rawPayload}`;

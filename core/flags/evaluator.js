@@ -172,9 +172,36 @@ function evaluateFlag(flagKey, definition, rawContext = {}, options = {}) {
       }
     }
 
-    // 4.5 Multivariate A/B testing variants
-    if (Array.isArray(definition.variants) && definition.variants.length > 0) {
+    // 4.5 Percentage rollout gate (evaluated BEFORE variants so { rollout: 10, variants: [...] } only exposes 10%)
+    if (typeof definition.rollout === 'number') {
+      const rolloutPercent = Math.max(0, Math.min(100, definition.rollout));
+      if (rolloutPercent === 0) {
+        return { enabled: false, variant: null, reason: 'rollout_zero', bucket: 0 };
+      }
       const bucket = getBucket(flagKey, ctx.distinctId);
+      const isIncluded = rolloutPercent === 100 || bucket < rolloutPercent;
+      if (!isIncluded) {
+        return {
+          enabled: false,
+          variant: null,
+          reason: 'rollout_miss',
+          bucket,
+        };
+      }
+      // If no variants defined, return rollout match directly
+      if (!Array.isArray(definition.variants) || definition.variants.length === 0) {
+        return {
+          enabled: true,
+          variant: definition.variant || null,
+          reason: rolloutPercent === 100 ? 'rollout_full' : 'rollout_match',
+          bucket: rolloutPercent === 100 ? 0 : bucket,
+        };
+      }
+    }
+
+    // 4.6 Multivariate A/B testing variants
+    if (Array.isArray(definition.variants) && definition.variants.length > 0) {
+      const bucket = getBucket(`${flagKey}:variant`, ctx.distinctId);
       let cumulative = 0;
       let totalWeight = definition.variants.reduce((acc, v) => acc + (Number(v.weight) || 0), 0);
       if (totalWeight <= 0) totalWeight = 100;
@@ -195,26 +222,6 @@ function evaluateFlag(flagKey, definition, rawContext = {}, options = {}) {
         enabled: true,
         variant: definition.variants[0].name || null,
         reason: 'variant_fallback',
-        bucket,
-      };
-    }
-
-    // 4.6 Percentage rollout / Canary traffic splitting
-    if (typeof definition.rollout === 'number') {
-      const rolloutPercent = Math.max(0, Math.min(100, definition.rollout));
-      if (rolloutPercent === 0) {
-        return { enabled: false, variant: null, reason: 'rollout_zero', bucket: 0 };
-      }
-      if (rolloutPercent === 100) {
-        return { enabled: true, variant: definition.variant || null, reason: 'rollout_full', bucket: 0 };
-      }
-
-      const bucket = getBucket(flagKey, ctx.distinctId);
-      const isIncluded = bucket < rolloutPercent;
-      return {
-        enabled: isIncluded,
-        variant: isIncluded ? (definition.variant || null) : null,
-        reason: isIncluded ? 'rollout_match' : 'rollout_miss',
         bucket,
       };
     }

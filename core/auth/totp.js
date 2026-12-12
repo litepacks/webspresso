@@ -178,7 +178,8 @@ const timingSafeTokenCompare = safeCompare;
 function verifyHotp(token, secret, counter, options = {}) {
   if (typeof token !== 'string') return false;
   const cleanToken = token.trim();
-  const digits = options.digits || cleanToken.length || 6;
+  const digits = options.digits || 6;
+  if (!/^\d+$/.test(cleanToken) || cleanToken.length !== digits) return false;
   const expected = generateHotp(secret, counter, { ...options, digits });
   return timingSafeTokenCompare(cleanToken, expected);
 }
@@ -235,7 +236,10 @@ function verifyTotp(token, secret, options = {}) {
   const afterStep = typeof options.afterStep === 'number' ? options.afterStep : -1;
 
   const cleanToken = token.trim();
-  const digits = options.digits || cleanToken.length || 6;
+  const digits = options.digits || 6;
+  if (!/^\d+$/.test(cleanToken) || cleanToken.length !== digits) {
+    return options.detailed ? { valid: false, delta: null, counter: null } : false;
+  }
   const step = options.step || 30;
   const epoch = options.epoch || 0;
   const windowSize = Math.max(0, options.window != null ? options.window : 1);

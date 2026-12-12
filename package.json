@@ -13,25 +13,46 @@
       "types": "./index.d.ts",
       "default": "./core/errors/index.js"
     },
-    "./plugins": "./plugins/index.js",
+    "./plugins": {
+      "types": "./index.d.ts",
+      "default": "./plugins/index.js"
+    },
     "./plugins/polar": "./plugins/polar/index.js",
     "./plugins/polar/src/*": "./plugins/polar/src/*.js",
     "./plugins/*": "./plugins/*/index.js",
-    "./realtime": "./core/realtime/index.js",
+    "./realtime": {
+      "types": "./index.d.ts",
+      "default": "./core/realtime/index.js"
+    },
     "./services": {
       "types": "./index.d.ts",
       "default": "./core/services/index.js"
     },
-    "./core": "./core/index.js",
+    "./core": {
+      "types": "./index.d.ts",
+      "default": "./core/index.js"
+    },
     "./core/services": {
       "types": "./index.d.ts",
       "default": "./core/services/index.js"
     },
-    "./core/auth": "./core/auth/index.js",
+    "./core/auth": {
+      "types": "./index.d.ts",
+      "default": "./core/auth/index.js"
+    },
     "./core/auth/*": "./core/auth/*.js",
-    "./core/errors": "./core/errors/index.js",
-    "./core/orm": "./core/orm/index.js",
-    "./core/queue": "./core/queue/index.js",
+    "./core/errors": {
+      "types": "./index.d.ts",
+      "default": "./core/errors/index.js"
+    },
+    "./core/orm": {
+      "types": "./index.d.ts",
+      "default": "./core/orm/index.js"
+    },
+    "./core/queue": {
+      "types": "./index.d.ts",
+      "default": "./core/queue/index.js"
+    },
     "./core/client": {
       "types": "./index.d.ts",
       "default": "./core/client/index.js"

@@ -101,7 +101,9 @@ class PolicyManager {
       const gate = this.gates.get(action);
       if (gate) {
         try {
-          return Boolean(gate(user, resource));
+          const res = gate(user, resource);
+          if (res && typeof res.then === 'function') return false;
+          return Boolean(res);
         } catch {
           return false;
         }
@@ -123,7 +125,9 @@ class PolicyManager {
     }
 
     try {
-      return Boolean(rule(user, resource));
+      const res = rule(user, resource);
+      if (res && typeof res.then === 'function') return false;
+      return Boolean(res);
     } catch {
       return false;
     }

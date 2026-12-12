@@ -38,6 +38,7 @@ function registerCommand(program) {
       let jsBuilt = false;
       let routesBuilt = false;
       let routeCount = 0;
+      let hasErrors = false;
 
       // 1. Build CSS (Tailwind)
       if (options.css !== false) {
@@ -50,6 +51,7 @@ function registerCommand(program) {
             execSync('npm run build:css', { stdio: 'inherit', cwd });
             cssBuilt = true;
           } catch (err) {
+            hasErrors = true;
             console.error('❌ CSS build failed:', err.message);
           }
         } else if (hasInputCss) {
@@ -89,9 +91,11 @@ function registerCommand(program) {
                 execSync('npm run build:js', { stdio: 'inherit', cwd });
                 jsBuilt = true;
               } catch (subErr) {
+                hasErrors = true;
                 console.error('❌ JS build failed:', subErr.message);
               }
             } else {
+              hasErrors = true;
               console.error('❌ JS bundle build failed:', err.message);
             }
           }
@@ -107,6 +111,7 @@ function registerCommand(program) {
           routeCount = result.routeCount;
           console.log(`🗺️  AOT route manifest generated (${result.routeCount} routes) at: ${path.relative(cwd, result.manifestPath)}`);
         } catch (err) {
+          hasErrors = true;
           console.error('❌ Route manifest generation failed:', err.message);
         }
       }
@@ -122,6 +127,7 @@ function registerCommand(program) {
           templateCount = result.templateCount;
           console.log(`📑 Precompiled Nunjucks templates (${result.templateCount} templates) at: ${path.relative(cwd, result.manifestPath)}`);
         } catch (err) {
+          hasErrors = true;
           console.error('❌ Template precompilation failed:', err.message);
         }
       }
@@ -138,7 +144,12 @@ function registerCommand(program) {
         }
       } catch (_) {}
 
-      console.log('\n✨ Asset build complete!\n');
+      if (hasErrors) {
+        console.error('\n❌ Asset build completed with errors.\n');
+        process.exitCode = 1;
+      } else {
+        console.log('\n✨ Asset build complete!\n');
+      }
       if (cssBuilt) console.log('  ✓ CSS: public/css/style.css');
       if (jsBuilt) console.log('  ✓ JS: public/dist/ & manifest.json');
       if (routesBuilt) console.log(`  ✓ Routes: .webspresso/routes.manifest.json (${routeCount} routes)`);

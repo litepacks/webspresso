@@ -342,7 +342,7 @@ describe.sequential('Admin Panel API Extended Scenarios', () => {
       const res = createMockRes();
       await handlers.inlineUpdateHandler(
         {
-          params: { inlineModel: 'InvoiceItem', inlineId: item.id },
+          params: { model: 'Invoice', id: invoiceRecord.id, inlineModel: 'InvoiceItem', inlineId: item.id },
           body: { price: 350 },
         },
         res
@@ -362,7 +362,7 @@ describe.sequential('Admin Panel API Extended Scenarios', () => {
 
       const res = createMockRes();
       await handlers.inlineDeleteHandler(
-        { params: { inlineModel: 'InvoiceItem', inlineId: item.id } },
+        { params: { model: 'Invoice', id: invoiceRecord.id, inlineModel: 'InvoiceItem', inlineId: item.id } },
         res
       );
 

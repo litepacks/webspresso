@@ -86,7 +86,7 @@ describe('Cloud Native Queue Adapters', () => {
       expect(mockTransport).toHaveBeenCalledTimes(1);
       expect(capturedUrl).toBe('https://sqs.us-east-1.amazonaws.com/123456789012/test-queue');
       expect(capturedOptions.headers['x-amz-target']).toBe('AmazonSQS.SendMessage');
-      expect(capturedOptions.headers.authorization).toContain('AWS4-HMAC-SHA256');
+      expect(capturedOptions.headers.Authorization || capturedOptions.headers.authorization).toContain('AWS4-HMAC-SHA256');
 
       const body = JSON.parse(capturedOptions.body);
       expect(body.DelaySeconds).toBeGreaterThanOrEqual(58);

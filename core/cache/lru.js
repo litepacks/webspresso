@@ -15,26 +15,36 @@ const { parseDurationMs } = require('../utils/time');
  * @param {*} value
  * @returns {*}
  */
-function safeClone(value) {
+function safeClone(value, seen = null) {
   if (value === null || typeof value !== 'object') {
     return value;
   }
-  if (typeof structuredClone === 'function') {
+  if (!seen && typeof structuredClone === 'function') {
     try {
       return structuredClone(value);
     } catch {
       // Fallback if structuredClone fails on non-serializable elements
     }
   }
+  const visited = seen || new WeakMap();
+  if (visited.has(value)) {
+    return visited.get(value);
+  }
   if (Array.isArray(value)) {
-    return value.map(item => safeClone(item));
+    const arr = [];
+    visited.set(value, arr);
+    for (let i = 0; i < value.length; i++) {
+      arr[i] = safeClone(value[i], visited);
+    }
+    return arr;
   }
   if (value instanceof Date) {
     return new Date(value.getTime());
   }
   const cloned = {};
+  visited.set(value, cloned);
   for (const [k, v] of Object.entries(value)) {
-    cloned[k] = safeClone(v);
+    cloned[k] = safeClone(v, visited);
   }
   return cloned;
 }
@@ -82,6 +92,9 @@ class LruCache {
 
     /** @type {Map<string, Promise<*>>} In-flight promises for stampede protection */
     this._inFlight = new Map();
+
+    /** @type {number} Monotonic counter incremented on clear() to prevent stale in-flight writes */
+    this._generation = 0;
 
     this.currentBytes = 0;
 
@@ -333,6 +346,7 @@ class LruCache {
     }
     this._store.clear();
     this._inFlight.clear();
+    this._generation++;
     this.currentBytes = 0;
     return this;
   }
@@ -378,11 +392,15 @@ class LruCache {
     }
 
     // 3. Launch execution and track in-flight promise
-    const executionPromise = (async () => {
+    const gen = this._generation;
+    let executionPromise;
+    executionPromise = (async () => {
       try {
         return await asyncFactory(key);
       } finally {
-        this._inFlight.delete(key);
+        if (this._inFlight.get(key) === executionPromise) {
+          this._inFlight.delete(key);
+        }
       }
     })();
 
@@ -396,7 +414,9 @@ class LruCache {
       throw err;
     }
 
-    this.set(key, result, options);
+    if (this._generation === gen) {
+      this.set(key, result, options);
+    }
     return this.clone ? safeClone(result) : result;
   }
 

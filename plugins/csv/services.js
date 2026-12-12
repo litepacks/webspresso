@@ -107,10 +107,13 @@ function createCsvServices(options = {}) {
 
         let customColumns;
         if (input.columns) {
-          customColumns = input.columns.map((c) => ({
-            header: c,
-            key: c,
-          }));
+          const hiddenSet = new Set(repo.model?.hidden || []);
+          customColumns = input.columns
+            .filter((c) => !hiddenSet.has(c))
+            .map((c) => ({
+              header: c,
+              key: c,
+            }));
         }
 
         const buffer = await fromModel(repo, input.filter, {

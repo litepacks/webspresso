@@ -1985,7 +1985,13 @@ function createDatastarAdapter(options = {}) {
           elDisposers.push(stopStyle);
         }
 
+        const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href']);
         for (const { attrName, expr } of attrBindings) {
+          const lowerAttr = String(attrName || '').toLowerCase().trim();
+          // Block event handler attributes (on*) and srcdoc to prevent DOM XSS
+          if (/^on/i.test(lowerAttr) || lowerAttr === 'srcdoc') {
+            continue;
+          }
           const stopAttr = engine.effect(() => {
             if (!isConnected() || el.isConnected === false) return;
             const val = evaluateStateExpression(state, expr);
@@ -1994,7 +2000,19 @@ function createDatastarAdapter(options = {}) {
             } else if (val === true) {
               el.setAttribute(attrName, '');
             } else {
-              el.setAttribute(attrName, String(val));
+              const strVal = String(val);
+              if (URL_ATTRS.has(lowerAttr)) {
+                const normalizedUrl = strVal.replace(/[\u0000-\u0020]+/g, '').toLowerCase();
+                if (
+                  normalizedUrl.startsWith('javascript:') ||
+                  normalizedUrl.startsWith('vbscript:') ||
+                  normalizedUrl.startsWith('data:text/html')
+                ) {
+                  el.removeAttribute(attrName);
+                  return;
+                }
+              }
+              el.setAttribute(attrName, strVal);
             }
           });
           elDisposers.push(stopAttr);

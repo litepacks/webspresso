@@ -103,7 +103,7 @@ function collectResilienceMetrics(registry, breakers) {
   if (!breakers || !breakers.breakers) return;
 
   const stateGauge = registry.gauge('webspresso_circuit_breaker_state', 'Circuit breaker state (0=closed, 1=half-open, 2=open)');
-  const failuresCounter = registry.counter('webspresso_circuit_breaker_failures_total', 'Total recorded circuit breaker failures');
+  const failuresGauge = registry.gauge('webspresso_circuit_breaker_failures_total', 'Total recorded circuit breaker failures');
 
   for (const [name, breaker] of breakers.breakers.entries()) {
     let stateVal = 0;
@@ -111,8 +111,11 @@ function collectResilienceMetrics(registry, breakers) {
     if (breaker.state === 'OPEN') stateVal = 2;
 
     stateGauge.set({ name }, stateVal);
-    if (typeof breaker.failures === 'number') {
-      failuresCounter.inc({ name }, breaker.failures);
+    const totalFailures = typeof breaker.failures === 'number'
+      ? breaker.failures
+      : (typeof breaker.metrics?.failedCalls === 'number' ? breaker.metrics.failedCalls : null);
+    if (totalFailures !== null) {
+      failuresGauge.set({ name }, totalFailures);
     }
   }
 }

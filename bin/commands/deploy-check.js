@@ -256,7 +256,7 @@ async function runDeployCheck(options = {}) {
       }
 
       try {
-        const db = createDbInstance(dbConfig, targetEnv);
+        const db = await createDbInstance(dbConfig, targetEnv);
         const knexInstance = db.knex || db;
         if (knexInstance?.migrate?.status) {
           const status = await knexInstance.migrate.status();

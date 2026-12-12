@@ -151,19 +151,24 @@ class FeatureFlagManager {
       const res = resOrNext;
       const next = maybeNext || (() => {});
 
-      const context = {
-        user: req.user || req.auth?.user || null,
-        session: req.session || null,
-        ip: req.ip || req.connection?.remoteAddress || '127.0.0.1',
-        distinctId: this.identify(req),
-        path: req.path,
-        query: req.query,
+      const buildContext = () => {
+        const authUser = req.auth
+          ? (typeof req.auth.user === 'function' ? req.auth.user() : req.auth.user)
+          : null;
+        return {
+          user: req.user || authUser || null,
+          session: req.session || null,
+          ip: req.ip || req.connection?.remoteAddress || '127.0.0.1',
+          distinctId: this.identify(req),
+          path: req.path,
+          query: req.query,
+        };
       };
 
-      const flagsContext = this.forContext(context);
+      const flagsContext = this.forContext(buildContext());
       req.flags = flagsContext;
-      req.hasFeature = (key, customCtx) => this.isEnabled(key, Object.assign({}, context, customCtx));
-      req.getVariant = (key, customCtx) => this.getVariant(key, Object.assign({}, context, customCtx));
+      req.hasFeature = (key, customCtx) => this.isEnabled(key, Object.assign(buildContext(), customCtx));
+      req.getVariant = (key, customCtx) => this.getVariant(key, Object.assign(buildContext(), customCtx));
 
       if (res && res.locals) {
         res.locals.hasFeature = req.hasFeature;

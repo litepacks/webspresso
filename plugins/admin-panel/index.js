@@ -470,25 +470,32 @@ function adminPanelPlugin(options = {}) {
       ctx.addRoute('get', `${adminPath}/api/extensions/pages/:pageId/data`, requireAuth, pageHandlers.getPageData);
       ctx.addRoute('all', `${adminPath}/api/extensions/pages/:pageId/actions/:actionId`, requireAuth, pageHandlers.executePageAction);
 
-      // Admin users management API routes
+      // Admin users management API routes (RBAC: admin or superadmin required)
+      const requireAdminRole = (req, res, next) => {
+        const role = req.session?.adminUser?.role;
+        if (role && role !== 'admin' && role !== 'superadmin') {
+          return res.status(403).json({ error: 'Forbidden: admin role required' });
+        }
+        return next();
+      };
       if (adminUsersHandlers) {
-        ctx.addRoute('get', `${adminPath}/api/admins`, requireAuth, adminUsersHandlers.listAdmins);
-        ctx.addRoute('get', `${adminPath}/api/admins/:id`, requireAuth, adminUsersHandlers.getAdmin);
-        ctx.addRoute('post', `${adminPath}/api/admins`, requireAuth, adminUsersHandlers.createAdmin);
-        ctx.addRoute('put', `${adminPath}/api/admins/:id`, requireAuth, adminUsersHandlers.updateAdmin);
-        ctx.addRoute('delete', `${adminPath}/api/admins/:id`, requireAuth, adminUsersHandlers.deleteAdmin);
+        ctx.addRoute('get', `${adminPath}/api/admins`, requireAuth, requireAdminRole, adminUsersHandlers.listAdmins);
+        ctx.addRoute('get', `${adminPath}/api/admins/:id`, requireAuth, requireAdminRole, adminUsersHandlers.getAdmin);
+        ctx.addRoute('post', `${adminPath}/api/admins`, requireAuth, requireAdminRole, adminUsersHandlers.createAdmin);
+        ctx.addRoute('put', `${adminPath}/api/admins/:id`, requireAuth, requireAdminRole, adminUsersHandlers.updateAdmin);
+        ctx.addRoute('delete', `${adminPath}/api/admins/:id`, requireAuth, requireAdminRole, adminUsersHandlers.deleteAdmin);
       }
 
-      // User management API routes
+      // User management API routes (static /sessions routes registered before /:id)
       if (userHandlers) {
         ctx.addRoute('get', `${adminPath}/api/users`, requireAuth, userHandlers.listUsers);
+        ctx.addRoute('get', `${adminPath}/api/users/sessions`, requireAuth, userHandlers.getSessions);
+        ctx.addRoute('delete', `${adminPath}/api/users/sessions/:token`, requireAuth, userHandlers.revokeSession);
+        ctx.addRoute('delete', `${adminPath}/api/users/:userId/sessions`, requireAuth, userHandlers.revokeUserSessions);
         ctx.addRoute('get', `${adminPath}/api/users/:id`, requireAuth, userHandlers.getUser);
         ctx.addRoute('post', `${adminPath}/api/users`, requireAuth, userHandlers.createUser);
         ctx.addRoute('put', `${adminPath}/api/users/:id`, requireAuth, userHandlers.updateUser);
         ctx.addRoute('delete', `${adminPath}/api/users/:id`, requireAuth, userHandlers.deleteUser);
-        ctx.addRoute('get', `${adminPath}/api/users/sessions`, requireAuth, userHandlers.getSessions);
-        ctx.addRoute('delete', `${adminPath}/api/users/sessions/:token`, requireAuth, userHandlers.revokeSession);
-        ctx.addRoute('delete', `${adminPath}/api/users/:userId/sessions`, requireAuth, userHandlers.revokeUserSessions);
       }
 
       // Debug/Test routes (no auth, TEST ENV ONLY)
@@ -582,14 +589,19 @@ function adminPanelPlugin(options = {}) {
       // Static Vendor Assets (Offline Zero-CDN)
       // ==========================================
       const vendorDir = path.join(__dirname, 'vendor');
+      const allowedVendorFiles = new Set(
+        fs.existsSync(vendorDir) ? fs.readdirSync(vendorDir) : []
+      );
       const vendorAssetCache = new Map();
       ctx.addRoute('get', `${adminPath}/vendor/:file`, (req, res) => {
         const fileName = path.basename(req.params.file);
+        if (!allowedVendorFiles.has(fileName)) {
+          return res.status(404).send('Vendor asset not found');
+        }
         let cached = vendorAssetCache.get(fileName);
         if (cached === undefined) {
           const filePath = path.join(vendorDir, fileName);
           if (!fs.existsSync(filePath)) {
-            vendorAssetCache.set(fileName, null);
             return res.status(404).send('Vendor asset not found');
           }
           let contentType = 'application/octet-stream';

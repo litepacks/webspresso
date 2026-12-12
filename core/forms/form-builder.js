@@ -31,10 +31,12 @@ function renderField(name, options = {}, ctx = {}) {
     attributes = {},
   } = options;
 
-  // Resolve old value or default
+  // Resolve old value or default (pass undefined as fallback so null does not erase options.value / options.default)
   const req = ctx.req;
-  const oldVal = req && typeof req.old === 'function' ? req.old(name) : undefined;
-  const value = oldVal !== undefined ? oldVal : (options.value !== undefined ? options.value : (options.default ?? ''));
+  const oldVal = req && typeof req.old === 'function' ? req.old(name, undefined) : undefined;
+  const value = (oldVal !== undefined && oldVal !== null)
+    ? oldVal
+    : (options.value !== undefined ? options.value : (options.default ?? ''));
 
   // Check error state
   const errors = req?.__flash?.errors || {};

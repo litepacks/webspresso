@@ -23,7 +23,10 @@ function registerCommand(program) {
       console.log(`   Environment: ${options.env}\n`);
       
       const knex = await createDbInstance(config, options.env);
-      const migrationConfig = config.migrations || {};
+      const envConfig = (config && config[options.env] && typeof config[options.env] === 'object')
+        ? config[options.env]
+        : config;
+      const migrationConfig = (envConfig && envConfig.migrations) || config.migrations || {};
 
       try {
         if (options.forceUnlock) {
@@ -39,7 +42,7 @@ function registerCommand(program) {
             dryRun: Boolean(options.dryRun),
             unlockIfStale: Boolean(options.unlockIfStale || options.safe),
             waitForDb: Boolean(options.safe),
-            retries: options.retries || 5,
+            retries: options.retries ?? 5,
             logger: (msg) => console.log(`  → ${msg}`),
           });
 
@@ -78,7 +81,7 @@ function registerCommand(program) {
         }
       } catch (err) {
         console.error('❌ Migration failed:', err.message);
-        process.exit(1);
+        process.exitCode = 1;
       } finally {
         await knex.destroy();
       }

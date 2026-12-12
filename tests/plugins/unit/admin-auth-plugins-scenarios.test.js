@@ -639,7 +639,7 @@ describe('Coverage Boost: Admin Panel API Endpoints Exhaustive', () => {
     // inlineUpdateHandler
     const resInUpdate = createMockRes();
     await handlers.inlineUpdateHandler({
-      params: { inlineModel: 'Comment', inlineId: 101 },
+      params: { model: 'Article', id: 1, inlineModel: 'Comment', inlineId: 101 },
       body: { body: 'Updated text inline' },
     }, resInUpdate);
     expect(resInUpdate.statusCode).toBe(200);
@@ -647,7 +647,7 @@ describe('Coverage Boost: Admin Panel API Endpoints Exhaustive', () => {
     // inlineDeleteHandler
     const resInDel = createMockRes();
     await handlers.inlineDeleteHandler({
-      params: { inlineModel: 'Comment', inlineId: 101 },
+      params: { model: 'Article', id: 1, inlineModel: 'Comment', inlineId: 101 },
     }, resInDel);
     expect(resInDel._json.success).toBe(true);
   });

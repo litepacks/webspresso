@@ -80,10 +80,14 @@ class Bouncer {
   allows(actionOrPolicy, ...rest) {
     const parsed = this._parseArgs(actionOrPolicy, ...rest);
 
-    // Direct function rule
+    // Direct function rule (reject Promise returns in sync allows() to prevent Boolean(Promise) === true bypass)
     if (parsed.isFn) {
       try {
-        return Boolean(parsed.fn(this.user, parsed.resource));
+        const res = parsed.fn(this.user, parsed.resource);
+        if (res && typeof res.then === 'function') {
+          return false;
+        }
+        return Boolean(res);
       } catch {
         return false;
       }
@@ -137,6 +141,24 @@ class Bouncer {
   }
 
   /**
+   * Async version of allows() supporting async policy/gate functions safely
+   * @param {string|Function} actionOrPolicy
+   * @param {...any} rest
+   * @returns {Promise<boolean>}
+   */
+  async allowsAsync(actionOrPolicy, ...rest) {
+    const parsed = this._parseArgs(actionOrPolicy, ...rest);
+    if (parsed.isFn) {
+      try {
+        return Boolean(await parsed.fn(this.user, parsed.resource));
+      } catch {
+        return false;
+      }
+    }
+    return Boolean(await this.allows(actionOrPolicy, ...rest));
+  }
+
+  /**
    * Check if current user is denied from performing an action
    * @param {string|Function} actionOrPolicy
    * @param {...any} rest
@@ -183,8 +205,24 @@ function createBouncerMiddleware(options = {}) {
   const policyManager = options.policyManager || defaultPolicyManager;
 
   return function bouncerMiddleware(req, res, next) {
-    const user = req.user || req.auth?.user || null;
-    req.bouncer = new Bouncer(user, policyManager);
+    const resolveUser = () => {
+      if (req.user) return req.user;
+      if (req.auth) {
+        return typeof req.auth.user === 'function' ? req.auth.user() : req.auth.user;
+      }
+      return null;
+    };
+    const bouncer = new Bouncer(resolveUser(), policyManager);
+    // Resolve req.user dynamically so route-level jwt/auth middlewares work seamlessly
+    Object.defineProperty(bouncer, 'user', {
+      get: resolveUser,
+      set(val) {
+        req.user = val;
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    req.bouncer = bouncer;
     next();
   };
 }

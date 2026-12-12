@@ -49,13 +49,28 @@ function generateRouteManifest(options = {}) {
     const method = (d.method || 'GET').toUpperCase();
     const key = `${method}:${d.path}`;
     routeKeySet.add(key);
+    let serializedModuleConfig = null;
+    if (d.moduleConfig) {
+      serializedModuleConfig = { name: d.moduleConfig.name };
+      if (typeof d.moduleConfig.prefix === 'string') serializedModuleConfig.prefix = d.moduleConfig.prefix;
+      if (typeof d.moduleConfig.apiPrefix === 'string') serializedModuleConfig.apiPrefix = d.moduleConfig.apiPrefix;
+      if (typeof d.moduleConfig.pagePrefix === 'string') serializedModuleConfig.pagePrefix = d.moduleConfig.pagePrefix;
+      if (Array.isArray(d.moduleConfig.middlewares)) {
+        const stringMws = d.moduleConfig.middlewares.filter((m) => typeof m === 'string');
+        if (stringMws.length > 0) serializedModuleConfig.middlewares = stringMws;
+      }
+      if (Array.isArray(d.moduleConfig.middleware)) {
+        const stringMws = d.moduleConfig.middleware.filter((m) => typeof m === 'string');
+        if (stringMws.length > 0) serializedModuleConfig.middleware = stringMws;
+      }
+    }
     routes.push({
       type: d.type,
       method,
       path: d.path,
       source: d.source || (d.file ? path.relative(rootDir, d.file).split(path.sep).join('/') : ''),
       module: d.module || null,
-      moduleConfig: d.moduleConfig ? { name: d.moduleConfig.name } : null,
+      moduleConfig: serializedModuleConfig,
       target: 'discovered',
     });
   }

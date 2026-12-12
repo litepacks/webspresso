@@ -207,7 +207,13 @@ class RateLimiter {
  */
 function createRateLimiter(options = {}) {
   const limiter = new RateLimiter(options);
-  const mw = (req, res, next) => limiter.middleware(req, res, next);
+  const mw = (req, res, next) => {
+    const result = limiter.middleware(req, res, next);
+    if (result && typeof result.catch === 'function' && typeof next === 'function') {
+      return result.catch(next);
+    }
+    return result;
+  };
   mw.limiter = limiter;
   return mw;
 }

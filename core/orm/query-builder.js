@@ -802,16 +802,13 @@ class QueryBuilder {
         const parentJoinCol = relDef.type === 'belongsTo' ? foreignKey : localKey;
         const childJoinCol = relDef.type === 'belongsTo' ? ownerKey : foreignKey;
 
-        const sub = activeKnex(relatedModel.table)
+        let sub = activeKnex(relatedModel.table)
           .count('*')
           .whereRaw('?? = ??', [
             `${relatedModel.table}.${childJoinCol}`,
             `${this.model.table}.${parentJoinCol}`,
           ]);
-        if (relatedModel.scopes && relatedModel.scopes.softDelete) {
-          const delCol = relatedModel._deletedCol || 'deleted_at';
-          sub.whereNull(`${relatedModel.table}.${delCol}`);
-        }
+        sub = applyScopes(sub, this.scopeContext, relatedModel, 'read');
         qb = qb.select(sub.as(wc.alias));
       }
     }
@@ -854,52 +851,61 @@ class QueryBuilder {
       }
     }
 
-    // Apply wheres
-    for (const where of this.state.wheres) {
-      // Handle raw where clauses
-      if (where.raw) {
-        qb = where.boolean === 'or'
-          ? qb.orWhereRaw(where.sql, where.bindings)
-          : qb.whereRaw(where.sql, where.bindings);
-        continue;
-      }
+    // Apply wheres grouped inside parentheses so OR predicates cannot bypass global scopes (tenant, soft-delete, RLS)
+    if (this.state.wheres.length > 0) {
+      const wheres = this.state.wheres;
+      qb = qb.where(function applyGroupedWheres() {
+        let grouped = this;
+        for (let i = 0; i < wheres.length; i++) {
+          const where = wheres[i];
+          const isOr = i > 0 && where.boolean === 'or';
 
-      const method = where.boolean === 'or' ? 'orWhere' : 'where';
+          // Handle raw where clauses
+          if (where.raw) {
+            grouped = isOr
+              ? grouped.orWhereRaw(where.sql, where.bindings)
+              : grouped.whereRaw(where.sql, where.bindings);
+            continue;
+          }
 
-      switch (where.operator) {
-        case 'in':
-          qb = where.boolean === 'or'
-            ? qb.orWhereIn(where.column, where.value)
-            : qb.whereIn(where.column, where.value);
-          break;
-        case 'not in':
-          qb = where.boolean === 'or'
-            ? qb.orWhereNotIn(where.column, where.value)
-            : qb.whereNotIn(where.column, where.value);
-          break;
-        case 'between':
-          qb = where.boolean === 'or'
-            ? qb.orWhereBetween(where.column, where.value)
-            : qb.whereBetween(where.column, where.value);
-          break;
-        case 'not between':
-          qb = where.boolean === 'or'
-            ? qb.orWhereNotBetween(where.column, where.value)
-            : qb.whereNotBetween(where.column, where.value);
-          break;
-        case 'is null':
-          qb = where.boolean === 'or'
-            ? qb.orWhereNull(where.column)
-            : qb.whereNull(where.column);
-          break;
-        case 'is not null':
-          qb = where.boolean === 'or'
-            ? qb.orWhereNotNull(where.column)
-            : qb.whereNotNull(where.column);
-          break;
-        default:
-          qb = qb[method](where.column, where.operator, where.value);
-      }
+          const method = isOr ? 'orWhere' : 'where';
+
+          switch (where.operator) {
+            case 'in':
+              grouped = isOr
+                ? grouped.orWhereIn(where.column, where.value)
+                : grouped.whereIn(where.column, where.value);
+              break;
+            case 'not in':
+              grouped = isOr
+                ? grouped.orWhereNotIn(where.column, where.value)
+                : grouped.whereNotIn(where.column, where.value);
+              break;
+            case 'between':
+              grouped = isOr
+                ? grouped.orWhereBetween(where.column, where.value)
+                : grouped.whereBetween(where.column, where.value);
+              break;
+            case 'not between':
+              grouped = isOr
+                ? grouped.orWhereNotBetween(where.column, where.value)
+                : grouped.whereNotBetween(where.column, where.value);
+              break;
+            case 'is null':
+              grouped = isOr
+                ? grouped.orWhereNull(where.column)
+                : grouped.whereNull(where.column);
+              break;
+            case 'is not null':
+              grouped = isOr
+                ? grouped.orWhereNotNull(where.column)
+                : grouped.whereNotNull(where.column);
+              break;
+            default:
+              grouped = grouped[method](where.column, where.operator, where.value);
+          }
+        }
+      });
     }
 
     // Apply group by
@@ -1389,7 +1395,8 @@ class QueryBuilder {
       ? (direction === 'asc' ? 'desc' : 'asc')
       : direction;
     cursorQb.orderBy(cursorColumn, effectiveDir);
-    cursorQb.limit(pageLimit + 1);
+    // Bypass .limit() re-clamping so lookahead (+1) works even when pageLimit === maxLimit
+    cursorQb.state.limitValue = pageLimit + 1;
 
     const rows = await cursorQb.list();
     const hasMore = rows.length > pageLimit;

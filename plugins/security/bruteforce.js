@@ -37,6 +37,7 @@ class BruteForceTracker {
     this.lockoutMs = parseWindow(options.lockout || '15m');
     this.progressiveDelay = options.progressiveDelay !== false;
     this.delayStepMs = options.delayStepMs || 200;
+    this.maxEntries = options.maxEntries || 10000;
 
     this.attempts = new Map(); // ip -> { count: number, firstAttempt: number, lockedUntil: number|null }
   }
@@ -95,6 +96,10 @@ class BruteForceTracker {
       locked = true;
     }
 
+    if (!this.attempts.has(ip) && this.attempts.size >= this.maxEntries) {
+      const oldestKey = this.attempts.keys().next().value;
+      if (oldestKey !== undefined) this.attempts.delete(oldestKey);
+    }
     this.attempts.set(ip, record);
     return {
       locked,
@@ -139,10 +144,16 @@ class BruteForceTracker {
  */
 function createBruteForceMiddleware(options = {}) {
   const routes = (options.routes || DEFAULT_AUTH_ROUTES).map(r => r.toLowerCase());
+  const methods = new Set((options.methods || ['POST']).map(m => String(m).toUpperCase()));
   const tracker = new BruteForceTracker(options);
   const { firewall, incidentRecorder, banOnExceeded = false } = options;
 
   return function bruteForceMiddleware(req, res, next) {
+    const method = String(req.method || 'GET').toUpperCase();
+    if (!methods.has(method)) {
+      return next();
+    }
+
     const rawPath = (req.path || req.url || '').split('?')[0].toLowerCase();
     const isTargetRoute = routes.some(target => rawPath === target || rawPath.endsWith(target));
 
@@ -151,13 +162,14 @@ function createBruteForceMiddleware(options = {}) {
     }
 
     const clientIp = extractClientIp(req);
+    const trackerKey = `${clientIp}::${rawPath}`;
 
     if (firewall && firewall.isWhitelisted(clientIp)) {
       return next();
     }
 
-    // 1. Check if IP is currently locked out
-    const status = tracker.check(clientIp);
+    // 1. Check if IP is currently locked out on this auth route
+    const status = tracker.check(trackerKey);
     if (status.locked) {
       res.setHeader('Retry-After', String(status.remainingSeconds));
 
@@ -182,7 +194,7 @@ function createBruteForceMiddleware(options = {}) {
     }
 
     // 2. Apply progressive delay if needed
-    const delayMs = tracker.getDelayMs(clientIp);
+    const delayMs = tracker.getDelayMs(trackerKey);
     const continueExecution = () => {
       // Intercept response finish
       res.on('finish', () => {
@@ -190,7 +202,7 @@ function createBruteForceMiddleware(options = {}) {
 
         // HTTP 401 Unauthorized indicates failed credential check
         if (statusCode === 401) {
-          const result = tracker.recordFailure(clientIp);
+          const result = tracker.recordFailure(trackerKey);
 
           if (result.locked) {
             if (incidentRecorder) {
@@ -221,8 +233,8 @@ function createBruteForceMiddleware(options = {}) {
             }
           }
         } else if (statusCode >= 200 && statusCode < 300) {
-          // Successful login resets tracker
-          tracker.recordSuccess(clientIp);
+          // Successful POST login resets tracker for this IP + route
+          tracker.recordSuccess(trackerKey);
         }
       });
 

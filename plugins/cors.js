@@ -46,6 +46,9 @@ function createCorsMiddleware(options = {}) {
     : String(config.exposedHeaders);
 
   function isOriginAllowed(reqOrigin, callback) {
+    if (config.origin === false) {
+      return callback(null, false);
+    }
     if (!config.origin || config.origin === '*') {
       if (config.credentials) {
         return callback(null, false);
@@ -114,7 +117,15 @@ function createCorsMiddleware(options = {}) {
 
       if (allowedOrigin && allowedOrigin !== '*' && allowedOrigin !== 'null') {
         res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-        res.setHeader('Vary', 'Origin');
+        const existingVary = typeof res.getHeader === 'function' ? res.getHeader('Vary') : null;
+        if (!existingVary) {
+          res.setHeader('Vary', 'Origin');
+        } else {
+          const varyStr = Array.isArray(existingVary) ? existingVary.join(', ') : String(existingVary);
+          if (!varyStr.toLowerCase().split(',').map((v) => v.trim()).includes('origin')) {
+            res.setHeader('Vary', `${varyStr}, Origin`);
+          }
+        }
         if (config.credentials) {
           res.setHeader('Access-Control-Allow-Credentials', 'true');
         }

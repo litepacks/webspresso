@@ -409,6 +409,13 @@ class WebhookDispatcher extends EventEmitter {
       };
     }
 
+    // Prevent unhandled promise rejections for fire-and-forget deliveries
+    for (const p of executionPromises) {
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    }
+
     return { dispatched: endpoints.length, deliveries };
   }
 

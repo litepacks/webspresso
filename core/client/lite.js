@@ -102,6 +102,19 @@ function createLiteClientRuntime(options = {}) {
   const rootOption = options.root || options.document;
   const debug = NOOP_DEBUGGER;
 
+  const formsRegistry = new Map();
+
+  function pruneDetachedForms(scopeEl) {
+    for (const [el, handle] of formsRegistry.entries()) {
+      if (el.isConnected === false || (scopeEl && typeof scopeEl.contains === 'function' && scopeEl.contains(el))) {
+        try {
+          if (handle && typeof handle.destroy === 'function') handle.destroy();
+        } catch (_) {}
+        formsRegistry.delete(el);
+      }
+    }
+  }
+
   const fragments = createFragmentCoordinator({
     root: rootOption,
     fetch: options.fetch,
@@ -116,6 +129,16 @@ function createLiteClientRuntime(options = {}) {
     refetchInterval: options.refetchInterval,
     refetchIntervalInBackground: options.refetchIntervalInBackground,
     getCsrfToken: options.getCsrfToken || (() => discoverCsrfToken(rootOption)),
+    onBeforePatch: (el) => {
+      pruneDetachedForms(el);
+    },
+    onAfterPatch: (el) => {
+      if (el && typeof el.querySelectorAll === 'function') {
+        for (const formEl of el.querySelectorAll('form[data-w-form]')) {
+          getFormHandle(formEl);
+        }
+      }
+    },
   });
 
   const apiConfig = {
@@ -144,7 +167,6 @@ function createLiteClientRuntime(options = {}) {
           })
         : NOOP_SERVICES;
 
-  const formsRegistry = new Map();
   function getFormHandle(nameOrEl) {
     if (!nameOrEl) return null;
     if (typeof nameOrEl === 'string') {

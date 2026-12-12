@@ -253,8 +253,8 @@ function emailPlugin(options = {}) {
       }
       ctx.mailer = mailer;
 
-      const registry = ctx.serviceRegistry || ctx.services || ctx.app?.serviceRegistry;
-      if (registry) {
+      const serviceRegistry = ctx.serviceRegistry || ctx.services || ctx.app?.serviceRegistry;
+      if (serviceRegistry) {
         const { createMailServices } = require('../../src/services/builtins/mail');
         const mailServices = createMailServices({
           emailService,
@@ -263,8 +263,8 @@ function emailPlugin(options = {}) {
           tableName,
         });
         for (const [name, def] of Object.entries(mailServices)) {
-          if (!registry.has(name)) {
-            registry.register(name, def);
+          if (!serviceRegistry.has(name)) {
+            serviceRegistry.register(name, def);
           }
         }
       }

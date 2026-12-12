@@ -17,7 +17,7 @@ function formatLabels(labels) {
   if (!labels || Object.keys(labels).length === 0) return '';
   const parts = Object.entries(labels)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${k}="${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+    .map(([k, v]) => `${k}="${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r')}"`);
   return `{${parts.join(',')}}`;
 }
 

@@ -144,7 +144,7 @@ function createHonoCompatRes(c) {
     },
     cookie(name, value, opts = {}) {
       let cookieStr = `${name}=${encodeURIComponent(value)}`;
-      if (opts.maxAge) cookieStr += `; Max-Age=${opts.maxAge}`;
+      if (opts.maxAge !== undefined && opts.maxAge !== null) cookieStr += `; Max-Age=${opts.maxAge}`;
       if (opts.httpOnly) cookieStr += '; HttpOnly';
       if (opts.secure) cookieStr += '; Secure';
       if (opts.path) cookieStr += `; Path=${opts.path}`;
@@ -211,9 +211,12 @@ function createHonoCompatRes(c) {
       const writer = writable.getWriter();
       const encoder = new TextEncoder();
 
+      const mapFn = typeof maybeOptions.map === 'function' ? maybeOptions.map : null;
+
       const controller = {
         async write(chunk) {
-          const text = typeof chunk === 'object' && !Buffer.isBuffer(chunk) ? JSON.stringify(chunk) : String(chunk);
+          const mapped = mapFn ? mapFn(chunk) : chunk;
+          const text = typeof mapped === 'object' && !Buffer.isBuffer(mapped) ? JSON.stringify(mapped) : String(mapped);
           await writer.write(encoder.encode(text));
         },
         async close() {
@@ -237,6 +240,9 @@ function createHonoCompatRes(c) {
               await controller.write(chunk);
             }
           }
+        } catch (err) {
+          try { await writer.abort(err); } catch (_) {}
+          return;
         } finally {
           try { await writer.close(); } catch (_) {}
         }

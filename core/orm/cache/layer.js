@@ -72,6 +72,7 @@ class OrmCacheLayer {
   shouldBypassRead(model, knex) {
     if (!this.provider) return true;
     if (!this.strategyFor(model)) return true;
+    if (model && model.rls) return true;
     if (isTransactionKnex(knex)) return true;
     return false;
   }

@@ -7413,7 +7413,7 @@ export function defineFragment<TInput = Record<string, unknown>, TData = Record<
 ): FragmentDefinition<TInput, TData> & { __isWebspressoFragment: true };
 
 export interface ApiResultEnvelope<TData = unknown> {
-  readonly __webspressoApiResult: true;
+  readonly __isWebspressoApiResult: true;
   readonly data: TData;
   readonly invalidate: string[];
   readonly status?: number;
@@ -7437,9 +7437,10 @@ export function onTransactionCommit(callback: () => void): void;
 export function createApiClient(options?: Record<string, unknown>): ClientApiClient;
 export function createFormHandle(formEl: HTMLFormElement, options?: Record<string, unknown>): ClientFormHandle;
 export function parseFormElement(formEl: HTMLFormElement, options?: Record<string, unknown>): {
+  data: Record<string, unknown>;
   values: Record<string, unknown>;
-  hasFile: boolean;
-  formData: FormData;
+  formData: FormData | null;
+  isMultipart: boolean;
 };
 export interface ClientRuntimeOptions<TServices extends Record<string, any> = AppClientServices> {
   root?: Document | Element;

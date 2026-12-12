@@ -331,7 +331,7 @@ describe('polar core modules', () => {
       const secret = `whsec_${Buffer.from('test-secret-key-1234567890').toString('base64')}`;
       const payload = '{"type":"test"}';
       const id = 'msg_1';
-      const ts = '1700000000';
+      const ts = String(Math.floor(Date.now() / 1000));
       const clean = Buffer.from(secret.slice(6), 'base64');
       const sig = crypto.createHmac('sha256', clean).update(`${id}.${ts}.${payload}`).digest('base64');
       expect(verifyPolarWebhook(payload, {

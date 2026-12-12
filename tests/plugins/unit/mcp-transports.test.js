@@ -88,7 +88,7 @@ describe('MCP Transports & Security', () => {
       expect(isLocalhost({ ip: '127.0.0.1' })).toBe(true);
       expect(isLocalhost({ ip: '::1' })).toBe(true);
       expect(isLocalhost({ ip: '::ffff:127.0.0.1' })).toBe(true);
-      expect(isLocalhost({ hostname: 'localhost' })).toBe(true);
+      expect(isLocalhost({ hostname: 'localhost' })).toBe(false);
       expect(isLocalhost({ ip: '192.168.1.50' })).toBe(false);
       expect(isLocalhost({ ip: '85.105.20.1' })).toBe(false);
     });

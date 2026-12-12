@@ -83,7 +83,8 @@ function matchIpOrCidr(ip, pattern) {
  * In-Memory Firewall & Ban Store
  */
 class MemoryFirewallStore {
-  constructor() {
+  constructor(options = {}) {
+    this.maxEntries = options.maxEntries || 10000;
     this.banned = new Map(); // ip -> { ip, reason, bannedAt, expiresAt, isPermanent, violations, meta }
     this.violations = new Map(); // ip -> [{ timestamp, type, meta }]
     this.totalBansCount = 0;
@@ -91,6 +92,10 @@ class MemoryFirewallStore {
   }
 
   setBan(ip, record) {
+    if (!this.banned.has(ip) && this.banned.size >= this.maxEntries) {
+      const oldestKey = this.banned.keys().next().value;
+      if (oldestKey !== undefined) this.banned.delete(oldestKey);
+    }
     this.banned.set(ip, record);
     this.totalBansCount++;
   }

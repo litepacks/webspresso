@@ -783,6 +783,12 @@ function createFragmentCoordinator(options = {}) {
   function applyFragmentPatch(inst, fragmentPayload, reqVersion, chainId = null, requestedInput = null) {
     if (!inst || !inst.el) return false;
 
+    const patchKey = `${inst.instanceId}:${reqVersion}`;
+    const patchOpts = pendingPatchOptsByKey.get(patchKey) || null;
+    if (patchOpts) {
+      pendingPatchOptsByKey.delete(patchKey);
+    }
+
     if (reqVersion < inst.version) {
       if (debug) {
         debug.trackDiscardedResponse({
@@ -799,12 +805,6 @@ function createFragmentCoordinator(options = {}) {
 
     const html = fragmentPayload && typeof fragmentPayload.html === 'string' ? fragmentPayload.html : '';
     if (!html) return false;
-
-    const patchKey = `${inst.instanceId}:${reqVersion}`;
-    const patchOpts = pendingPatchOptsByKey.get(patchKey) || null;
-    if (patchOpts) {
-      pendingPatchOptsByKey.delete(patchKey);
-    }
 
     const patchMeta = {
       hookChainDepth: (patchOpts && patchOpts.hookChainDepth) || 0,
@@ -873,7 +873,24 @@ function createFragmentCoordinator(options = {}) {
         onNodeAdded: options.onNodeAdded,
       });
     } else {
-      inst.el.innerHTML = html;
+      // Unwrap matching outer [data-w-fragment] wrapper so lite runtime doesn't nest duplicate roots
+      let innerHtml = html;
+      const doc = inst.el.ownerDocument || (typeof document !== 'undefined' ? document : null);
+      if (doc && typeof doc.createElement === 'function') {
+        const tpl = doc.createElement('template');
+        tpl.innerHTML = html.trim();
+        const firstEl = tpl.content && tpl.content.firstElementChild;
+        if (
+          firstEl &&
+          tpl.content.children &&
+          tpl.content.children.length === 1 &&
+          typeof firstEl.hasAttribute === 'function' &&
+          firstEl.hasAttribute('data-w-fragment')
+        ) {
+          innerHtml = firstEl.innerHTML;
+        }
+      }
+      inst.el.innerHTML = innerHtml;
     }
 
     // Clear lazy unloaded markers once a real patch is applied
@@ -1448,6 +1465,13 @@ function createFragmentCoordinator(options = {}) {
     } catch (err) {
       const waiters = inflightBatchWaiters.splice(0, inflightBatchWaiters.length);
       for (const w of waiters) w.reject(err);
+      if (inFlightBatchCount > 0) {
+        inFlightBatchCount -= 1;
+      }
+      if (followUpNeeded || pendingTags.size > 0) {
+        followUpNeeded = false;
+        Promise.resolve().then(() => flushInvalidations().catch(() => {}));
+      }
       throw err;
     } finally {
       if (inFlightBatchCount > 0) {

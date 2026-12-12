@@ -405,7 +405,7 @@ function renderPreviewHtml(messages = [], basePath = '/_webspresso/mail-preview'
         <div class="viewport-container">
           \${activeTab === 'html' ? \`
             <div class="preview-frame-wrapper \${activeViewport}">
-              <iframe id="previewFrame" src="${basePath}/api/messages/\${msg.id}/html"></iframe>
+              <iframe id="previewFrame" sandbox="" src="${basePath}/api/messages/\${msg.id}/html"></iframe>
             </div>
           \` : activeTab === 'text' ? \`
             <pre class="code-view">\${escapeHtml(msg.text || '(No plain text body)')}</pre>
@@ -524,7 +524,12 @@ function createMailPreviewHandlers({ mailer, basePath = '/_webspresso/mail-previ
         return res.status(404).send('<p>Message not found</p>');
       }
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.send(msg.html || `<pre>${msg.text || 'No content'}</pre>`);
+      const safeText = String(msg.text || 'No content')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+      res.send(msg.html || `<pre>${safeText}</pre>`);
     },
 
     /**

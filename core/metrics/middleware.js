@@ -112,6 +112,13 @@ function createMetricsManager(options = {}, context = {}) {
 
     activeRequests.inc();
     const startHrTime = process.hrtime.bigint();
+    let decremented = false;
+    const decActive = () => {
+      if (!decremented) {
+        decremented = true;
+        activeRequests.dec();
+      }
+    };
 
     res.on('finish', () => {
       try {
@@ -119,15 +126,24 @@ function createMetricsManager(options = {}, context = {}) {
         const method = req.method || 'GET';
         const status = String(res.statusCode || 200);
 
-        // Extract normalized route path or fallback
-        const route = (req.route && req.route.path) ? String(req.route.path) : (req.path || '/');
+        // Extract normalized route path; collapse unmatched 404s to prevent cardinality DoS
+        let route;
+        if (req.route && req.route.path) {
+          route = String(req.route.path);
+        } else if (res.statusCode === 404) {
+          route = '__unmatched__';
+        } else {
+          route = req.path || '/';
+        }
 
         requestsTotal.inc({ method, route, status });
         requestDuration.observe({ method, route }, durationSec);
       } finally {
-        activeRequests.dec();
+        decActive();
       }
     });
+
+    res.on('close', decActive);
 
     next();
   }

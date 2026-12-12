@@ -287,7 +287,8 @@ function applyRlsScope(qb, context, model, action = 'read', mutationData = null)
     const tid = getTenantId(user, context);
     if (tid !== null) {
       builder = builder.where(rls.tenantColumn, tid);
-    } else if (!user) {
+    } else {
+      // Fail closed when tenant ID is missing (even if user object is present)
       builder = builder.whereRaw('1 = 0');
     }
   }

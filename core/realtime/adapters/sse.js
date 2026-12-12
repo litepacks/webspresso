@@ -110,6 +110,13 @@ class SseAdapter {
 
       this.eventSource.onerror = (err) => {
         this._isOpen = false;
+        // Close native EventSource before emitting disconnected so ReconnectManager does not open duplicate streams
+        if (this.eventSource && typeof this.eventSource.close === 'function') {
+          try {
+            this.eventSource.close();
+          } catch (_) {}
+          this.eventSource = null;
+        }
         this._emit('disconnected', err);
         if (!isSettled) {
           isSettled = true;

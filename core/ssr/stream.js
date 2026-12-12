@@ -122,11 +122,12 @@ function createHtmlStream(options = {}) {
         if (deferredItem && typeof deferredItem === 'object' && deferredItem.loadingTemplate) {
           try {
             const slotLoadingHtml = env.render(deferredItem.loadingTemplate, { ...context, __streaming: true });
+            const escapedKey = String(key).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             const slotRegex = new RegExp(
-              `(<([a-zA-Z0-9_-]+)\\b[^>]*data-stream-target=["']${key}["'][^>]*>)\\s*(<\\/\\2>)`,
+              `(<([a-zA-Z0-9_-]+)\\b[^>]*data-stream-target=["']${escapedKey}["'][^>]*>)\\s*(<\\/\\2>)`,
               'g'
             );
-            shellHtml = shellHtml.replace(slotRegex, `$1${slotLoadingHtml}$3`);
+            shellHtml = shellHtml.replace(slotRegex, (_, open, _tag, close) => `${open}${slotLoadingHtml}${close}`);
           } catch (_) {}
         }
       }
@@ -135,7 +136,7 @@ function createHtmlStream(options = {}) {
       if (loadingHtml) {
         shellHtml = shellHtml.replace(
           /(<([a-zA-Z0-9_-]+)\b[^>]*data-stream-target=["'][^"']+["'][^>]*>)\s*(<\/\2>)/g,
-          `$1${loadingHtml}$3`
+          (_, open, _tag, close) => `${open}${loadingHtml}${close}`
         );
       }
 
@@ -195,7 +196,9 @@ function createHtmlStream(options = {}) {
               slotHtml = await transformHtml(slotHtml);
             }
           } else {
-            slotHtml = typeof resolvedData === 'string' ? resolvedData : JSON.stringify(resolvedData);
+            const rawStr = typeof resolvedData === 'string' ? resolvedData : JSON.stringify(resolvedData);
+            // Prevent </template> breakout XSS when raw data is injected into <template>
+            slotHtml = String(rawStr ?? '').replace(/<\/template/gi, '<\\/template');
           }
 
           const safeKeyAttr = escapeHtmlAttr(key);
@@ -362,7 +365,13 @@ function renderStream(res, templatePath, context = {}, options = {}) {
 
     if (req && typeof req.on === 'function') {
       req.on('aborted', cleanup);
-      req.on('close', cleanup);
+    }
+    if (res && typeof res.on === 'function') {
+      res.on('close', () => {
+        if (!res.writableFinished) {
+          cleanup();
+        }
+      });
     }
 
     stream.on('data', (chunk) => {
@@ -397,7 +406,10 @@ function renderStream(res, templatePath, context = {}, options = {}) {
           }
         } else if (!res.writableEnded && !res.destroyed) {
           if (typeof res.write === 'function') {
-            res.write(`<!-- Streaming Error: ${err.message} -->`);
+            const safeErrMsg = process.env.NODE_ENV === 'production'
+              ? 'Streaming error'
+              : escapeCommentText(err.message || 'Unknown error');
+            res.write(`<!-- Streaming Error: ${safeErrMsg} -->`);
           }
           if (typeof res.end === 'function') {
             res.end();

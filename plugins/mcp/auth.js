@@ -14,13 +14,11 @@ const { safeCompare: safeEqual } = require('../../core/utils/crypto');
  * @returns {boolean}
  */
 function isLocalhost(req) {
-  const ip = req.ip || req.connection?.remoteAddress || '';
+  const ip = req.socket?.remoteAddress || req.connection?.remoteAddress || req.ip || '';
   return (
     ip === '127.0.0.1' ||
     ip === '::1' ||
-    ip === '::ffff:127.0.0.1' ||
-    ip.endsWith('127.0.0.1') ||
-    req.hostname === 'localhost'
+    ip === '::ffff:127.0.0.1'
   );
 }
 

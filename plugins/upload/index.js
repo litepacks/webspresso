@@ -244,18 +244,38 @@ function uploadPlugin(options = {}) {
           });
         }
 
-        const { originalName, mimeType, key, expiresInSeconds, expiresInMs } = req.body || {};
-        if (!originalName) {
+        const { originalName, mimeType, expiresInSeconds, expiresInMs } = req.body || {};
+        if (!originalName || typeof originalName !== 'string') {
           return res.status(400).json({ error: 'originalName is required in request body' });
         }
 
+        const resolvedMime = String(mimeType || 'application/octet-stream').trim().toLowerCase();
+        const ext = path.extname(originalName).toLowerCase();
+        const dangerousExts = new Set(['.html', '.htm', '.svg', '.js', '.mjs', '.cjs', '.php', '.sh', '.exe', '.bat', '.cmd', '.ps1']);
+        const dangerousMimes = new Set(['text/html', 'image/svg+xml', 'application/javascript', 'text/javascript', 'application/x-httpd-php']);
+        if (!options.allowExecutable && (dangerousExts.has(ext) || dangerousMimes.has(resolvedMime))) {
+          return res.status(400).json({ error: `Disallowed file type for presigned upload: ${originalName}` });
+        }
+
+        if (Array.isArray(options.allowedMimeTypes) && options.allowedMimeTypes.length > 0 && !options.allowedMimeTypes.includes(resolvedMime)) {
+          return res.status(400).json({ error: `MIME type "${resolvedMime}" is not allowed` });
+        }
+
+        const maxExpSec = typeof options.maxPresignExpiresInSeconds === 'number' ? options.maxPresignExpiresInSeconds : 3600;
+        const safeExpiresSec = expiresInSeconds !== undefined
+          ? Math.min(Math.max(1, Number(expiresInSeconds) || 300), maxExpSec)
+          : undefined;
+        const safeExpiresMs = expiresInMs !== undefined
+          ? Math.min(Math.max(1000, Number(expiresInMs) || 300000), maxExpSec * 1000)
+          : undefined;
+
         try {
+          // Never accept arbitrary client-supplied `key` to prevent cross-tenant/prefix bucket overwrites
           const result = await provider.createSignedUploadUrl({
             originalName,
-            mimeType: mimeType || 'application/octet-stream',
-            key,
-            expiresInSeconds,
-            expiresInMs,
+            mimeType: resolvedMime,
+            expiresInSeconds: safeExpiresSec,
+            expiresInMs: safeExpiresMs,
           });
           return res.json(result);
         } catch (err) {

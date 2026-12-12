@@ -151,14 +151,16 @@ function createStandaloneWatch(engine, source, callback, options = {}) {
     }
   }
 
+  let stopEffect = null;
+
   function stopWatch() {
     if (stopped) return;
     stopped = true;
     runCleanup();
-    stopEffect();
+    if (stopEffect) stopEffect();
   }
 
-  const stopEffect = engine.effect(() => {
+  stopEffect = engine.effect(() => {
     if (stopped) return;
 
     let newValue;
@@ -204,6 +206,10 @@ function createStandaloneWatch(engine, source, callback, options = {}) {
 
     if (once) stopWatch();
   });
+
+  if (stopped && stopEffect) {
+    stopEffect();
+  }
 
   return stopWatch;
 }
@@ -1263,7 +1269,7 @@ function createControllerRuntime(options = {}) {
           try {
             userCleanup();
           } catch (e) {
-            handleError(e, 'watch:cleanup');
+            handleControllerError(e, { phase: 'watch:cleanup' });
           }
           userCleanup = null;
         }
@@ -1275,14 +1281,16 @@ function createControllerRuntime(options = {}) {
         }
       }
 
+      let stopEffect = null;
+
       function stopWatch() {
         if (stopped) return;
         stopped = true;
         runCleanup();
-        stopEffect();
+        if (stopEffect) stopEffect();
       }
 
-      const stopEffect = datastar.engine.effect(() => {
+      stopEffect = datastar.engine.effect(() => {
         if (stopped || !isConnected()) return;
 
         let newValue;
@@ -1292,7 +1300,7 @@ function createControllerRuntime(options = {}) {
             deepTouch(newValue);
           }
         } catch (err) {
-          handleError(err, 'watch:getter');
+          handleControllerError(err, { phase: 'watch:getter' });
           return;
         }
 
@@ -1308,7 +1316,7 @@ function createControllerRuntime(options = {}) {
                 callback(newValue, undefined, onCleanup);
               });
             } catch (err) {
-              handleError(err, 'watch:callback');
+              handleControllerError(err, { phase: 'watch:callback' });
             }
             if (once) {
               stopWatch();
@@ -1334,13 +1342,17 @@ function createControllerRuntime(options = {}) {
             callback(newValue, prev, onCleanup);
           });
         } catch (err) {
-          handleError(err, 'watch:callback');
+          handleControllerError(err, { phase: 'watch:callback' });
         }
 
         if (once) {
           stopWatch();
         }
       });
+
+      if (stopped && stopEffect) {
+        stopEffect();
+      }
 
       cleanupCallbacks.push(stopWatch);
       return stopWatch;

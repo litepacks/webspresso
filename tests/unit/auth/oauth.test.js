@@ -45,7 +45,8 @@ describe('OAuth 2.0 Core Module', () => {
       const stateToken = createSignedState(payload, testSecret);
 
       expect(typeof stateToken).toBe('string');
-      expect(stateToken.split('.').length).toBe(2);
+      expect(stateToken.split('.').length).toBe(4);
+      expect(stateToken.startsWith('v1.')).toBe(true);
 
       const decoded = verifySignedState(stateToken, testSecret);
       expect(decoded.returnTo).toBe('/dashboard');
@@ -495,7 +496,7 @@ describe('OAuth 2.0 Core Module', () => {
         expect(ghNormNoExtra.id).toBe('99');
         expect(ghNormNoExtra.username).toBe('dev');
         expect(ghNormNoExtra.email).toBe('dev@test.com');
-        expect(ghNormNoExtra.emailVerified).toBe(true);
+        expect(ghNormNoExtra.emailVerified).toBe(false);
       });
     });
 

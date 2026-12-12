@@ -213,17 +213,22 @@ class RealtimeClient {
       onPerform: (sub, action, data) => this._handleSubscriptionPerform(sub, action, data),
       onAdapterSubscribe: (sub) => {
         if (this.isConnected()) {
-          return this._adapterSubscribe(sub);
+          const handle = this._adapterSubscribe(sub);
+          sub._adapterHandle = handle || null;
+          return handle;
         }
         return null;
       },
       onAdapterUnsubscribe: (sub) => {
-        if (this.adapter && typeof this.adapter.unsubscribe === 'function') {
-          try {
+        try {
+          if (sub._adapterHandle && typeof sub._adapterHandle.unsubscribe === 'function') {
+            sub._adapterHandle.unsubscribe();
+            sub._adapterHandle = null;
+          } else if (this.adapter && typeof this.adapter.unsubscribe === 'function') {
             this.adapter.unsubscribe(sub.identifier, sub.params, sub);
-          } catch (err) {
-            console.error(`[realtime] Error unsubscribing "${sub.identifier}":`, err);
           }
+        } catch (err) {
+          console.error(`[realtime] Error unsubscribing "${sub.identifier}":`, err);
         }
       },
     });

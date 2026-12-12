@@ -162,6 +162,7 @@ function loadCascadingMiddlewares(baseDir, relativeFilePath, middlewareRegistry 
       }
     } catch (err) {
       console.error(`[webspresso] Failed to load middleware from "${file}":`, err.message);
+      throw err;
     }
   }
 
@@ -333,6 +334,7 @@ async function executeCascadingLayoutLoads(layouts, req, ctx, isDev = false) {
       }
     } catch (err) {
       console.error(`[webspresso] Error in layout loader "${layout.configPath}":`, err.message);
+      throw err;
     }
   }
 }

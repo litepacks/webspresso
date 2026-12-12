@@ -25,6 +25,14 @@ function verifyPolarWebhook(rawPayload, headers, secret) {
   const webhookId = headers['webhook-id'] || headers['x-webhook-id'] || '';
   const webhookTimestamp = headers['webhook-timestamp'] || headers['x-webhook-timestamp'] || '';
 
+  // Reject stale/replayed timestamps when Standard Webhooks timestamp header is present (±300s tolerance)
+  if (webhookTimestamp) {
+    const tsSec = Number(webhookTimestamp);
+    if (!Number.isFinite(tsSec) || Math.abs(Math.floor(Date.now() / 1000) - tsSec) > 300) {
+      return false;
+    }
+  }
+
   const candidates = signatureHeader
     .split(/[\s,]+/)
     .map((s) => s.trim().replace(/^v1=|^v1,/, ''))
@@ -217,7 +225,8 @@ async function handlePolarWebhookEvent(event, knex, config, hooks = {}) {
   }
 }
 
-function createWebhookRawBodyMiddleware(paths = []) {
+function createWebhookRawBodyMiddleware(paths = [], options = {}) {
+  const maxBytes = typeof options.maxBytes === 'number' ? options.maxBytes : 1024 * 1024; // 1 MB cap
   const normalized = new Set(
     (Array.isArray(paths) ? paths : [paths]).map((p) => (p.startsWith('/') ? p : `/${p}`))
   );
@@ -226,12 +235,29 @@ function createWebhookRawBodyMiddleware(paths = []) {
     if (!normalized.has(req.path)) return next();
 
     const chunks = [];
-    req.on('data', (chunk) => chunks.push(chunk));
+    let totalBytes = 0;
+    let aborted = false;
+
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        aborted = true;
+        chunks.length = 0;
+        res.status(413).json({ error: 'Payload Too Large' });
+        if (typeof req.destroy === 'function') req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
     req.on('end', () => {
+      if (aborted) return;
       req.rawBody = Buffer.concat(chunks);
       next();
     });
-    req.on('error', next);
+    req.on('error', (err) => {
+      if (!aborted) next(err);
+    });
   };
 }
 

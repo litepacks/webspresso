@@ -756,20 +756,28 @@ function isColumnSortable(name, meta, model) {
       for (const item of items) {
         if (!item || typeof item !== 'object') continue;
         const itemId = item[targetModel.primaryKey || 'id'];
+        const hiddenTargetCols = new Set(targetModel.hidden || []);
 
         if (item._delete === true || item._destroy === true) {
           if (itemId) {
+            const existing = await targetRepo.findById(itemId);
+            if (!existing || String(existing[fk]) !== String(parentId)) continue;
             await targetRepo.delete(itemId);
           }
         } else if (itemId) {
+          const existing = await targetRepo.findById(itemId);
+          if (!existing || String(existing[fk]) !== String(parentId)) continue;
           const cleanItem = { ...item };
           delete cleanItem._delete;
           delete cleanItem._destroy;
+          delete cleanItem[fk];
+          for (const h of hiddenTargetCols) delete cleanItem[h];
           await targetRepo.update(itemId, cleanItem);
         } else {
           const cleanItem = { ...item, [fk]: parentId };
           delete cleanItem._delete;
           delete cleanItem._destroy;
+          for (const h of hiddenTargetCols) delete cleanItem[h];
           await targetRepo.create(cleanItem);
         }
       }
@@ -1217,22 +1225,33 @@ function isColumnSortable(name, meta, model) {
 
 
 
+  function resolveDeclaredInline(modelName, inlineModelName) {
+    const model = getModelFromDb(modelName);
+    const inlineModel = getModelFromDb(inlineModelName);
+    if (!model || !inlineModel || model.admin?.enabled !== true) {
+      return null;
+    }
+    const inlineDef = (model.admin?.inlines || []).find((i) => i.model === inlineModelName);
+    if (!inlineDef) {
+      return null;
+    }
+    const fk = inlineDef.foreignKey || `${model.name.toLowerCase()}_id`;
+    return { model, inlineModel, inlineDef, fk };
+  }
+
   /**
    * List inline records for a specific parent record (Django Inlines-inspired)
    */
   async function inlineListHandler(req, res) {
     try {
       const { model: modelName, id, inlineModel: inlineModelName } = req.params;
-      const model = getModelFromDb(modelName);
-      const inlineModel = getModelFromDb(inlineModelName);
+      const resolved = resolveDeclaredInline(modelName, inlineModelName);
 
-      if (!model || !inlineModel) {
+      if (!resolved) {
         return res.status(404).json({ error: 'Model or inline model not found' });
       }
 
-      const inlineDef = (model.admin?.inlines || []).find(i => i.model === inlineModelName) || {};
-      const fk = inlineDef.foreignKey || `${model.name.toLowerCase()}_id`;
-
+      const { inlineModel, fk } = resolved;
       const repo = db.getRepository(inlineModel.name);
       const records = await repo.query().where(fk, id).find();
 
@@ -1248,18 +1267,20 @@ function isColumnSortable(name, meta, model) {
   async function inlineCreateHandler(req, res) {
     try {
       const { model: modelName, id, inlineModel: inlineModelName } = req.params;
-      const model = getModelFromDb(modelName);
-      const inlineModel = getModelFromDb(inlineModelName);
+      const resolved = resolveDeclaredInline(modelName, inlineModelName);
 
-      if (!model || !inlineModel) {
+      if (!resolved) {
         return res.status(404).json({ error: 'Model or inline model not found' });
       }
 
-      const inlineDef = (model.admin?.inlines || []).find(i => i.model === inlineModelName) || {};
-      const fk = inlineDef.foreignKey || `${model.name.toLowerCase()}_id`;
+      const { model, inlineModel, fk } = resolved;
+      if (model.admin?.readOnly || model.admin?.permissions?.edit === false || inlineModel.admin?.readOnly || inlineModel.admin?.permissions?.create === false) {
+        return res.status(403).json({ error: 'Inline creation is not permitted' });
+      }
 
       const repo = db.getRepository(inlineModel.name);
-      const payload = { ...req.body, [fk]: id };
+      const payload = { ...(req.body || {}), [fk]: id };
+      for (const h of inlineModel.hidden || []) delete payload[h];
       const record = await repo.create(payload);
 
       res.status(201).json({ data: sanitizeForOutput(record, inlineModel) });
@@ -1273,15 +1294,30 @@ function isColumnSortable(name, meta, model) {
    */
   async function inlineUpdateHandler(req, res) {
     try {
-      const { inlineModel: inlineModelName, inlineId } = req.params;
-      const inlineModel = getModelFromDb(inlineModelName);
+      const { model: modelName, id, inlineModel: inlineModelName, inlineId } = req.params;
+      const resolved = resolveDeclaredInline(modelName, inlineModelName);
 
-      if (!inlineModel) {
+      if (!resolved) {
         return res.status(404).json({ error: 'Inline model not found' });
       }
 
+      const { model, inlineModel, fk } = resolved;
+      if (model.admin?.readOnly || model.admin?.permissions?.edit === false || inlineModel.admin?.readOnly || inlineModel.admin?.permissions?.edit === false) {
+        return res.status(403).json({ error: 'Inline update is not permitted' });
+      }
+
       const repo = db.getRepository(inlineModel.name);
-      const record = await repo.update(inlineId, req.body);
+      if (typeof repo.findById === 'function') {
+        const existing = await repo.findById(inlineId);
+        if (!existing || String(existing[fk]) !== String(id)) {
+          return res.status(404).json({ error: 'Inline record not found' });
+        }
+      }
+
+      const payload = { ...(req.body || {}) };
+      delete payload[fk];
+      for (const h of inlineModel.hidden || []) delete payload[h];
+      const record = await repo.update(inlineId, payload);
 
       if (!record) {
         return res.status(404).json({ error: 'Inline record not found' });
@@ -1298,14 +1334,26 @@ function isColumnSortable(name, meta, model) {
    */
   async function inlineDeleteHandler(req, res) {
     try {
-      const { inlineModel: inlineModelName, inlineId } = req.params;
-      const inlineModel = getModelFromDb(inlineModelName);
+      const { model: modelName, id, inlineModel: inlineModelName, inlineId } = req.params;
+      const resolved = resolveDeclaredInline(modelName, inlineModelName);
 
-      if (!inlineModel) {
+      if (!resolved) {
         return res.status(404).json({ error: 'Inline model not found' });
       }
 
+      const { model, inlineModel, fk } = resolved;
+      if (model.admin?.readOnly || model.admin?.permissions?.edit === false || inlineModel.admin?.readOnly || inlineModel.admin?.permissions?.delete === false) {
+        return res.status(403).json({ error: 'Inline deletion is not permitted' });
+      }
+
       const repo = db.getRepository(inlineModel.name);
+      if (typeof repo.findById === 'function') {
+        const existing = await repo.findById(inlineId);
+        if (!existing || String(existing[fk]) !== String(id)) {
+          return res.status(404).json({ error: 'Inline record not found' });
+        }
+      }
+
       await repo.delete(inlineId);
 
       res.json({ success: true });
@@ -1514,11 +1562,12 @@ function isColumnSortable(name, meta, model) {
         ? req.query.fields.split(',').map(s => s.trim())
         : (model.admin.listFilter || model.admin.filterable || []);
 
+      const hiddenSet = new Set(model.hidden || []);
       const repo = db.getRepository(model.name);
       const facets = {};
 
       for (const field of requestedFields) {
-        if (!hasColumn(model, field)) continue;
+        if (!hasColumn(model, field) || hiddenSet.has(field)) continue;
         const rows = await repo.query().whereNotNull(field).select(field).find();
         const counts = {};
         for (const r of rows) {

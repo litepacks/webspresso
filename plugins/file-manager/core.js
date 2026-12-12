@@ -415,8 +415,12 @@ async function renameItem(baseDir, itemRelPath, newName) {
   resolveSafePath(baseDir, path.relative(baseDir, newFullPath));
 
   try {
-    await fs.access(oldFullPath);
+    const oldStat = await fs.lstat(oldFullPath);
+    if (oldStat.isFile()) {
+      validateSafeExtension(safeNewName);
+    }
   } catch (e) {
+    if (e instanceof ValidationError) throw e;
     throw new NotFoundError(`File or folder not found: ${itemRelPath}`);
   }
 
@@ -762,6 +766,7 @@ async function saveEditedImage(baseDir, itemPath, data, options = {}) {
     } catch {}
   }
 
+  validateSafeExtension(finalFileName);
   resolveSafePath(baseDir, path.relative(baseDir, finalTarget));
 
   await fs.writeFile(finalTarget, buffer);
@@ -893,17 +898,12 @@ async function saveFileContent(baseDir, itemPath, content, options = {}) {
     throw new ValidationError('Target path exists but is not a regular file');
   }
 
-  const originalExt = path.extname(target).replace(/^\./, '').toLowerCase();
-  let contentToSave = content;
-  if (originalExt === 'svg') {
-    contentToSave = sanitizeSvgContent(contentToSave);
-  }
-
   let finalTarget = target;
   let finalFileName = path.basename(target);
 
   if (newName) {
     const cleanNewName = sanitizeName(newName);
+    validateSafeExtension(cleanNewName);
     finalFileName = cleanNewName;
     finalTarget = path.join(path.dirname(target), cleanNewName);
   } else if (!overwrite) {
@@ -928,6 +928,13 @@ async function saveFileContent(baseDir, itemPath, content, options = {}) {
 
     finalTarget = candidatePath;
     finalFileName = candidateName;
+  }
+
+  validateSafeExtension(finalFileName);
+  const finalExt = path.extname(finalFileName).replace(/^\./, '').toLowerCase();
+  let contentToSave = content;
+  if (finalExt === 'svg') {
+    contentToSave = sanitizeSvgContent(contentToSave);
   }
 
   const buffer = Buffer.from(contentToSave, 'utf8');
@@ -1043,19 +1050,31 @@ function createZip(entries) {
  * @param {string} baseRel
  * @returns {Promise<Array<{ path: string, data: Buffer }>>}
  */
-async function collectFilesForZip(baseDir, targetFullPath, baseRel = '') {
-  const stat = await fs.stat(targetFullPath);
+async function collectFilesForZip(baseDir, targetFullPath, baseRel = '', limits = { count: 0, bytes: 0, maxFiles: 1000, maxBytes: 100 * 1024 * 1024 }) {
+  const stat = await fs.lstat(targetFullPath);
+  if (stat.isSymbolicLink()) {
+    return [];
+  }
   const entries = [];
   if (stat.isDirectory()) {
     const items = await fs.readdir(targetFullPath, { withFileTypes: true });
     for (const item of items) {
+      if (item.name.startsWith('.')) continue;
       const childFullPath = path.join(targetFullPath, item.name);
       const childRelPath = baseRel ? `${baseRel}/${item.name}` : item.name;
-      const childEntries = await collectFilesForZip(baseDir, childFullPath, childRelPath);
+      const childEntries = await collectFilesForZip(baseDir, childFullPath, childRelPath, limits);
       entries.push(...childEntries);
     }
-  } else {
+  } else if (stat.isFile()) {
+    if (limits.count >= limits.maxFiles) {
+      throw new ValidationError(`ZIP archive exceeds maximum file count (${limits.maxFiles})`);
+    }
+    if (limits.bytes + stat.size > limits.maxBytes) {
+      throw new ValidationError('ZIP archive exceeds maximum uncompressed size limit');
+    }
     const data = await fs.readFile(targetFullPath);
+    limits.count += 1;
+    limits.bytes += data.length;
     entries.push({ path: baseRel, data });
   }
   return entries;

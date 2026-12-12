@@ -29,6 +29,8 @@ function mountStreamableHttpTransport(options) {
     path: basePath = '/_mcp',
     authMiddleware,
     oauthResourceMetadata = null,
+    maxSessions = 1000,
+    sessionTtlMs = 30 * 60 * 1000,
   } = options;
 
   let normalizedBase = String(basePath || '/_mcp');
@@ -36,9 +38,31 @@ function mountStreamableHttpTransport(options) {
     normalizedBase = normalizedBase.slice(0, -1);
   }
 
-  /** @type {Map<string, { id: string, createdAt: number, sseClients: Set<Object> }>} */
+  /** @type {Map<string, { id: string, createdAt: number, lastSeenAt: number, sseClients: Set<Object> }>} */
   const sessions = new Map();
   const globalSseClients = new Set();
+
+  function pruneExpiredSessions(now = Date.now()) {
+    for (const [id, sess] of sessions.entries()) {
+      if (now - (sess.lastSeenAt || sess.createdAt) > sessionTtlMs) {
+        for (const client of sess.sseClients) {
+          try { client.cleanup(); } catch (_) {}
+        }
+        sessions.delete(id);
+      }
+    }
+    while (sessions.size >= maxSessions) {
+      const oldestKey = sessions.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = sessions.get(oldestKey);
+      if (oldest) {
+        for (const client of oldest.sseClients) {
+          try { client.cleanup(); } catch (_) {}
+        }
+      }
+      sessions.delete(oldestKey);
+    }
+  }
 
   const middlewareChain = authMiddleware ? [authMiddleware] : [];
 
@@ -101,17 +125,25 @@ function mountStreamableHttpTransport(options) {
 
     let sessionId = incomingSessionId;
     if (isInit) {
+      const now = Date.now();
+      pruneExpiredSessions(now);
       sessionId = crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex');
       sessions.set(sessionId, {
         id: sessionId,
-        createdAt: Date.now(),
+        createdAt: now,
+        lastSeenAt: now,
         sseClients: new Set(),
       });
       res.setHeader('Mcp-Session-Id', sessionId);
-    } else if (incomingSessionId && !sessions.has(incomingSessionId)) {
-      return res
-        .status(404)
-        .json(createJsonRpcError(null, ERROR_CODES.INVALID_REQUEST, `Session "${incomingSessionId}" not found or expired`));
+    } else if (incomingSessionId) {
+      const existing = sessions.get(incomingSessionId);
+      if (!existing || Date.now() - (existing.lastSeenAt || existing.createdAt) > sessionTtlMs) {
+        if (existing) sessions.delete(incomingSessionId);
+        return res
+          .status(404)
+          .json(createJsonRpcError(null, ERROR_CODES.INVALID_REQUEST, `Session "${incomingSessionId}" not found or expired`));
+      }
+      existing.lastSeenAt = Date.now();
     }
 
     try {

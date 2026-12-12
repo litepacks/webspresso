@@ -239,7 +239,7 @@ function createFlashMiddleware(options = {}) {
       incomingFlash = (signedVal && typeof signedVal === 'string') ? (decodeFlashCookie(signedVal) || {}) : {};
       // Clear cookie immediately
       res.clearCookie(cookieName, { path: '/' });
-    } else if (req.cookies && req.cookies[cookieName]) {
+    } else if (!options.signed && req.cookies && req.cookies[cookieName]) {
       incomingFlash = decodeFlashCookie(req.cookies[cookieName]) || {};
       // Clear cookie immediately
       res.clearCookie(cookieName, { path: '/' });

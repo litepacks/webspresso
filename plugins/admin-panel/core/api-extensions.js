@@ -253,6 +253,12 @@ function createExtensionApiHandlers(options) {
         }
       }
 
+      const { getModel } = require('../../../core/orm/model');
+      const model = db.getModel ? db.getModel(modelName) : getModel(modelName);
+      if (model && (model.admin === false || model.admin?.enabled === false || (model.columns && !model.admin?.enabled))) {
+        return res.status(404).json({ error: 'Model not found or not enabled' });
+      }
+
       // Get record
       const repo = db.getRepository(modelName);
       const record = await repo.findById(id);
@@ -317,6 +323,9 @@ function createExtensionApiHandlers(options) {
 
       const { getModel } = require('../../../core/orm/model');
       const model = db.getModel ? db.getModel(modelName) : getModel(modelName);
+      if (model && (model.admin === false || model.admin?.enabled === false || (model.columns && !model.admin?.enabled))) {
+        return res.status(404).json({ error: 'Model not found or not enabled' });
+      }
       const primaryKey = model?.primaryKey || 'id';
       const repo = db.getRepository(modelName);
 
@@ -400,6 +409,15 @@ function createExtensionApiHandlers(options) {
 
       if (!model || !model.admin?.enabled) {
         return res.status(404).json({ error: 'Model not found or not enabled' });
+      }
+
+      if (model.admin.readOnly || model.admin.permissions?.edit === false) {
+        return res.status(403).json({ error: 'Model is read-only or edit is not permitted' });
+      }
+
+      const hiddenSet = new Set(model.hidden || []);
+      if (hiddenSet.has(field)) {
+        return res.status(403).json({ error: `Field "${field}" is hidden and cannot be bulk-updated` });
       }
 
       // Get field metadata - model.columns is Map<string, ColumnMeta>
@@ -732,13 +750,15 @@ function createExtensionApiHandlers(options) {
           return columns.map(col => {
             const val = record[col];
             if (val === null || val === undefined) return '';
-            if (typeof val === 'string' && (val.includes(',') || val.includes('"') || val.includes('\n'))) {
-              return `"${val.replace(/"/g, '""')}"`;
+            let str = typeof val === 'object' ? JSON.stringify(val) : String(val);
+            // Neutralize CSV formula injection (=, +, -, @, \t, \r)
+            if (/^[\s\r\n]*[=+\-@\t\r]/.test(str)) {
+              str = `'${str}`;
             }
-            if (typeof val === 'object') {
-              return `"${JSON.stringify(val).replace(/"/g, '""')}"`;
+            if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
+              return `"${str.replace(/"/g, '""')}"`;
             }
-            return String(val);
+            return str;
           }).join(',');
         });
 

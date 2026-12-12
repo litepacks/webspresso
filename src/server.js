@@ -825,7 +825,7 @@ function createApp(options = {}) {
         db: options.db ?? null,
         serviceRegistry,
         events: core.events ?? null,
-        cache: options.cache ?? null,
+        cache: appCache ?? null,
       });
     }
   }
@@ -1574,7 +1574,7 @@ function createApp(options = {}) {
   const metricsOpt = options.metrics ?? options.server?.metrics;
   const metricsManager = setupMetricsMiddleware(app, metricsOpt, {
     db: options.db,
-    cache: options.cache,
+    cache: appCache,
     breakers: core.breakers,
     shutdownManager,
   });
@@ -2603,8 +2603,10 @@ async function handleWebRequest(app, webReq, env = {}) {
             headers.set(k, String(v));
           }
         }
-        const response = new Response(bodyBuffer, {
-          status: nodeRes.statusCode || 200,
+        const status = nodeRes.statusCode || 200;
+        const isNullBodyStatus = status === 204 || status === 205 || status === 304;
+        const response = new Response(isNullBodyStatus ? null : bodyBuffer, {
+          status,
           statusText: nodeRes.statusMessage || 'OK',
           headers,
         });

@@ -23,12 +23,30 @@ const METADATA_HOSTNAMES = new Set(['metadata.google.internal', 'metadata', 'ins
  * @returns {boolean}
  */
 function isMetadataAddress(ip) {
-  const addr = String(ip || '').toLowerCase().replace(/^::ffff:/, '');
-  if (net.isIPv4(addr)) {
-    return addr.startsWith('169.254.') || addr === '100.100.100.200';
+  const raw = String(ip || '').toLowerCase().trim();
+  const mappedPrefix = raw.match(/^::ffff:([0-9a-f.:]+)$/);
+  if (mappedPrefix) {
+    const rest = mappedPrefix[1];
+    if (net.isIPv4(rest)) {
+      return rest.startsWith('169.254.') || rest === '100.100.100.200';
+    }
+    // Node URL normalizes ::ffff:169.254.169.254 -> ::ffff:a9fe:a9fe (two 16-bit hex groups)
+    const hexGroups = rest.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+    if (hexGroups) {
+      const hi = parseInt(hexGroups[1], 16);
+      const lo = parseInt(hexGroups[2], 16);
+      const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+      return ipv4.startsWith('169.254.') || ipv4 === '100.100.100.200';
+    }
   }
-  if (net.isIPv6(addr)) {
-    return /^fe[89ab][0-9a-f]:/.test(addr) || addr === 'fd00:ec2::254';
+  if (net.isIPv4(raw)) {
+    return raw.startsWith('169.254.') || raw === '100.100.100.200';
+  }
+  if (net.isIPv6(raw)) {
+    // Match link-local fe80::/10 and AWS IMDSv2 IPv6 (including non-canonical leading zeros like fd00:0ec2::0254)
+    if (/^fe[89ab][0-9a-f]:/.test(raw)) return true;
+    const normalizedV6 = raw.replace(/(^|:)0+([0-9a-f]+)/g, '$1$2');
+    return normalizedV6 === 'fd00:ec2::254';
   }
   return false;
 }
@@ -203,16 +221,35 @@ async function sendWebhook(options = {}) {
       redirect: 'manual',
     });
 
-    clearTimeout(timeoutId);
-    const durationMs = Date.now() - startTime;
-
     let responseBody = '';
     try {
-      const rawText = await response.text();
-      responseBody = rawText ? rawText.slice(0, maxResponseBodyLength) : '';
+      if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let totalBytes = 0;
+        while (totalBytes < maxResponseBodyLength) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const remaining = maxResponseBodyLength - totalBytes;
+          const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+          responseBody += decoder.decode(slice, { stream: true });
+          totalBytes += slice.byteLength;
+          if (totalBytes >= maxResponseBodyLength) {
+            await reader.cancel().catch(() => {});
+            break;
+          }
+        }
+        responseBody += decoder.decode();
+      } else {
+        const rawText = await response.text();
+        responseBody = rawText ? rawText.slice(0, maxResponseBodyLength) : '';
+      }
     } catch (textErr) {
       responseBody = '';
+    } finally {
+      clearTimeout(timeoutId);
     }
+    const durationMs = Date.now() - startTime;
 
     const success = response.status >= 200 && response.status < 300;
     const error = success ? null : `HTTP ${response.status}: ${response.statusText || 'Delivery Failed'}`;

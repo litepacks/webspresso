@@ -136,14 +136,14 @@ function csrfPlugin(options = {}) {
       const useCookie = cookieEnabled || !req.session;
 
       // Initialize cookie parser dynamically if needed
-      if (useCookie && !req.cookies) {
+      if (useCookie && (!req.cookies || (cookieOptions.signed && !req.signedCookies))) {
         parseCookies(req, res, NOOP);
       }
 
       // 1. Retrieve or generate secret token
       let csrfTokenValue;
       if (useCookie) {
-        csrfTokenValue = cookieOptions.signed ? req.signedCookies[cookieKey] : req.cookies[cookieKey];
+        csrfTokenValue = cookieOptions.signed ? req.signedCookies?.[cookieKey] : req.cookies?.[cookieKey];
         if (!csrfTokenValue) {
           csrfTokenValue = randomToken(32, 'hex');
           const isHttps = req.secure || req.headers?.['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === 'true';

@@ -277,7 +277,7 @@ async function parse(input, options = {}) {
       let hasData = false;
 
       headers.forEach((header, colNum) => {
-        if (!header) return;
+        if (!header || header === '__proto__' || header === 'constructor' || header === 'prototype') return;
         const cell = row.getCell(colNum);
         let cellVal = cell.value;
 
@@ -330,6 +330,7 @@ async function parse(input, options = {}) {
   // Multiple sheets: return dictionary keyed by sheet name
   const result = {};
   for (const ws of workbook.worksheets) {
+    if (!ws.name || ws.name === '__proto__' || ws.name === 'constructor' || ws.name === 'prototype') continue;
     result[ws.name] = parseWorksheet(ws);
   }
   return result;

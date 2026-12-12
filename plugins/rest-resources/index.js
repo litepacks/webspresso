@@ -106,11 +106,17 @@ function pickWritableColumns(body, model) {
     return out;
   }
   const writable = Array.isArray(model.rest?.writable) ? new Set(model.rest.writable) : null;
+  const protectedDefaults = new Set([
+    model._deletedCol || 'deleted_at',
+    model._tenantCol || 'tenant_id',
+  ]);
   for (const key of Object.keys(body)) {
     if (!model.columns.has(key)) {
       continue;
     }
-    if (writable && !writable.has(key)) {
+    if (writable) {
+      if (!writable.has(key)) continue;
+    } else if (protectedDefaults.has(key)) {
       continue;
     }
     const meta = model.columns.get(key);

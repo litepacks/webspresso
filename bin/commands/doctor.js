@@ -153,7 +153,7 @@ function registerCommand(program) {
           const kept = [];
 
           for (const child of children) {
-            if (isClientBrowserFile(child)) continue;
+            if (child.startsWith('.') || isClientBrowserFile(child)) continue;
             const fullPath = path.join(dirPath, child);
             const relPath = relativeDir ? path.join(relativeDir, child) : child;
             const stats = fs.statSync(fullPath);
@@ -182,7 +182,7 @@ function registerCommand(program) {
             } else {
               const ext = path.extname(child);
               if (isApi) {
-                if (ext === '.js') {
+                if (ext === '.js' || ext === '.ts') {
                   const hasMethod = VALID_API_METHODS.some((m) => child.endsWith(m));
                   if (!hasMethod && !child.startsWith('_')) {
                     line('⚠', `API route "pages/${relPath}" is missing an HTTP method suffix (e.g. .get.js, .post.js).`);
@@ -193,7 +193,7 @@ function registerCommand(program) {
                   kept.push({ name: base, isDir: false, original: child });
                 }
               } else {
-                if (ext === '.js' && VALID_API_METHODS.some((m) => child.endsWith(m))) {
+                if ((ext === '.js' || ext === '.ts') && VALID_API_METHODS.some((m) => child.endsWith(m))) {
                   line('⚠', `Route "pages/${relPath}" uses an HTTP method suffix outside "pages/api/" and will not run as a defineApi() endpoint. Move it under "pages/api/".`);
                   warnings += 1;
                   routingChecksPassed = false;
@@ -218,6 +218,16 @@ function registerCommand(program) {
 
           for (const [norm, items] of groups.entries()) {
             if (items.length > 1) {
+              // A static folder (e.g. pages/blog/) alongside its companion page (pages/blog.njk)
+              // is valid in file-based routing unless the segment itself is dynamic (:param/*catchall).
+              const isStaticDirAndPagePair =
+                !norm.startsWith(':') &&
+                !norm.startsWith('*') &&
+                items.length === 2 &&
+                items.some((i) => i.isDir) &&
+                items.some((i) => !i.isDir);
+              if (isStaticDirAndPagePair) continue;
+
               const namesList = items.map(item => `"${item.original}"`).join(' and ');
               line('⚠', `Dynamic route collision in "pages/${relativeDir}": ${namesList} resolve to the same segment "${norm}" and will conflict at runtime.`);
               warnings += 1;
