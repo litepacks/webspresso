@@ -158,7 +158,7 @@ class FeatureFlagManager {
           isEnabled: (key, customCtx) => this.isEnabled(key, Object.assign(buildHonoContext(), customCtx)),
           getVariant: (key, customCtx) => this.getVariant(key, Object.assign(buildHonoContext(), customCtx)),
           evaluate: (key, customCtx) => this.evaluate(key, Object.assign(buildHonoContext(), customCtx)),
-          getAll: (customCtx) => this.getAll(Object.assign(buildHonoContext(), customCtx)),
+          all: (customCtx) => this.getAllFlags(Object.assign(buildHonoContext(), customCtx)),
         };
 
         if (typeof c.set === 'function') {
