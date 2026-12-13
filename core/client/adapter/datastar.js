@@ -1985,7 +1985,7 @@ function createDatastarAdapter(options = {}) {
           elDisposers.push(stopStyle);
         }
 
-        const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href']);
+        const URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'data']);
         for (const { attrName, expr } of attrBindings) {
           const lowerAttr = String(attrName || '').toLowerCase().trim();
           // Block event handler attributes (on*) and srcdoc to prevent DOM XSS
@@ -2006,7 +2006,9 @@ function createDatastarAdapter(options = {}) {
                 if (
                   normalizedUrl.startsWith('javascript:') ||
                   normalizedUrl.startsWith('vbscript:') ||
-                  normalizedUrl.startsWith('data:text/html')
+                  normalizedUrl.startsWith('data:text/html') ||
+                  normalizedUrl.startsWith('data:image/svg+xml') ||
+                  normalizedUrl.startsWith('data:application/xhtml+xml')
                 ) {
                   el.removeAttribute(attrName);
                   return;

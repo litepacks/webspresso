@@ -246,9 +246,10 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
         model,
         strat,
         kind,
-        kind === 'pk' ? id : null
+        kind === 'pk' ? id : null,
+        withs
       );
-      return cacheLayer.wrapRead(model, getActiveKnex(), scopeContext, fingerprint, tags, loadFromDb, (r) => r != null);
+      return cacheLayer.wrapRead(model, getActiveKnex(), scopeContext, fingerprint, tags, loadFromDb, (r) => r != null, withs);
     }
 
     return loadFromDb();
@@ -324,8 +325,8 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
           select || [],
           withs
         );
-        const tags = cacheLayer.buildReadTags(model, strat, 'pk', pkVal);
-        return cacheLayer.wrapRead(model, getActiveKnex(), scopeContext, fingerprint, tags, loadFromDb, (r) => r != null);
+        const tags = cacheLayer.buildReadTags(model, strat, 'pk', pkVal, withs);
+        return cacheLayer.wrapRead(model, getActiveKnex(), scopeContext, fingerprint, tags, loadFromDb, (r) => r != null, withs);
       }
       const fingerprint = cacheLayer.findOneFingerprint(
         model,
@@ -334,8 +335,8 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
         select || [],
         withs
       );
-      const tags = cacheLayer.buildReadTags(model, strat, 'collection', null);
-      return cacheLayer.wrapRead(model, getActiveKnex(), scopeContext, fingerprint, tags, loadFromDb, (r) => r != null);
+      const tags = cacheLayer.buildReadTags(model, strat, 'collection', null, withs);
+      return cacheLayer.wrapRead(model, getActiveKnex(), scopeContext, fingerprint, tags, loadFromDb, (r) => r != null, withs);
     }
 
     return loadFromDb();
@@ -394,8 +395,8 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     if (cacheLayer && cacheLayer.strategyFor(model)) {
       const strat = cacheLayer.strategyFor(model);
       const fingerprint = cacheLayer.findAllFingerprint(model, scopeContext, select || [], withs);
-      const tags = cacheLayer.buildReadTags(model, strat, 'collection', null);
-      return cacheLayer.wrapRead(model, getActiveKnex(), scopeContext, fingerprint, tags, loadFromDb, () => true);
+      const tags = cacheLayer.buildReadTags(model, strat, 'collection', null, withs);
+      return cacheLayer.wrapRead(model, getActiveKnex(), scopeContext, fingerprint, tags, loadFromDb, () => true, withs);
     }
 
     return loadFromDb();

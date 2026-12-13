@@ -1007,6 +1007,9 @@ function isColumnSortable(name, meta, model) {
       if (!model || !model.admin || model.admin.enabled !== true) {
         return res.status(404).json({ error: 'Model not found or not enabled' });
       }
+      if (model.admin.readOnly === true || model.admin.permissions?.edit === false) {
+        return res.status(403).json({ error: `Restoring is disabled for model "${model.name}"` });
+      }
 
       if (!model.scopes?.softDelete) {
         return res.status(400).json({ error: 'Model does not support soft delete' });
@@ -1395,8 +1398,12 @@ function isColumnSortable(name, meta, model) {
       }
 
       const allowedCols = Array.isArray(model.admin.listEditable) ? model.admin.listEditable : null;
+      const hiddenCols = new Set(Array.isArray(model.hidden) ? model.hidden : []);
       const updates = {};
-      for (const [k, v] of Object.entries(req.body)) {
+      for (const [k, v] of Object.entries(req.body || {})) {
+        if (hiddenCols.has(k)) {
+          return res.status(403).json({ error: `Column "${k}" is hidden and cannot be quick-edited` });
+        }
         if (allowedCols && !allowedCols.includes(k)) {
           return res.status(400).json({ error: `Column "${k}" is not list-editable on model "${model.name}"` });
         }
@@ -1409,10 +1416,20 @@ function isColumnSortable(name, meta, model) {
         return res.status(400).json({ error: 'No valid editable fields provided' });
       }
 
+      mutateRichTextFieldsInBody(updates, model);
+
+      if (registry && typeof registry.runHooks === 'function') {
+        await registry.runHooks('beforeUpdate', { model: model.name, id, data: updates, req, user: req.session?.adminUser, db });
+      }
+
       const repo = db.getRepository(model.name);
       const record = await repo.update(id, updates);
       if (!record) {
         return res.status(404).json({ error: 'Record not found' });
+      }
+
+      if (registry && typeof registry.runHooks === 'function') {
+        await registry.runHooks('afterUpdate', { model: model.name, id, data: updates, record, req, user: req.session?.adminUser, db });
       }
 
       res.json({ success: true, data: sanitizeForOutput(record, model) });
@@ -1444,6 +1461,7 @@ function isColumnSortable(name, meta, model) {
       }
 
       const allowedCols = Array.isArray(model.admin.listEditable) ? model.admin.listEditable : null;
+      const hiddenCols = new Set(Array.isArray(model.hidden) ? model.hidden : []);
       const repo = db.getRepository(model.name);
       const results = [];
 
@@ -1453,6 +1471,7 @@ function isColumnSortable(name, meta, model) {
 
         const cleanChanges = {};
         for (const [k, v] of Object.entries(changes)) {
+          if (hiddenCols.has(k)) continue;
           if (allowedCols && !allowedCols.includes(k)) continue;
           if (hasColumn(model, k)) {
             cleanChanges[k] = v;
@@ -1460,8 +1479,15 @@ function isColumnSortable(name, meta, model) {
         }
 
         if (Object.keys(cleanChanges).length > 0) {
+          mutateRichTextFieldsInBody(cleanChanges, model);
+          if (registry && typeof registry.runHooks === 'function') {
+            await registry.runHooks('beforeUpdate', { model: model.name, id, data: cleanChanges, req, user: req.session?.adminUser, db });
+          }
           const updated = await repo.update(id, cleanChanges);
           if (updated) {
+            if (registry && typeof registry.runHooks === 'function') {
+              await registry.runHooks('afterUpdate', { model: model.name, id, data: cleanChanges, record: updated, req, user: req.session?.adminUser, db });
+            }
             results.push(sanitizeForOutput(updated, model));
           }
         }

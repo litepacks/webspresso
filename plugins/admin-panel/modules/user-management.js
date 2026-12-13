@@ -303,7 +303,7 @@ function registerUserManagement(options) {
     if (context.model === modelName && context.data[fieldMap.password]) {
       // Only hash if password is being changed (not already hashed)
       const password = context.data[fieldMap.password];
-      if (!password.startsWith('$2')) {
+      if (!password.startsWith('$2') && !password.startsWith('$scrypt$')) {
         context.data[fieldMap.password] = await hash(password);
       }
     }
@@ -481,7 +481,7 @@ function createUserManagementApiHandlers(options) {
       }
 
       // Hash password if provided and not already hashed
-      if (data[fieldMap.password] && !data[fieldMap.password].startsWith('$2')) {
+      if (data[fieldMap.password] && !data[fieldMap.password].startsWith('$2') && !data[fieldMap.password].startsWith('$scrypt$')) {
         data[fieldMap.password] = await hash(data[fieldMap.password]);
       }
 

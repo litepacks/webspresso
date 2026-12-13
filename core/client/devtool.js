@@ -56,20 +56,27 @@ function setupReduxDevToolsBridge(runtime) {
     devTools.init(getCombinedState());
 
     // Dispatches state snapshot when events occur
+    let cleanup = null;
     if (runtime.debug && isFn(runtime.debug.getSnapshot)) {
       const origRecordEvent = runtime.debug.recordEvent;
       if (typeof origRecordEvent === 'function') {
-        runtime.debug.recordEvent = function (type, detail) {
+        const wrappedRecordEvent = function (type, detail) {
           const res = origRecordEvent.call(this, type, detail);
           try {
             devTools.send({ type: `[Webspresso] ${type}`, ...detail }, getCombinedState());
           } catch (_) {}
           return res;
         };
+        runtime.debug.recordEvent = wrappedRecordEvent;
+        cleanup = () => {
+          if (runtime.debug && runtime.debug.recordEvent === wrappedRecordEvent) {
+            runtime.debug.recordEvent = origRecordEvent;
+          }
+        };
       }
     }
 
-    return devTools;
+    return { devTools, cleanup };
   } catch (_) {
     return null;
   }
@@ -502,13 +509,22 @@ function mountDevtool(runtime, options = {}) {
   }
 
   function getNetworkSnapshot() {
-    if (!runtime.debug || !isFn(runtime.debug.getSnapshot)) return [];
+    if (!runtime.debug || !isFn(runtime.debug.getSnapshot)) {
+      return {
+        activeRequests: [],
+        causalChains: [],
+        fragmentTimings: [],
+        events: [],
+        logs: [],
+      };
+    }
     const snap = runtime.debug.getSnapshot();
     return {
       activeRequests: snap.activeRequests || [],
       causalChains: snap.causalChains || [],
       fragmentTimings: snap.fragmentTimings || [],
       events: snap.events || [],
+      logs: snap.logs || [],
     };
   }
 
@@ -1372,6 +1388,11 @@ function mountDevtool(runtime, options = {}) {
       clearUiListeners();
       document.removeEventListener('keydown', onKeyDown);
       if (pollTimer) clearInterval(pollTimer);
+      if (reduxBridge && isFn(reduxBridge.cleanup)) {
+        try {
+          reduxBridge.cleanup();
+        } catch (_) {}
+      }
       try {
         host.remove();
       } catch (_) {}

@@ -1024,11 +1024,13 @@ class QueryBuilder {
         self.state,
         'first'
       );
+      const withs = self.getWiths();
       const tags = self.cacheLayer.buildReadTags(
         self.model,
         strat,
         kind,
-        classification.kind === 'pk' ? classification.pkValue : null
+        classification.kind === 'pk' ? classification.pkValue : null,
+        withs
       );
       return self.cacheLayer.wrapRead(
         self.model,
@@ -1037,7 +1039,8 @@ class QueryBuilder {
         fingerprint,
         tags,
         loadFromDb,
-        (r) => r != null
+        (r) => r != null,
+        withs
       );
     }
 
@@ -1098,7 +1101,8 @@ class QueryBuilder {
         self.state,
         'list'
       );
-      const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null);
+      const withs = self.getWiths();
+      const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null, withs);
       return self.cacheLayer.wrapRead(
         self.model,
         self.getActiveKnex(),
@@ -1106,7 +1110,8 @@ class QueryBuilder {
         fingerprint,
         tags,
         loadFromDb,
-        () => true
+        () => true,
+        withs
       );
     }
 
@@ -1164,7 +1169,8 @@ class QueryBuilder {
         self.state,
         'count'
       );
-      const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null);
+      const withs = self.getWiths();
+      const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null, withs);
       return self.cacheLayer.wrapRead(
         self.model,
         self.getActiveKnex(),
@@ -1172,7 +1178,8 @@ class QueryBuilder {
         fingerprint,
         tags,
         loadFromDb,
-        () => true
+        () => true,
+        withs
       );
     }
 
@@ -1209,7 +1216,8 @@ class QueryBuilder {
         self.state,
         'exists'
       );
-      const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null);
+      const withs = self.getWiths();
+      const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null, withs);
       return self.cacheLayer.wrapRead(
         self.model,
         self.getActiveKnex(),
@@ -1217,7 +1225,8 @@ class QueryBuilder {
         fingerprint,
         tags,
         loadFromDb,
-        () => true
+        () => true,
+        withs
       );
     }
 
@@ -1316,7 +1325,8 @@ class QueryBuilder {
         'paginate',
         { page, perPage }
       );
-      const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null);
+      const withs = self.getWiths();
+      const tags = self.cacheLayer.buildReadTags(self.model, strat, 'collection', null, withs);
       return self.cacheLayer.wrapRead(
         self.model,
         self.getActiveKnex(),
@@ -1324,7 +1334,8 @@ class QueryBuilder {
         fingerprint,
         tags,
         loadFromDb,
-        () => true
+        () => true,
+        withs
       );
     }
 

@@ -48,15 +48,15 @@ function createDatabase(config) {
   const d1Database = config.d1 || config.connection?.d1;
   const client = config.client;
 
+  const driverMap = {
+    'better-sqlite3': 'better-sqlite3',
+    'pg': 'pg',
+    'mysql2': 'mysql2',
+    'mysql': 'mysql2',
+  };
+
   // Check if database driver is available in project's node_modules (skip for D1 and pre-instantiated knex)
   if (client && !isD1 && !config.knex) {
-    const driverMap = {
-      'better-sqlite3': 'better-sqlite3',
-      'pg': 'pg',
-      'mysql2': 'mysql2',
-      'mysql': 'mysql2',
-    };
-    
     const driverName = driverMap[client] || client;
     const projectNodeModules = path.join(process.cwd(), 'node_modules');
     

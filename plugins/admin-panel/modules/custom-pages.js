@@ -99,6 +99,14 @@ function createCustomPageApiHandlers(options) {
         return res.status(404).json({ error: 'Page not found' });
       }
 
+      if (page.permission) {
+        const userRole = req.session?.adminUser?.role;
+        const allowed = Array.isArray(page.permission) ? page.permission : [page.permission];
+        if (userRole && userRole !== 'superadmin' && !allowed.includes(userRole)) {
+          return res.status(403).json({ error: 'Forbidden: insufficient permission for this page' });
+        }
+      }
+
       // If page has a data loader, execute it
       if (page.dataLoader) {
         const data = await page.dataLoader({ db, req, user: req.session?.adminUser });
@@ -121,6 +129,14 @@ function createCustomPageApiHandlers(options) {
 
       if (!page) {
         return res.status(404).json({ error: 'Page not found' });
+      }
+
+      if (page.permission) {
+        const userRole = req.session?.adminUser?.role;
+        const allowed = Array.isArray(page.permission) ? page.permission : [page.permission];
+        if (userRole && userRole !== 'superadmin' && !allowed.includes(userRole)) {
+          return res.status(403).json({ error: 'Forbidden: insufficient permission for this page' });
+        }
       }
 
       const action = page.actions?.[actionId];

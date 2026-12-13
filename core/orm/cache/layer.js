@@ -66,14 +66,55 @@ class OrmCacheLayer {
   }
 
   /**
+   * Resolve eager-loaded related ModelDefinitions from relation paths (e.g. ['author', 'author.company'])
+   * @param {import('../model').ModelDefinition} model
+   * @param {Array<string|Object>} [includes]
+   * @returns {Array<import('../model').ModelDefinition>}
+   */
+  _resolveIncludedModels(model, includes) {
+    if (!model || !Array.isArray(includes) || includes.length === 0) return [];
+    const seen = new Set();
+    const out = [];
+    for (const entry of includes) {
+      const pathStr = typeof entry === 'string' ? entry : (entry?.name || entry?.relation || '');
+      if (!pathStr) continue;
+      let cur = model;
+      for (const seg of String(pathStr).split('.')) {
+        const rel = cur?.relations?.[seg];
+        if (!rel) break;
+        let target = null;
+        try {
+          target = typeof rel.model === 'function' ? rel.model() : rel.model;
+        } catch {
+          target = null;
+        }
+        if (!target || typeof target !== 'object' || !target.name) break;
+        if (!seen.has(target.name)) {
+          seen.add(target.name);
+          out.push(target);
+        }
+        cur = target;
+      }
+    }
+    return out;
+  }
+
+  /**
    * @param {import('../model').ModelDefinition} model
    * @param {*} knex
+   * @param {Array<string|Object>} [includes]
    */
-  shouldBypassRead(model, knex) {
+  shouldBypassRead(model, knex, includes) {
     if (!this.provider) return true;
     if (!this.strategyFor(model)) return true;
     if (model && model.rls) return true;
     if (isTransactionKnex(knex)) return true;
+    if (includes && includes.length > 0) {
+      const related = this._resolveIncludedModels(model, includes);
+      if (related.some((m) => Boolean(m.rls))) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -123,8 +164,8 @@ class OrmCacheLayer {
    * @param {() => Promise<*>} executor
    * @param {(*)=>boolean} [shouldCache]
    */
-  async wrapRead(model, knex, scopeContext, fingerprintKey, tags, executor, shouldCache = () => true) {
-    if (this.shouldBypassRead(model, knex)) {
+  async wrapRead(model, knex, scopeContext, fingerprintKey, tags, executor, shouldCache = () => true, includes = null) {
+    if (this.shouldBypassRead(model, knex, includes)) {
       this.metrics.bypassed += 1;
       return executor();
     }
@@ -177,8 +218,14 @@ class OrmCacheLayer {
    * @param {'pk'|'collection'} kind
    * @param {string|number|null} [pkValue]
    */
-  buildReadTags(model, strategy, kind, pkValue) {
+  buildReadTags(model, strategy, kind, pkValue, includes = null) {
     const base = [`model:${model.name}`, `table:${model.table}`];
+    if (includes && includes.length > 0) {
+      const related = this._resolveIncludedModels(model, includes);
+      for (const relModel of related) {
+        base.push(`model:${relModel.name}`, `table:${relModel.table}`);
+      }
+    }
     if (strategy === 'auto') return base;
     if (kind === 'pk' && pkValue != null) {
       return [...base, `pk:${model.name}:${pkValue}`];

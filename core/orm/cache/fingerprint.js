@@ -81,6 +81,7 @@ function scopeFingerprint(scopeContext) {
     rlsDisabled: !!scopeContext.rlsDisabled,
     tenantId: scopeContext.tenantId ?? null,
     userId: scopeContext.user?.id ?? scopeContext.user?.userId ?? null,
+    userRole: scopeContext.user?.role ?? null,
     withTrashed: !!scopeContext.withTrashed,
   };
 }

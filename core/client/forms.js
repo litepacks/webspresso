@@ -449,6 +449,7 @@ function createFormHandle(formEl, options = {}) {
   let initialSnapshot = captureInitialFormSnapshot(formEl);
   let baselineValues = parseFormElement(formEl).data;
   let pending = false;
+  let submittingGuard = false;
   let dirty = false;
   let submitted = false;
   let inputRevision = 0;
@@ -1026,80 +1027,93 @@ function createFormHandle(formEl, options = {}) {
       submitOptions = eventOrOptions;
     }
 
-    // Prevent double submit while pending
-    if (pending) {
+    // Prevent double submit while pending or awaiting async confirmation/beforeSubmit hooks
+    if (pending || submittingGuard) {
       return { submitted: false, reason: 'pending' };
     }
 
-    // 0. Built-in `data-w-confirm` guard (supports submitter or form attribute, sync or async modal)
-    const submitterEl =
-      (event && event.submitter) || submitOptions.submitter || null;
-    const confirmTarget =
-      submitterEl && isFn(submitterEl.getAttribute) && submitterEl.getAttribute('data-w-confirm')
-        ? submitterEl
-        : formEl;
-    if (confirmTarget && isFn(confirmTarget.getAttribute) && confirmTarget.getAttribute('data-w-confirm')) {
-      const confirmed = await resolveConfirmation(confirmTarget, {
-        confirm: submitOptions.confirm || options.confirm,
-        services: options.services,
-      });
-      if (!confirmed) {
-        return { submitted: false, reason: 'canceled' };
+    submittingGuard = true;
+    let submitter;
+    let actionUrl;
+    let method;
+    let payloadData;
+    let formData;
+    let isMultipart;
+
+    try {
+      // 0. Built-in `data-w-confirm` guard (supports submitter or form attribute, sync or async modal)
+      const submitterEl =
+        (event && event.submitter) || submitOptions.submitter || null;
+      const confirmTarget =
+        submitterEl && isFn(submitterEl.getAttribute) && submitterEl.getAttribute('data-w-confirm')
+          ? submitterEl
+          : formEl;
+      if (confirmTarget && isFn(confirmTarget.getAttribute) && confirmTarget.getAttribute('data-w-confirm')) {
+        const confirmed = await resolveConfirmation(confirmTarget, {
+          confirm: submitOptions.confirm || options.confirm,
+          services,
+        });
+        if (!confirmed) {
+          return { submitted: false, reason: 'canceled' };
+        }
       }
+
+      // 1. Native HTML5 constraint validation first
+      if (
+        submitOptions.validate !== false &&
+        formEl &&
+        !formEl.noValidate &&
+        isFn(formEl.reportValidity)
+      ) {
+        const isValid = formEl.reportValidity();
+        if (!isValid) {
+          return { submitted: false, reason: 'native-constraint-invalid' };
+        }
+      }
+
+      submitter =
+        submitOptions.submitter || (event && event.submitter ? event.submitter : null);
+      actionUrl =
+        submitOptions.action ||
+        (submitter && submitter.getAttribute && submitter.getAttribute('formaction')) ||
+        (formEl && formEl.getAttribute && formEl.getAttribute('action')) ||
+        (typeof window !== 'undefined' && window.location ? window.location.pathname : '/');
+      const rawMethod =
+        submitOptions.method ||
+        (submitter && submitter.getAttribute && submitter.getAttribute('formmethod')) ||
+        (formEl && formEl.getAttribute && formEl.getAttribute('method')) ||
+        'POST';
+      method = String(rawMethod).toUpperCase();
+
+      ({ data: payloadData, formData, isMultipart } = parseFormElement(formEl, submitter));
+
+      // Execute beforeSubmit hooks before initiating network request
+      for (const guardFn of beforeSubmitListeners) {
+        let allowed = true;
+        try {
+          allowed = await guardFn(payloadData, { form: handle, submitter, action: actionUrl, method });
+        } catch (guardErr) {
+          return { ok: false, submitted: false, canceled: true, reason: 'before-submit-error', error: guardErr };
+        }
+        if (allowed === false) {
+          return { ok: false, submitted: false, canceled: true, reason: 'before-submit' };
+        }
+      }
+
+      // Clear previous errors before request starts, mark submitted = true
+      cancelFieldValidation();
+      submitted = true;
+      fieldErrors = {};
+      formError = null;
+      lastError = null;
+      syncErrorsToDom(false);
+      setPendingState(true, submitter);
+    } finally {
+      submittingGuard = false;
     }
 
-    // 1. Native HTML5 constraint validation first
-    if (
-      submitOptions.validate !== false &&
-      formEl &&
-      !formEl.noValidate &&
-      isFn(formEl.reportValidity)
-    ) {
-      const isValid = formEl.reportValidity();
-      if (!isValid) {
-        return { submitted: false, reason: 'native-constraint-invalid' };
-      }
-    }
-
-    const submitter =
-      submitOptions.submitter || (event && event.submitter ? event.submitter : null);
-    const actionUrl =
-      submitOptions.action ||
-      (submitter && submitter.getAttribute && submitter.getAttribute('formaction')) ||
-      (formEl && formEl.getAttribute && formEl.getAttribute('action')) ||
-      (typeof window !== 'undefined' && window.location ? window.location.pathname : '/');
-    const rawMethod =
-      submitOptions.method ||
-      (submitter && submitter.getAttribute && submitter.getAttribute('formmethod')) ||
-      (formEl && formEl.getAttribute && formEl.getAttribute('method')) ||
-      'POST';
-    const method = String(rawMethod).toUpperCase();
-
-    const { data: payloadData, formData, isMultipart } = parseFormElement(formEl, submitter);
-
-    // Execute beforeSubmit hooks before initiating network request
-    for (const guardFn of beforeSubmitListeners) {
-      let allowed = true;
-      try {
-        allowed = await guardFn(payloadData, { form: handle, submitter, action: actionUrl, method });
-      } catch (guardErr) {
-        return { ok: false, submitted: false, canceled: true, reason: 'before-submit-error', error: guardErr };
-      }
-      if (allowed === false) {
-        return { ok: false, submitted: false, canceled: true, reason: 'before-submit' };
-      }
-    }
-
-    // Clear previous errors before request starts, mark submitted = true
-    cancelFieldValidation();
-    submitted = true;
-    fieldErrors = {};
-    formError = null;
-    lastError = null;
-    syncErrorsToDom(false);
     const submitRevision = inputRevision;
     const submittedSnapshot = captureInitialFormSnapshot(formEl);
-    setPendingState(true, submitter);
 
     // Track per-file upload state if multipart
     const submitAbortController = new AbortController();

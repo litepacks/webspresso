@@ -179,7 +179,7 @@ function createExchangeServices(options = {}) {
         if (ids && ids.length > 0) {
           records = await repo.query().whereIn(model.primaryKey, ids).limit(limit).list();
         } else if (where && Object.keys(where).length > 0) {
-          records = await repo.findAll(where, { limit });
+          records = await repo.query().where(where).limit(limit).list();
         } else {
           records = await repo.query().limit(limit).list();
         }

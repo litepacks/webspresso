@@ -222,6 +222,14 @@ function createExtensionApiHandlers(options) {
         return res.status(404).json({ error: 'Widget not found' });
       }
 
+      if (widget.permission) {
+        const userRole = req.session?.adminUser?.role;
+        const allowed = Array.isArray(widget.permission) ? widget.permission : [widget.permission];
+        if (userRole && userRole !== 'superadmin' && !allowed.includes(userRole)) {
+          return res.status(403).json({ error: 'Forbidden: insufficient permission for this widget' });
+        }
+      }
+
       if (!widget.dataLoader) {
         return res.json({ data: null });
       }
@@ -257,6 +265,12 @@ function createExtensionApiHandlers(options) {
       const model = db.getModel ? db.getModel(modelName) : getModel(modelName);
       if (model && (model.admin === false || model.admin?.enabled === false || (model.columns && !model.admin?.enabled))) {
         return res.status(404).json({ error: 'Model not found or not enabled' });
+      }
+      if (actionId === 'bulk-delete' && (model?.admin?.readOnly === true || model?.admin?.permissions?.delete === false)) {
+        return res.status(403).json({ error: `Deleting is disabled for model "${modelName}"` });
+      }
+      if (actionId === 'bulk-restore' && (model?.admin?.readOnly === true || model?.admin?.permissions?.edit === false)) {
+        return res.status(403).json({ error: `Editing/restoring is disabled for model "${modelName}"` });
       }
 
       // Get record
@@ -325,6 +339,12 @@ function createExtensionApiHandlers(options) {
       const model = db.getModel ? db.getModel(modelName) : getModel(modelName);
       if (model && (model.admin === false || model.admin?.enabled === false || (model.columns && !model.admin?.enabled))) {
         return res.status(404).json({ error: 'Model not found or not enabled' });
+      }
+      if (actionId === 'bulk-delete' && (model?.admin?.readOnly === true || model?.admin?.permissions?.delete === false)) {
+        return res.status(403).json({ error: `Deleting is disabled for model "${modelName}"` });
+      }
+      if (actionId === 'bulk-restore' && (model?.admin?.readOnly === true || model?.admin?.permissions?.edit === false)) {
+        return res.status(403).json({ error: `Editing/restoring is disabled for model "${modelName}"` });
       }
       const primaryKey = model?.primaryKey || 'id';
       const repo = db.getRepository(modelName);
@@ -671,11 +691,26 @@ function createExtensionApiHandlers(options) {
    */
   function settingsUpdateHandler(req, res) {
     try {
-      const updates = req.body || {};
-      
+      const updates = req.body && typeof req.body === 'object' ? req.body : {};
+      const PROTECTED_SETTINGS_KEYS = new Set([
+        'uploadUrl',
+        'adminPath',
+        'sessionSecret',
+        '__proto__',
+        'constructor',
+        'prototype',
+      ]);
+
+      const safeUpdates = {};
+      for (const [k, v] of Object.entries(updates)) {
+        if (!PROTECTED_SETTINGS_KEYS.has(k)) {
+          safeUpdates[k] = v;
+        }
+      }
+
       // Merge with existing settings (configure expects flat key-value at top level)
       const currentSettings = registry.settings || {};
-      const newSettings = { ...currentSettings, ...updates };
+      const newSettings = { ...currentSettings, ...safeUpdates };
       registry.settings = newSettings;
       
       res.json({ success: true, settings: registry.settings });

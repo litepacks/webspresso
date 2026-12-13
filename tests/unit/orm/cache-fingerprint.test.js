@@ -38,6 +38,7 @@ describe('scopeFingerprint', () => {
       onlyTrashed: false,
       rlsDisabled: false,
       userId: null,
+      userRole: null,
     });
   });
 });

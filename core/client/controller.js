@@ -2041,6 +2041,12 @@ function createControllerRuntime(options = {}) {
       if (actionEl && isFn(actionEl.getAttribute)) {
         const confirmMsg = actionEl.getAttribute('data-w-confirm');
         if (confirmMsg !== null && confirmMsg !== '') {
+          if (actionEl.__wConfirmPending) {
+            if (event && isFn(event.preventDefault)) {
+              event.preventDefault();
+            }
+            return undefined;
+          }
           const confirmRes = resolveConfirmation(actionEl, {
             confirm: runtimeConfirm,
             services,
@@ -2050,7 +2056,18 @@ function createControllerRuntime(options = {}) {
             if (event && isFn(event.preventDefault)) {
               event.preventDefault();
             }
-            return confirmRes.then((ok) => (ok ? executeAction() : undefined));
+            actionEl.__wConfirmPending = true;
+            return confirmRes.then(
+              (ok) => {
+                actionEl.__wConfirmPending = false;
+                if (!ok || !isConnected()) return undefined;
+                return executeAction();
+              },
+              (err) => {
+                actionEl.__wConfirmPending = false;
+                throw err;
+              }
+            );
           }
           if (!confirmRes) {
             if (event && isFn(event.preventDefault)) {
@@ -2153,7 +2170,7 @@ function createControllerRuntime(options = {}) {
         const formsInScope = rootEl.querySelectorAll('form[data-w-form]');
         for (let i = 0; i < formsInScope.length; i++) {
           if (isTargetInControllerScope(rootEl, formsInScope[i])) {
-            const fh = createFormHandle(formsInScope[i], { api: scopedApi, datastar, debug, services });
+            const fh = createFormHandle(formsInScope[i], { api: scopedApi, datastar, debug, services, confirm: runtimeConfirm });
             if (fh && fh.name) {
               scopedForms.set(fh.name, fh);
             }

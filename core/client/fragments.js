@@ -1447,9 +1447,16 @@ function createFragmentCoordinator(options = {}) {
       };
     });
 
+    const cleanupPendingPatchOpts = () => {
+      for (const t of targets) {
+        pendingPatchOptsByKey.delete(`${t.instanceId}:${t.reqVersion}`);
+      }
+    };
+
     inFlightBatchCount += 1;
     try {
       const result = await executeBatchRefresh(targets, chainsToFlush);
+      cleanupPendingPatchOpts();
       // If new invalidations arrived while this batch was in flight, run follow-up immediately!
       if (followUpNeeded || pendingTags.size > 0) {
         followUpNeeded = false;
@@ -1463,6 +1470,7 @@ function createFragmentCoordinator(options = {}) {
       for (const w of waiters) w.resolve(result);
       return result;
     } catch (err) {
+      cleanupPendingPatchOpts();
       const waiters = inflightBatchWaiters.splice(0, inflightBatchWaiters.length);
       for (const w of waiters) w.reject(err);
       if (inFlightBatchCount > 0) {
@@ -1643,10 +1651,16 @@ function createFragmentCoordinator(options = {}) {
         }
       }
     };
+    const cleanupRefreshPatchOpts = () => {
+      for (const t of targets) {
+        pendingPatchOptsByKey.delete(`${t.instanceId}:${t.reqVersion}`);
+      }
+    };
 
     try {
       const result = await executeBatchRefresh(targets, [], abortController.signal, refreshOpts.timeout);
       clearOwnedAbortControllers();
+      cleanupRefreshPatchOpts();
       const enrichedResult = { ok: true, ...result };
       if (enrichedResult.ok === false && !enrichedResult.canceled && !enrichedResult.superseded && enrichedResult.error) {
         const failHandler = refreshOpts.onFailure || refreshOpts.onError;
@@ -1676,6 +1690,7 @@ function createFragmentCoordinator(options = {}) {
       return enrichedResult;
     } catch (err) {
       clearOwnedAbortControllers();
+      cleanupRefreshPatchOpts();
       const failHandler = refreshOpts.onFailure || refreshOpts.onError;
       if (typeof failHandler === 'function') {
         try {

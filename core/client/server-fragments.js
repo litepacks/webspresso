@@ -514,6 +514,17 @@ async function executeAndRenderFragment({
   // 1. Run fragment-specific middlewares if any
   if (isArray(fragmentDef.middleware) && fragmentDef.middleware.length > 0) {
     await runMiddlewares(fragmentDef.middleware, req, res);
+    if (res && (res.headersSent || res.writableEnded)) {
+      return {
+        instanceId,
+        name,
+        html: '',
+        input: rawInput,
+        loadMs: 0,
+        renderMs: 0,
+        headersSent: true,
+      };
+    }
   }
 
   // 2. Enforce fragment-level auth guard
@@ -968,6 +979,7 @@ function createFragmentRefreshHandler(config) {
           : null;
 
       const renderedInstanceIds = new Set();
+      req.__renderedFragmentInstances = renderedInstanceIds;
       attachSsrFragmentHelper({
         req,
         res,
@@ -1016,6 +1028,10 @@ function createFragmentRefreshHandler(config) {
             baseRenderCtx: { fsy },
             renderedInstanceIds,
           });
+
+          if ((rendered && rendered.headersSent) || (res && (res.headersSent || res.writableEnded))) {
+            return;
+          }
 
           results[instanceId] = {
             instanceId: rendered.instanceId,

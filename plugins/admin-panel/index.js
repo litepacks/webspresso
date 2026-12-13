@@ -460,9 +460,18 @@ function adminPanelPlugin(options = {}) {
       ctx.addRoute('post', `${adminPath}/api/extensions/export`, requireAuth, extensionHandlers.exportHandler);
       ctx.addRoute('get', `${adminPath}/api/extensions/activity`, requireAuth, extensionHandlers.activityLogHandler);
       
+      // RBAC guard: admin or superadmin required
+      const requireAdminRole = (req, res, next) => {
+        const role = req.session?.adminUser?.role;
+        if (role && role !== 'admin' && role !== 'superadmin') {
+          return res.status(403).json({ error: 'Forbidden: admin role required' });
+        }
+        return next();
+      };
+
       // Settings API routes
       ctx.addRoute('get', `${adminPath}/api/extensions/settings`, requireAuth, extensionHandlers.settingsGetHandler);
-      ctx.addRoute('post', `${adminPath}/api/extensions/settings`, requireAuth, extensionHandlers.settingsUpdateHandler);
+      ctx.addRoute('post', `${adminPath}/api/extensions/settings`, requireAuth, requireAdminRole, extensionHandlers.settingsUpdateHandler);
       ctx.addRoute('get', `${adminPath}/api/extensions/system-info`, requireAuth, extensionHandlers.systemInfoHandler);
       ctx.addRoute('get', `${adminPath}/api/system-info`, requireAuth, extensionHandlers.systemInfoHandler);
 
@@ -471,13 +480,6 @@ function adminPanelPlugin(options = {}) {
       ctx.addRoute('all', `${adminPath}/api/extensions/pages/:pageId/actions/:actionId`, requireAuth, pageHandlers.executePageAction);
 
       // Admin users management API routes (RBAC: admin or superadmin required)
-      const requireAdminRole = (req, res, next) => {
-        const role = req.session?.adminUser?.role;
-        if (role && role !== 'admin' && role !== 'superadmin') {
-          return res.status(403).json({ error: 'Forbidden: admin role required' });
-        }
-        return next();
-      };
       if (adminUsersHandlers) {
         ctx.addRoute('get', `${adminPath}/api/admins`, requireAuth, requireAdminRole, adminUsersHandlers.listAdmins);
         ctx.addRoute('get', `${adminPath}/api/admins/:id`, requireAuth, requireAdminRole, adminUsersHandlers.getAdmin);

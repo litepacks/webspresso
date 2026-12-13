@@ -70,8 +70,12 @@ function createSystemServices(options = {}) {
           },
         };
 
-        if (activeDb?.cache && typeof activeDb.cache.stats === 'function') {
-          result.cache = activeDb.cache.stats();
+        if (activeDb?.cache) {
+          if (typeof activeDb.cache.getMetrics === 'function') {
+            result.cache = activeDb.cache.getMetrics();
+          } else if (typeof activeDb.cache.stats === 'function') {
+            result.cache = activeDb.cache.stats();
+          }
         }
 
         return result;
@@ -151,7 +155,10 @@ function createSystemServices(options = {}) {
 
         // 1. Flush ORM Cache
         if (scope === 'all' || scope === 'orm') {
-          if (activeDb?.cache && typeof activeDb.cache.purge === 'function') {
+          if (model && activeDb?.cache && typeof activeDb.cache.invalidateModel === 'function') {
+            activeDb.cache.invalidateModel(model);
+            ormCachePurged = true;
+          } else if (activeDb?.cache && typeof activeDb.cache.purge === 'function') {
             activeDb.cache.purge(model);
             ormCachePurged = true;
           } else if (activeDb?.cache && typeof activeDb.cache.clear === 'function') {
@@ -187,9 +194,14 @@ function createSystemServices(options = {}) {
         const registry = ctx.serviceRegistry || serviceRegistry;
         const pm = ctx.pluginManager || pluginManager;
 
-        const models = activeDb && typeof activeDb.getAllModelInstances === 'function'
-          ? activeDb.getAllModelInstances().map(m => m.name)
-          : [];
+        let models = [];
+        if (activeDb && typeof activeDb.getAllModelInstances === 'function') {
+          models = activeDb.getAllModelInstances().map(m => m.name);
+        } else if (activeDb && typeof activeDb.getAllModels === 'function') {
+          const all = activeDb.getAllModels();
+          const list = all instanceof Map ? Array.from(all.values()) : (Array.isArray(all) ? all : Object.values(all || {}));
+          models = list.map(m => (typeof m === 'string' ? m : m.name)).filter(Boolean);
+        }
 
         const services = registry && typeof registry.list === 'function'
           ? registry.list()
