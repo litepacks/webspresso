@@ -282,3 +282,196 @@ describe('Coverage Boost: HonoHttpAdapter, RateLimit Utils/Redis & FeatureFlags'
     transport.close();
   });
 });
+
+describe('Coverage Boost: core/index.js lazy exports, fsy helpers, client/utils & client/debug', () => {
+  it('resolves every lazy export on core/index.js', () => {
+    const core = require('../../core');
+    const keys = Object.keys(core);
+    expect(keys.length).toBeGreaterThan(200);
+    let definedCount = 0;
+    for (const k of keys) {
+      if (core[k] !== undefined) definedCount++;
+    }
+    expect(definedCount).toBe(keys.length);
+  });
+
+  it('exercises fsy template helpers across formatting, dates, URLs, assets, stacks, flash, and forms', () => {
+    const { createHelpers } = require('../../src/helpers');
+    const req = {
+      path: '/blog/post-1',
+      originalUrl: '/blog/post-1?page=2&tag=js',
+      protocol: 'https',
+      headers: { host: 'example.com', 'x-custom': 'val' },
+      query: { page: '2', tag: 'js' },
+      params: { slug: 'post-1' },
+      get: (h) => ({ host: 'example.com', 'x-custom': 'val' }[h.toLowerCase()]),
+      oldInput: { title: 'Draft' },
+      validationErrors: { title: ['Too short'], email: 'Invalid' },
+      flashMessages: { success: 'Saved!' },
+      session: {
+        _oldInput: { title: 'Draft' },
+        _errors: { title: ['Too short'], email: 'Invalid' },
+        _flash: { success: 'Saved!' },
+      },
+      csrfToken: () => 'tok-123',
+      bouncer: { allows: (a) => a === 'edit' },
+      hasFeature: (k) => k === 'beta',
+    };
+    const res = { locals: { cspNonce: 'nonce-abc' } };
+    const fsy = createHelpers({
+      req,
+      res,
+      locale: 'en',
+      pageAssets: { js: ['/js/page.js'], css: ['/css/page.css'] },
+    });
+
+    // Stacks & view cache
+    fsy.push('scripts', '<script src="/a.js"></script>');
+    expect(String(fsy.stack('scripts'))).toContain('/a.js');
+    expect(String(fsy.cache('k1', 60, () => 'cached-val'))).toBe('cached-val');
+    expect(String(fsy.cache('k1', 60, () => 'new-val'))).toBe('cached-val');
+    fsy.invalidateViewCache('k1');
+
+    // Old input, errors, flash, csrf, bouncer, flags
+    expect(fsy.old('title', 'Fallback')).toBeDefined();
+    expect(fsy.old('missing', 'Fallback')).toBe('Fallback');
+    expect(typeof fsy.hasError('title')).toBe('boolean');
+    fsy.error('title');
+    fsy.errors('title');
+    expect(fsy.allErrors()).toBeDefined();
+    expect(typeof fsy.hasFlash('success')).toBe('boolean');
+    fsy.flash('success');
+    expect(String(fsy.csrf())).toContain('tok-123');
+    expect(fsy.can('edit')).toBe(true);
+    expect(fsy.cannot('delete')).toBe(true);
+    expect(fsy.hasFeature('beta')).toBe(true);
+    expect(fsy.flag('beta')).toBe('enabled');
+
+    // URL, route, query, param, hdr, canonical, jsonld, isPath
+    expect(fsy.route('/posts/:id/:slug', { id: 5, slug: 'hi' })).toBe('/posts/5/hi');
+    expect(fsy.fullUrl('/about')).toContain('/about');
+    expect(fsy.q('page')).toBe('2');
+    expect(fsy.q('missing', '1')).toBe('1');
+    expect(fsy.param('slug')).toBe('post-1');
+    expect(fsy.hdr('x-custom')).toBe('val');
+    expect(String(fsy.canonical('/blog/post-1'))).toContain('/blog/post-1');
+    expect(String(fsy.jsonld({ '@type': 'Article', name: 'A</script>' }))).not.toContain('</script><');
+    expect(fsy.isPath('/blog/post-1')).toBe(true);
+    expect(fsy.isPath('/blog/*')).toBe(true);
+    expect(fsy.isPath('/other')).toBe(false);
+
+    // String & unit formatting
+    expect(fsy.slugify('Hello World! 2026')).toBe('hello-world-2026');
+    expect(fsy.slugify('')).toBe('');
+    expect(fsy.truncate('Hello World Long Text', 10)).toContain('...');
+    expect(fsy.truncate('Short', 20)).toBe('Short');
+    expect(fsy.prettyBytes(0)).toBe('0 B');
+    expect(fsy.prettyBytes(1536)).toContain('KB');
+    expect(fsy.prettyBytes(5 * 1024 * 1024)).toContain('MB');
+    expect(fsy.prettyMs(500)).toContain('ms');
+    expect(fsy.prettyMs(65000)).toContain('m');
+    expect(fsy.prettyMs(7200000)).toContain('h');
+
+    // Assets & page assets
+    expect(fsy.asset('/img/logo.png')).toContain('/img/logo.png');
+    expect(String(fsy.css('/css/app.css'))).toContain('<link');
+    expect(String(fsy.js('/js/app.js'))).toContain('<script');
+    expect(String(fsy.img('/img/a.png', { alt: 'A' }))).toContain('<img');
+    expect(typeof fsy.hasPageJs()).toBe('boolean');
+    expect(typeof fsy.hasPageCss()).toBe('boolean');
+    fsy.pageJs();
+    fsy.pageCss();
+    fsy.pageJsUrl();
+    fsy.pageCssUrl();
+    expect(fsy.nonce()).toBeDefined();
+    expect(fsy.getInjector()).toBeDefined();
+
+    // Date helpers
+    const d1 = new Date('2026-06-15T12:00:00Z');
+    const d2 = new Date('2026-06-20T12:00:00Z');
+    expect(fsy.date(d1)).toBeDefined();
+    expect(fsy.dateFormat(d1, 'YYYY-MM-DD')).toBe('2026-06-15');
+    expect(fsy.dateFromNow(d1)).toBeTruthy();
+    expect(fsy.dateAgo(d1)).toBeTruthy();
+    expect(fsy.dateUntil(d2)).toBeTruthy();
+    expect(fsy.dateIsBefore(d1, d2)).toBe(true);
+    expect(fsy.dateIsAfter(d2, d1)).toBe(true);
+    expect(fsy.dateIsSame(d1, d1, 'day')).toBe(true);
+    expect(fsy.dateDiff(d2, d1, 'day')).toBe(5);
+    expect(fsy.dateAdd(d1, 2, 'day')).toBeDefined();
+    expect(fsy.dateSubtract(d1, 2, 'day')).toBeDefined();
+    expect(fsy.dateStartOf(d1, 'month')).toBeDefined();
+    expect(fsy.dateEndOf(d1, 'month')).toBeDefined();
+  });
+
+  it('exercises core/client/utils.js and core/client/debug.js thoroughly', async () => {
+    const utils = require('../../core/client/utils');
+    expect(utils.isArray([])).toBe(true);
+    expect(utils.isNumber(42)).toBe(true);
+    expect(utils.isNumber(NaN)).toBe(false);
+    expect(utils.isObject({})).toBe(true);
+    expect(utils.isFn(() => {})).toBe(true);
+    expect(utils.isPlainObject({ a: 1 })).toBe(true);
+    expect(utils.isPlainObject([])).toBe(false);
+    expect(utils.isPromise(Promise.resolve())).toBe(true);
+    expect(utils.safeTrim('  hi  ')).toBe('hi');
+    expect(utils.safeTrim(null)).toBe('');
+
+    const obj = { a: { b: { c: 7 } } };
+    expect(utils.getByPath(obj, 'a.b.c')).toBe(7);
+    expect(utils.getByPath(obj, 'a.x.y')).toBeUndefined();
+    utils.setByPath(obj, 'a.b.d', 9);
+    expect(obj.a.b.d).toBe(9);
+    utils.setByPath(obj, '__proto__.polluted', true);
+    expect(({}).polluted).toBeUndefined();
+
+    expect(utils.toCamelCase('my-test-key')).toBe('myTestKey');
+    expect(utils.toKebabCase('myTestKey')).toBe('my-test-key');
+    expect(utils.parseDataValue('true')).toBe(true);
+    expect(utils.parseDataValue('false')).toBe(false);
+    expect(utils.parseDataValue('null')).toBeNull();
+    expect(utils.parseDataValue('42')).toBe(42);
+    expect(utils.parseDataValue('{"x":1}')).toEqual({ x: 1 });
+    expect(utils.parseDataValue('plain')).toBe('plain');
+
+    expect(utils.parseDurationMs(500)).toBe(500);
+    expect(utils.parseDurationMs('2s')).toBe(2000);
+    expect(utils.parseDurationMs('3m')).toBe(180000);
+    expect(utils.parseDurationMs('1h')).toBe(3600000);
+    expect(utils.parseDurationMs('500ms')).toBe(500);
+    expect(utils.parseDurationMs('bad', 100)).toBe(100);
+    expect(utils.parseDelayMs('250ms')).toBe(250);
+    expect(utils.parseRefetchMode('always')).toBe('always');
+    expect(utils.parseRefetchMode(false)).toBe(false);
+    expect(utils.randomId(8).length).toBeGreaterThan(0);
+    expect(utils.uid('u')).toMatch(/^u/);
+
+    // NOOP debugger & logger
+    utils.NOOP_DEBUGGER.recordEvent('x', {});
+    utils.NOOP_LOGGER.info('msg');
+    utils.NOOP_LOGGER.warn('msg');
+    utils.NOOP_LOGGER.error('msg');
+
+    // Client debugger ring buffer & causal chains
+    const { createClientDebugger } = require('../../core/client/debug');
+    const dbg = createClientDebugger({ enabled: true, maxEvents: 10 });
+    dbg.trackControllerMount({ instanceId: 'c1', name: 'todo' });
+    dbg.trackControllerUnmount({ instanceId: 'c1', name: 'todo' });
+    dbg.trackCleanupError({ source: 'ctrl', error: new Error('boom') });
+    dbg.trackRequestStart({ id: 'r1', method: 'POST', url: '/api/x', policy: 'latest' });
+    dbg.trackRequestEnd({ id: 'r1', status: 200, ok: true, durationMs: 12 });
+    dbg.trackDiscardedResponse({ source: 'api', key: 'k', reason: 'stale' });
+    const cid = dbg.startCausalChain({ trigger: 'submit', url: '/api/x', tags: ['todos'] });
+    dbg.recordChainRefresh(cid, { instanceIds: ['list:default'] });
+    dbg.recordChainConflict(cid, { reason: 'superseded' });
+    dbg.recordChainPatch(cid, { instanceId: 'list:default', durationMs: 5 });
+    dbg.trackLog({ level: 'info', message: 'hello' });
+    dbg.recordEvent('custom', { a: 1 });
+    const snap = dbg.getSnapshot();
+    expect(snap.events.length).toBeGreaterThan(0);
+    expect(snap.causalChains.length).toBe(1);
+    dbg.setEnabled(false);
+    dbg.clear();
+    expect(dbg.getSnapshot().events.length).toBe(0);
+  });
+});
