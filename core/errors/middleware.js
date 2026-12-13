@@ -31,7 +31,8 @@ function preferJsonErrorResponse(req) {
  */
 function renderDefaultErrorHtml(err, isDev) {
   const status = err.status || 500;
-  const message = (err.expose !== false || isDev) ? (err.message || 'Internal Server Error') : 'Internal Server Error';
+  const shouldExpose = isDev || err.expose === true || (err.expose !== false && status < 500);
+  const message = shouldExpose ? (err.message || 'Internal Server Error') : 'Internal Server Error';
   const stackHtml = isDev && err.stack
     ? `<pre style="background:#1e293b;color:#f87171;padding:16px;border-radius:8px;overflow:auto;font-size:13px;line-height:1.5;">${escapeHtml(err.stack)}</pre>`
     : '';

@@ -100,16 +100,24 @@ function sanitizeRecordTree(record, model) {
  * @param {import('../../core/orm/types').ModelDefinition} model
  * @returns {Object}
  */
-function pickWritableColumns(body, model) {
+function pickWritableColumns(body, model, opts = {}) {
   const out = {};
   if (!body || typeof body !== 'object') {
     return out;
   }
+  const { isUpdate = false } = opts;
   const writable = Array.isArray(model.rest?.writable) ? new Set(model.rest.writable) : null;
   const protectedDefaults = new Set([
-    model._deletedCol || 'deleted_at',
+    model._deletedCol || (typeof model.scopes?.softDelete === 'string' ? model.scopes.softDelete : 'deleted_at'),
     model._tenantCol || 'tenant_id',
   ]);
+  if (typeof model.scopes?.tenant === 'string') {
+    protectedDefaults.add(model.scopes.tenant);
+  }
+  if (model.rls && typeof model.rls === 'object') {
+    if (model.rls.tenantColumn) protectedDefaults.add(model.rls.tenantColumn);
+    if (model.rls.userColumn) protectedDefaults.add(model.rls.userColumn);
+  }
   for (const key of Object.keys(body)) {
     if (!model.columns.has(key)) {
       continue;
@@ -120,7 +128,7 @@ function pickWritableColumns(body, model) {
       continue;
     }
     const meta = model.columns.get(key);
-    if (meta.primary && meta.autoIncrement) {
+    if (meta.primary && (meta.autoIncrement || isUpdate)) {
       continue;
     }
     out[key] = body[key];
@@ -283,7 +291,23 @@ function restResourcePlugin(options = {}) {
         filter: modelFilter,
       });
 
-      const chain = (handler) => [...extra, attachDbMiddleware, handler];
+      const chain = (handler) => [attachDbMiddleware, ...extra, handler];
+
+      const handleRestError = (err, res, next) => {
+        const status = err?.statusCode || err?.status;
+        if (typeof status === 'number' && status >= 400 && status < 500) {
+          return res.status(status).json({ error: err.message });
+        }
+        if (err?.name === 'ValidationError' || err?.name === 'ZodError' || err?.code === 'VALIDATION_ERROR') {
+          return res.status(400).json({ error: err.message });
+        }
+        if (typeof next === 'function') {
+          return next(err);
+        }
+        return res.status(400).json({
+          error: process.env.NODE_ENV === 'production' ? 'Bad Request' : (err?.message || 'Bad Request'),
+        });
+      };
 
       for (const model of exposed) {
         const segment = model.rest?.path || pluralizeSegment(model.name);
@@ -292,9 +316,9 @@ function restResourcePlugin(options = {}) {
         ctx.addRoute(
           'get',
           base,
-          ...chain(async (req, res) => {
+          ...chain(async (req, res, next) => {
             try {
-              const repo = db.getRepository(model.name);
+              const repo = (req.db || db).getRepository(model.name);
               const complexity = validateQueryComplexity(model, {
                 perPage: req.query.perPage,
                 includes: parseIncludeParam(model, req.query.include),
@@ -333,7 +357,7 @@ function restResourcePlugin(options = {}) {
                 },
               });
             } catch (err) {
-              res.status(400).json({ error: err.message });
+              return handleRestError(err, res, next);
             }
           })
         );
@@ -341,9 +365,9 @@ function restResourcePlugin(options = {}) {
         ctx.addRoute(
           'get',
           `${base}/:id`,
-          ...chain(async (req, res) => {
+          ...chain(async (req, res, next) => {
             try {
-              const repo = db.getRepository(model.name);
+              const repo = (req.db || db).getRepository(model.name);
               const complexity = validateQueryComplexity(model, {
                 includes: parseIncludeParam(model, req.query.include),
                 strict: false,
@@ -356,7 +380,7 @@ function restResourcePlugin(options = {}) {
               }
               res.json({ data: sanitizeRecordTree(record, model) });
             } catch (err) {
-              res.status(400).json({ error: err.message });
+              return handleRestError(err, res, next);
             }
           })
         );
@@ -364,14 +388,14 @@ function restResourcePlugin(options = {}) {
         ctx.addRoute(
           'post',
           base,
-          ...chain(async (req, res) => {
+          ...chain(async (req, res, next) => {
             try {
-              const repo = db.getRepository(model.name);
+              const repo = (req.db || db).getRepository(model.name);
               const payload = pickWritableColumns(req.body, model);
               const record = await repo.create(payload);
               res.status(201).json({ data: sanitizeRecordTree(record, model) });
             } catch (err) {
-              res.status(400).json({ error: err.message });
+              return handleRestError(err, res, next);
             }
           })
         );
@@ -379,17 +403,17 @@ function restResourcePlugin(options = {}) {
         ctx.addRoute(
           'patch',
           `${base}/:id`,
-          ...chain(async (req, res) => {
+          ...chain(async (req, res, next) => {
             try {
-              const repo = db.getRepository(model.name);
-              const payload = pickWritableColumns(req.body, model);
+              const repo = (req.db || db).getRepository(model.name);
+              const payload = pickWritableColumns(req.body, model, { isUpdate: true });
               const record = await repo.update(req.params.id, payload);
               if (!record) {
                 return res.status(404).json({ error: 'Record not found' });
               }
               res.json({ data: sanitizeRecordTree(record, model) });
             } catch (err) {
-              res.status(400).json({ error: err.message });
+              return handleRestError(err, res, next);
             }
           })
         );
@@ -397,16 +421,16 @@ function restResourcePlugin(options = {}) {
         ctx.addRoute(
           'delete',
           `${base}/:id`,
-          ...chain(async (req, res) => {
+          ...chain(async (req, res, next) => {
             try {
-              const repo = db.getRepository(model.name);
+              const repo = (req.db || db).getRepository(model.name);
               const ok = await repo.delete(req.params.id);
               if (!ok) {
                 return res.status(404).json({ error: 'Record not found' });
               }
               res.json({ success: true });
             } catch (err) {
-              res.status(400).json({ error: err.message });
+              return handleRestError(err, res, next);
             }
           })
         );

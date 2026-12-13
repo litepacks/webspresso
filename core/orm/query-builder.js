@@ -1337,7 +1337,12 @@ class QueryBuilder {
    */
   async delete() {
     let n;
-    if (this.model.scopes && this.model.scopes.softDelete && !this.scopeContext.withTrashed) {
+    if (
+      this.model.scopes &&
+      this.model.scopes.softDelete &&
+      !this.scopeContext.withTrashed &&
+      !this.scopeContext.onlyTrashed
+    ) {
       const softDeleteData = getSoftDeleteData(new Date(), this.model);
       n = await this.toKnex({ action: 'delete' }).update(softDeleteData);
     } else {
@@ -1354,7 +1359,14 @@ class QueryBuilder {
    * @returns {Promise<number>} Number of permanently deleted records
    */
   async forceDelete() {
-    const n = await this.toKnex({ action: 'delete' }).delete();
+    const prevWithTrashed = this.scopeContext.withTrashed;
+    this.scopeContext = { ...this.scopeContext, withTrashed: true };
+    let n;
+    try {
+      n = await this.toKnex({ action: 'delete' }).delete();
+    } finally {
+      this.scopeContext = { ...this.scopeContext, withTrashed: prevWithTrashed };
+    }
     if (this.cacheLayer && n > 0) {
       this.cacheLayer.invalidateModelAll(this.model);
     }

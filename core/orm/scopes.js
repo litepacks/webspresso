@@ -352,13 +352,15 @@ async function applyInsertRls(data, context, model) {
   // 3. Shorthand tenantColumn
   if (rls.tenantColumn) {
     const tid = getTenantId(user, context);
-    if (tid !== null) {
-      if (modified[rls.tenantColumn] === undefined || modified[rls.tenantColumn] === null) {
-        modified[rls.tenantColumn] = tid;
-      } else if (modified[rls.tenantColumn] !== tid) {
-        const { ForbiddenError } = require('../errors');
-        throw new ForbiddenError(`Cannot create ${model.name} for another tenant under Row Level Security`);
-      }
+    if (tid === null) {
+      const { UnauthorizedError } = require('../errors');
+      throw new UnauthorizedError(`Tenant context required by Row Level Security to create ${model.name}`);
+    }
+    if (modified[rls.tenantColumn] === undefined || modified[rls.tenantColumn] === null) {
+      modified[rls.tenantColumn] = tid;
+    } else if (modified[rls.tenantColumn] !== tid) {
+      const { ForbiddenError } = require('../errors');
+      throw new ForbiddenError(`Cannot create ${model.name} for another tenant under Row Level Security`);
     }
   }
 
@@ -401,7 +403,7 @@ function checkUpdateRls(data, context, model) {
   // Prevent reassigning tenantColumn
   if (rls.tenantColumn && data[rls.tenantColumn] !== undefined) {
     const tid = getTenantId(user, context);
-    if (tid !== null && data[rls.tenantColumn] !== tid) {
+    if (tid === null || data[rls.tenantColumn] !== tid) {
       const { ForbiddenError } = require('../errors');
       throw new ForbiddenError(`Cannot reassign ${rls.tenantColumn} under Row Level Security`);
     }
@@ -490,7 +492,7 @@ function applyInsertTenant(data, context, model) {
 
   return {
     ...data,
-    [tenantColumn]: data[tenantColumn] || context.tenantId,
+    [tenantColumn]: data[tenantColumn] ?? context.tenantId,
   };
 }
 

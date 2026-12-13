@@ -46,6 +46,7 @@ function createXlsxServices(options = {}) {
     'xlsx.parse': {
       schema: z.object({
         base64: z.string().optional(),
+        buffer: z.any().optional(),
         sheet: z.union([z.string(), z.number()]).optional(),
         headerRow: z.number().optional(),
       }),

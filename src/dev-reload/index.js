@@ -44,11 +44,16 @@ const CLIENT_RUNTIME_SCRIPT = `(function() {
   }
 
   var overlayEl = null;
+  var activeKeyDownHandler = null;
 
   function clearOverlay() {
     if (overlayEl) {
       try { overlayEl.remove(); } catch (_) {}
       overlayEl = null;
+    }
+    if (activeKeyDownHandler) {
+      document.removeEventListener('keydown', activeKeyDownHandler);
+      activeKeyDownHandler = null;
     }
     var old = document.getElementById('webspresso-dev-error-overlay');
     if (old) {
@@ -124,7 +129,7 @@ const CLIENT_RUNTIME_SCRIPT = `(function() {
       
       var codeHtml = '';
       if (line) {
-        codeHtml += '<span style="color:#71717a;margin-right:12px;user-select:none;">' + line + ' |</span>';
+        codeHtml += '<span style="color:#71717a;margin-right:12px;user-select:none;">' + escapeHtml(line) + ' |</span>';
       }
       codeHtml += escapeHtml(lineText) + '\\n';
       if (column) {
@@ -162,9 +167,9 @@ const CLIENT_RUNTIME_SCRIPT = `(function() {
     function onKeyDown(ev) {
       if (ev.key === 'Escape') {
         clearOverlay();
-        document.removeEventListener('keydown', onKeyDown);
       }
     }
+    activeKeyDownHandler = onKeyDown;
     document.addEventListener('keydown', onKeyDown);
   }
 

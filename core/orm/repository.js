@@ -760,6 +760,50 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
 
       const allResults = [];
 
+      // Prevent cross-user / cross-tenant conflict overwrite & data leak via .returning('*')
+      if (immutableOwnershipCols.size > 0 && targetCols.length > 0) {
+        const ownershipCols = Array.from(immutableOwnershipCols);
+        for (const chunk of chunks) {
+          const existingQuery = activeKnex(model.table).select([...targetCols, ...ownershipCols]);
+          existingQuery.where(function () {
+            for (const row of chunk) {
+              const hasAllTargets = targetCols.every((c) => row[c] !== undefined && row[c] !== null);
+              if (!hasAllTargets) continue;
+              this.orWhere(function () {
+                for (const c of targetCols) {
+                  this.where(c, row[c]);
+                }
+              });
+            }
+          });
+          const existingRows = await existingQuery;
+          if (existingRows.length > 0) {
+            const incomingByKey = new Map();
+            for (const row of chunk) {
+              const k = targetCols.map((c) => String(row[c])).join('\u0000');
+              incomingByKey.set(k, row);
+            }
+            for (const existingRow of existingRows) {
+              const k = targetCols.map((c) => String(existingRow[c])).join('\u0000');
+              const incomingRow = incomingByKey.get(k);
+              if (!incomingRow) continue;
+              for (const col of ownershipCols) {
+                if (
+                  existingRow[col] !== undefined &&
+                  existingRow[col] !== null &&
+                  String(existingRow[col]) !== String(incomingRow[col])
+                ) {
+                  const { ForbiddenError } = require('../errors');
+                  throw new ForbiddenError(
+                    `Cannot upsert conflicting ${model.name} owned by another user or tenant`
+                  );
+                }
+              }
+            }
+          }
+        }
+      }
+
       for (const chunk of chunks) {
         let query = activeKnex(model.table).insert(chunk).onConflict(target);
 

@@ -70,7 +70,12 @@ async function createApiKey(data = {}, options = {}) {
 
   const kx = resolveKnex(options);
   if (kx) {
-    const insertRes = await kx(tableName).insert(recordData);
+    const clientName = kx.client?.config?.client || '';
+    const supportsReturning = ['pg', 'postgres', 'postgresql', 'mssql', 'oracledb', 'cockroachdb'].includes(clientName);
+    const insertQuery = kx(tableName).insert(recordData);
+    const insertRes = supportsReturning && typeof insertQuery.returning === 'function'
+      ? await insertQuery.returning('id')
+      : await insertQuery;
     let insertedId = 1;
     if (Array.isArray(insertRes) && insertRes.length > 0) {
       insertedId = typeof insertRes[0] === 'object' && insertRes[0] !== null ? insertRes[0].id : insertRes[0];

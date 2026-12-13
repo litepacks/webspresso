@@ -151,12 +151,27 @@ function setupHealthMiddleware(app, options = {}, context = {}) {
     return null;
   }
 
+  const resolveInstance = (v) => (v && typeof v === 'object' ? v : null);
   const serverContext = {
     ...context,
     app,
-    db: context.db || options.db || config.db || app.db || (app.get ? app.get('db') : null),
-    queue: context.queue || options.queue || config.queue || app.queue || (app.get ? app.get('queue') : null),
-    shutdownManager: context.shutdownManager || options.shutdownManager || config.shutdownManager || app.shutdownManager,
+    db:
+      resolveInstance(context.db) ||
+      resolveInstance(options.db) ||
+      resolveInstance(config.db) ||
+      resolveInstance(app.db) ||
+      (app.get ? resolveInstance(app.get('db')) : null),
+    queue:
+      resolveInstance(context.queue) ||
+      resolveInstance(options.queue) ||
+      resolveInstance(config.queue) ||
+      resolveInstance(app.queue) ||
+      (app.get ? resolveInstance(app.get('queue')) : null),
+    shutdownManager:
+      resolveInstance(context.shutdownManager) ||
+      resolveInstance(options.shutdownManager) ||
+      resolveInstance(config.shutdownManager) ||
+      resolveInstance(app.shutdownManager),
   };
 
   const healthManager = createHealthManager(config, serverContext);

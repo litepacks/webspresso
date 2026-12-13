@@ -26,13 +26,11 @@ const { globToRegExp } = require('../../core/utils/regex');
  */
 function isIgnored(req, ignorePaths) {
   if (!ignorePaths || !Array.isArray(ignorePaths)) return false;
-  const path = req.path || '';
+  const rawPath = (req.path || '').replace(/\/+/g, '/');
+  const normPath = rawPath.length > 1 ? rawPath.replace(/\/+$/, '') : rawPath;
 
   for (const pattern of ignorePaths) {
     if (typeof pattern === 'string') {
-      // Prefix matching
-      if (path.startsWith(pattern)) return true;
-      // Basic glob matching
       if (pattern.includes('*')) {
         let regex = ignoreRegexCache.get(pattern);
         if (regex === undefined) {
@@ -41,10 +39,16 @@ function isIgnored(req, ignorePaths) {
             ignoreRegexCache.set(pattern, regex);
           }
         }
-        if (regex.test(path)) return true;
+        if (regex.test(rawPath) || regex.test(normPath)) return true;
+      } else {
+        // Segment-boundary prefix matching (e.g. '/api/webhook' matches '/api/webhook/stripe' but NOT '/api/webhook-admin')
+        const normPattern = pattern.replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
+        if (normPath === normPattern || normPath.startsWith(normPattern === '/' ? '/' : `${normPattern}/`)) {
+          return true;
+        }
       }
     } else if (pattern instanceof RegExp) {
-      if (pattern.test(path)) return true;
+      if (pattern.test(rawPath)) return true;
     } else if (typeof pattern === 'function') {
       if (pattern(req)) return true;
     }
@@ -135,8 +139,8 @@ function csrfPlugin(options = {}) {
       // Determine if cookie or session storage should be used
       const useCookie = cookieEnabled || !req.session;
 
-      // Initialize cookie parser dynamically if needed
-      if (useCookie && (!req.cookies || (cookieOptions.signed && !req.signedCookies))) {
+      // Initialize cookie parser dynamically if needed (including when signed cookies require req.secret)
+      if (useCookie && (!req.cookies || (cookieOptions.signed && (!req.signedCookies || !req.secret)))) {
         parseCookies(req, res, NOOP);
       }
 

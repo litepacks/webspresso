@@ -774,8 +774,12 @@ function createDevBundler(options = {}, devReloadHub = null) {
     },
   };
 
+  let initPromise = null;
+
   async function getOrInitContext() {
+    if (isDisposed) throw new Error('DevBundler has already been disposed.');
     if (ctx) return ctx;
+    if (initPromise) return initPromise;
     if (!isAvailable) {
       throw new Error(
         "esbuild is not installed. Run 'npm install --save-dev esbuild' or 'npx webspresso add esbuild' to enable client bundling."
@@ -822,8 +826,21 @@ function createDevBundler(options = {}, devReloadHub = null) {
       throw new Error("esbuild.context() is not available. Please ensure esbuild >= 0.17.0 is installed.");
     }
 
-    ctx = await esbuild.context(esbuildConfig);
-    return ctx;
+    initPromise = (async () => {
+      try {
+        const created = await esbuild.context(esbuildConfig);
+        if (isDisposed) {
+          try { await created.dispose(); } catch (_) {}
+          throw new Error('DevBundler was disposed while initializing.');
+        }
+        ctx = created;
+        return ctx;
+      } finally {
+        initPromise = null;
+      }
+    })();
+
+    return initPromise;
   }
 
   async function startWatch() {

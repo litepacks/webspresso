@@ -209,9 +209,15 @@ function sendEarlyHints(res, hints, callback) {
       const rawLink = payload.link || payload.Link;
       if (rawLink) {
         const formatted = formatLinkHeader(rawLink);
+        if (payload.Link) delete payload.Link;
         if (formatted.length > 0) {
           payload.link = formatted;
-          if (payload.Link) delete payload.Link;
+        } else {
+          delete payload.link;
+          if (Object.keys(payload).length === 0) {
+            if (cb) process.nextTick(cb);
+            return false;
+          }
         }
       }
     }

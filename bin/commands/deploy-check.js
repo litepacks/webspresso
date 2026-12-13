@@ -255,22 +255,28 @@ async function runDeployCheck(options = {}) {
         }
       }
 
+      let knexInstance = null;
       try {
         const db = await createDbInstance(dbConfig, targetEnv);
-        const knexInstance = db.knex || db;
+        knexInstance = db.knex || db;
         if (knexInstance?.migrate?.status) {
           const status = await knexInstance.migrate.status();
-          if (status > 0) {
-            addWarn('Pending Migrations', `There are ${status} pending database migration(s) to run (run: npx webspresso db:migrate)`);
+          if (status < 0) {
+            addWarn('Pending Migrations', `There are ${Math.abs(status)} pending database migration(s) to run (run: npx webspresso db:migrate)`);
           } else if (status === 0) {
             addPass('Pending Migrations', 'All database migrations are applied up to date');
+          } else {
+            addWarn('Pending Migrations', `Database is ahead of local migrations by ${status} migration(s)`);
           }
-        }
-        if (knexInstance && typeof knexInstance.destroy === 'function') {
-          await knexInstance.destroy();
         }
       } catch (err) {
         addWarn('Database Connectivity', `Could not check migration status: ${err.message}`);
+      } finally {
+        if (knexInstance && typeof knexInstance.destroy === 'function') {
+          try {
+            await knexInstance.destroy();
+          } catch (_) {}
+        }
       }
     }
 

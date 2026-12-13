@@ -54,6 +54,7 @@ function createCsvServices(options = {}) {
       schema: z.object({
         text: z.string().optional(),
         base64: z.string().optional(),
+        buffer: z.any().optional(),
         delimiter: z.string().optional(),
         columns: z.union([z.boolean(), z.array(z.string())]).optional().default(true),
         skip_empty_lines: z.boolean().optional().default(true),

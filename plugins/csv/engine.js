@@ -25,7 +25,7 @@ const CSV_MIME_TYPE = 'text/csv; charset=utf-8';
  * Common formula injection trigger characters
  * @type {RegExp}
  */
-const FORMULA_INJECTION_REGEX = /^([=+\-@\t\r])/;
+const FORMULA_INJECTION_REGEX = /^[\s\t\r\n]*[=+\-@]|^[\t\r\n]/;
 
 /**
  * Neutralizes Excel/Calc formula injection by escaping dangerous prefixes
@@ -154,7 +154,7 @@ function generate(options = {}) {
       .map((col) =>
         escapeCsvField(col.header, {
           delimiter,
-          sanitizeFormulas: false,
+          sanitizeFormulas: shouldSanitize,
         })
       )
       .join(delimiter);
@@ -234,14 +234,23 @@ async function parse(input, options = {}) {
 
       parser.on('readable', () => {
         let record;
-        while ((record = parser.read()) !== null) {
-          const transformed = typeof transformRow === 'function' ? transformRow(record, index++) : record;
-          if (transformed !== null && transformed !== undefined) {
-            results.push(transformed);
+        try {
+          while ((record = parser.read()) !== null) {
+            const transformed = typeof transformRow === 'function' ? transformRow(record, index++) : record;
+            if (transformed !== null && transformed !== undefined) {
+              results.push(transformed);
+            }
           }
+        } catch (err) {
+          parser.destroy();
+          reject(err);
         }
       });
 
+      input.on('error', (err) => {
+        parser.destroy();
+        reject(err);
+      });
       parser.on('error', reject);
       parser.on('end', () => resolve(results));
 
@@ -315,15 +324,20 @@ async function fromModel(repository, filterOrQuery = {}, options = {}) {
     records = typeof repository.find === 'function' ? await repository.find(filterOrQuery) : [];
   }
 
+  const hidden = new Set(repository.model?.hidden || []);
   let columns = options.columns;
   if (!columns && repository.model?.schema?.shape) {
-    const hidden = new Set(repository.model.hidden || []);
     columns = Object.keys(repository.model.schema.shape)
       .filter((col) => !hidden.has(col))
       .map((col) => ({
         header: col,
         key: col,
       }));
+  } else if (Array.isArray(columns) && hidden.size > 0) {
+    columns = columns.filter((col) => {
+      const k = typeof col === 'string' ? col : (col?.key || col?.name || col?.header);
+      return !hidden.has(k);
+    });
   }
 
   return generate({
@@ -383,7 +397,7 @@ function createStreamWriter(outputStream, options = {}) {
         .map((col) =>
           escapeCsvField(col.header, {
             delimiter,
-            sanitizeFormulas: false,
+            sanitizeFormulas: shouldSanitize,
           })
         )
         .join(delimiter) + eol;

@@ -31,39 +31,47 @@ const DEFAULT_REDACT_KEYS = [
  * @returns {any}
  */
 function redactSensitive(val, redactKeys = DEFAULT_REDACT_KEYS, visited = new Set()) {
+  if (typeof val === 'bigint') return val.toString();
   if (!val || typeof val !== 'object') return val;
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val.toISOString();
   if (visited.has(val)) return '[Circular]';
   visited.add(val);
 
-  if (Array.isArray(val)) {
-    return val.map((item) => redactSensitive(item, redactKeys, visited));
-  }
-
-  if (val instanceof Error) {
-    return {
-      message: val.message,
-      name: val.name,
-      stack: val.stack,
-      ...(val.code ? { code: val.code } : {}),
-      ...(val.status ? { status: val.status } : {}),
-    };
-  }
-
-  const result = {};
-  const lowerKeys = redactKeys.map((k) => k.toLowerCase());
-
-  for (const [key, value] of Object.entries(val)) {
-    const isSensitive = lowerKeys.some((k) => key.toLowerCase().includes(k));
-    if (isSensitive) {
-      result[key] = '[REDACTED]';
-    } else if (typeof value === 'object' && value !== null) {
-      result[key] = redactSensitive(value, redactKeys, visited);
-    } else {
-      result[key] = value;
+  try {
+    if (Array.isArray(val)) {
+      return val.map((item) => redactSensitive(item, redactKeys, visited));
     }
-  }
 
-  return result;
+    if (val instanceof Error) {
+      return {
+        message: val.message,
+        name: val.name,
+        stack: val.stack,
+        ...(val.code ? { code: val.code } : {}),
+        ...(val.status ? { status: val.status } : {}),
+      };
+    }
+
+    const result = {};
+    const lowerKeys = redactKeys.map((k) => k.toLowerCase());
+
+    for (const [key, value] of Object.entries(val)) {
+      const isSensitive = lowerKeys.some((k) => key.toLowerCase().includes(k));
+      if (isSensitive) {
+        result[key] = '[REDACTED]';
+      } else if (typeof value === 'bigint') {
+        result[key] = value.toString();
+      } else if (typeof value === 'object' && value !== null) {
+        result[key] = redactSensitive(value, redactKeys, visited);
+      } else {
+        result[key] = value;
+      }
+    }
+
+    return result;
+  } finally {
+    visited.delete(val);
+  }
 }
 
 const GCP_SEVERITY_MAP = {
@@ -143,7 +151,8 @@ function formatGcp(entry, options = {}) {
   const cleanedMeta = redactSensitive(meta, options.redact);
   Object.assign(payload, cleanedMeta);
 
-  return JSON.stringify(payload);
+  const { safeJsonStringify } = require('../utils/json');
+  return safeJsonStringify(payload);
 }
 
 /**
@@ -189,7 +198,8 @@ function formatAws(entry, options = {}) {
   const cleanedMeta = redactSensitive(meta, options.redact);
   Object.assign(payload, cleanedMeta);
 
-  return JSON.stringify(payload);
+  const { safeJsonStringify } = require('../utils/json');
+  return safeJsonStringify(payload);
 }
 
 /**
@@ -206,7 +216,8 @@ function formatJson(entry, options = {}) {
     message,
     ...redactSensitive(meta, options.redact),
   };
-  return JSON.stringify(payload);
+  const { safeJsonStringify } = require('../utils/json');
+  return safeJsonStringify(payload);
 }
 
 /**

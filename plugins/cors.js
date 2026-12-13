@@ -66,13 +66,17 @@ function createCorsMiddleware(options = {}) {
         if (typeof item === 'string' && item === reqOrigin) {
           return callback(null, reqOrigin);
         }
-        if ((item instanceof RegExp || Object.prototype.toString.call(item) === '[object RegExp]' || item?.constructor?.name === 'RegExp') && item.test(reqOrigin)) {
-          return callback(null, reqOrigin);
+        if (item instanceof RegExp || Object.prototype.toString.call(item) === '[object RegExp]' || item?.constructor?.name === 'RegExp') {
+          item.lastIndex = 0;
+          if (item.test(reqOrigin)) {
+            return callback(null, reqOrigin);
+          }
         }
       }
       return callback(null, false);
     }
     if (config.origin instanceof RegExp || Object.prototype.toString.call(config.origin) === '[object RegExp]' || config.origin?.constructor?.name === 'RegExp') {
+      config.origin.lastIndex = 0;
       return callback(null, config.origin.test(reqOrigin) ? reqOrigin : false);
     }
     if (typeof config.origin === 'function') {
@@ -115,8 +119,9 @@ function createCorsMiddleware(options = {}) {
         return next(err);
       }
 
-      if (allowedOrigin && allowedOrigin !== '*' && allowedOrigin !== 'null') {
-        res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+      const resolvedOrigin = allowedOrigin === true ? reqOrigin : allowedOrigin;
+      if (resolvedOrigin && resolvedOrigin !== '*' && resolvedOrigin !== 'null') {
+        res.setHeader('Access-Control-Allow-Origin', resolvedOrigin);
         const existingVary = typeof res.getHeader === 'function' ? res.getHeader('Vary') : null;
         if (!existingVary) {
           res.setHeader('Vary', 'Origin');

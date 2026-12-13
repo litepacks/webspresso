@@ -25,16 +25,20 @@ const { PassThrough } = require('stream');
  * Common formula injection trigger characters
  * @type {RegExp}
  */
-const FORMULA_INJECTION_REGEX = /^([=+\-@\t\r])/;
+const FORMULA_INJECTION_REGEX = /^[\s\t\r\n]*[=+\-@]|^[\t\r\n]/;
 
 /**
- * Neutralizes Excel formula injection by escaping dangerous prefixes
+ * Neutralizes Excel formula injection by escaping dangerous prefixes and formula cell objects
  * @param {*} value
  * @returns {*}
  */
 function sanitizeFormula(value) {
   if (typeof value === 'string' && FORMULA_INJECTION_REGEX.test(value)) {
     return `'${value}`;
+  }
+  if (value && typeof value === 'object' && ('formula' in value || 'sharedFormula' in value)) {
+    const raw = String(value.formula || value.sharedFormula || '');
+    return `'=${raw.replace(/^=+/, '')}`;
   }
   return value;
 }
@@ -173,12 +177,15 @@ async function generate(options = {}) {
     }
 
     if (columns && Array.isArray(columns)) {
-      worksheet.columns = columns.map((col) => ({
-        header: col.header || col.name || col.key,
-        key: col.key,
-        width: col.width || 15,
-        style: col.style || {},
-      }));
+      worksheet.columns = columns.map((col) => {
+        const rawHeader = col.header || col.name || col.key;
+        return {
+          header: sanitize ? sanitizeFormula(rawHeader) : rawHeader,
+          key: col.key,
+          width: col.width || 15,
+          style: col.style || {},
+        };
+      });
 
       // Apply auto-widths if requested (default: true)
       if (sheetConfig.autoWidth !== false) {
@@ -361,26 +368,33 @@ async function fromModel(repository, filterOrQuery = {}, options = {}) {
   const modelName = repository.model?.name || 'Records';
   const sheetName = options.sheetName || options.name || modelName;
 
+  const hidden = new Set(repository.model?.hidden || []);
   let columns = options.columns;
   if (!columns && repository.model?.schema?.shape) {
-    const hidden = new Set(repository.model.hidden || []);
     columns = Object.keys(repository.model.schema.shape)
       .filter((col) => !hidden.has(col))
       .map((col) => ({
         header: col.charAt(0).toUpperCase() + col.slice(1).replace(/_/g, ' '),
         key: col,
       }));
+  } else if (Array.isArray(columns) && hidden.size > 0) {
+    columns = columns.filter((col) => {
+      const k = typeof col === 'string' ? col : (col?.key || col?.name || col?.header);
+      return !hidden.has(k);
+    });
   }
 
   return generate({
     creator: options.creator || 'Webspresso ORM',
     title: options.title || `${modelName} Export`,
+    sanitizeFormulas: options.sanitizeFormulas,
     sheets: [
       {
         name: sheetName,
         columns,
         rows: records,
         headerStyle: options.headerStyle,
+        sanitizeFormulas: options.sanitizeFormulas,
       },
     ],
   });

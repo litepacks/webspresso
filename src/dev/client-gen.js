@@ -222,7 +222,7 @@ ${renderTreeInterface(routeTree, '  ')}  [key: string]: any;
  * @param options Client configuration options
  */
 export function createWebspressoClient(options: WebspressoClientOptions = {}): WebspressoApiClient {
-  const baseUrl = (options.baseUrl || '${defaultBaseUrl}').replace(/\\/+$/, '');
+  const baseUrl = (options.baseUrl || ${JSON.stringify(defaultBaseUrl)}).replace(/\\/+$/, '');
   const customFetch = options.fetch || (typeof fetch !== 'undefined' ? fetch : null);
 
   if (!customFetch) {
@@ -231,7 +231,10 @@ export function createWebspressoClient(options: WebspressoClientOptions = {}): W
 
   function createCaller(pathSegments: string[]): any {
     return new Proxy(function () {}, {
-      get(_, prop: string) {
+      get(_, prop: string | symbol) {
+        if (typeof prop === 'symbol' || prop === 'then' || prop === 'catch' || prop === 'finally') {
+          return undefined;
+        }
         if (['get', 'post', 'put', 'patch', 'delete'].includes(prop)) {
           return async (reqOpts: any = {}) => {
             let urlPath = '/' + pathSegments.join('/');
@@ -317,7 +320,9 @@ export function createWebspressoClient(options: WebspressoClientOptions = {}): W
       },
       apply(_, __, args) {
         if (args.length > 0) {
-          return createCaller([...pathSegments, String(args[0])]);
+          const seg = String(args[0]);
+          const isPlaceholder = /^:[A-Za-z0-9_]+$/.test(seg) || /^\[[A-Za-z0-9_]+\]$/.test(seg);
+          return createCaller([...pathSegments, isPlaceholder ? seg : encodeURIComponent(seg)]);
         }
         return createCaller(pathSegments);
       },
@@ -391,6 +396,9 @@ function createWebspressoClient(options = {}) {
   function createCaller(pathSegments) {
     return new Proxy(function () {}, {
       get(_, prop) {
+        if (typeof prop === 'symbol' || prop === 'then' || prop === 'catch' || prop === 'finally') {
+          return undefined;
+        }
         if (['get', 'post', 'put', 'patch', 'delete'].includes(prop)) {
           return async (reqOpts = {}) => {
             let urlPath = '/' + pathSegments.join('/');
@@ -474,7 +482,9 @@ function createWebspressoClient(options = {}) {
       },
       apply(_, __, args) {
         if (args.length > 0) {
-          return createCaller([...pathSegments, String(args[0])]);
+          const seg = String(args[0]);
+          const isPlaceholder = /^:[A-Za-z0-9_]+$/.test(seg) || /^\[[A-Za-z0-9_]+\]$/.test(seg);
+          return createCaller([...pathSegments, isPlaceholder ? seg : encodeURIComponent(seg)]);
         }
         return createCaller(pathSegments);
       },

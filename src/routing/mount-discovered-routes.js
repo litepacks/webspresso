@@ -78,16 +78,19 @@ function mountDiscoveredRoutes(app, routeTable, context) {
           return null;
         }
       },
-      cascadingMiddlewares: (() => {
+      get cascadingMiddlewares() {
         if (!context.pagesDir || !r.file) return [];
+        const relFile = path.isAbsolute(r.file) ? path.relative(context.pagesDir, r.file) : r.file;
+        if (!relFile || relFile.startsWith('..')) return [];
         try {
-          const relFile = path.isAbsolute(r.file) ? path.relative(context.pagesDir, r.file) : r.file;
-          if (!relFile || relFile.startsWith('..')) return [];
           return loadCascadingMiddlewares(context.pagesDir, relFile, context.middlewares || {}, Boolean(context.isDev));
-        } catch (_e) {
-          return [];
+        } catch (mwErr) {
+          // Fail closed: never strip folder-level auth/RBAC middleware on load error
+          return [
+            (_req, _res, next) => next(mwErr),
+          ];
         }
-      })(),
+      },
     }));
 
   app.__discoveredPageEntries = discoveredPageEntries;

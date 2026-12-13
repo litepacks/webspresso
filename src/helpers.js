@@ -2176,9 +2176,14 @@ function generateDevToolbar(options = {}) {
   `;
 
   // Render plugin links
+  const safeHref = (href) => {
+    const s = String(href || '');
+    if (/^\s*javascript:/i.test(s)) return '#';
+    return safeEscapeHtml(s);
+  };
   const pluginLinks = allPlugins.map(p => `
-    <a href="${p.path}" class="webspresso-dev-toolbar-link" title="${safeEscapeHtml(p.description || p.name)}">
-      <span class="webspresso-dev-toolbar-link-icon">${p.icon || '🔗'}</span>
+    <a href="${safeHref(p.path)}" class="webspresso-dev-toolbar-link" title="${safeEscapeHtml(p.description || p.name)}">
+      <span class="webspresso-dev-toolbar-link-icon">${safeEscapeHtml(p.icon || '🔗')}</span>
       <span class="webspresso-dev-toolbar-link-text">${safeEscapeHtml(p.name)}</span>
     </a>
   `).join('');
@@ -2301,8 +2306,8 @@ function generateDevToolbar(options = {}) {
           <div class="ws-panel" data-panel="tools">
             <div class="ws-tools-grid">
               ${allPlugins.map(p => `
-                <a href="${p.path}" class="ws-tool-card webspresso-dev-toolbar-link" title="${safeEscapeHtml(p.description || p.name)}">
-                  <span class="webspresso-dev-toolbar-link-icon" style="font-size: 18px;">${p.icon || '🔗'}</span>
+                <a href="${safeHref(p.path)}" class="ws-tool-card webspresso-dev-toolbar-link" title="${safeEscapeHtml(p.description || p.name)}">
+                  <span class="webspresso-dev-toolbar-link-icon" style="font-size: 18px;">${safeEscapeHtml(p.icon || '🔗')}</span>
                   <div>
                     <div class="webspresso-dev-toolbar-link-text" style="font-weight: 600;">${safeEscapeHtml(p.name)}</div>
                     <div style="font-size: 10px; color: #64748b;">${safeEscapeHtml(p.path)}</div>

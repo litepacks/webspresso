@@ -230,6 +230,10 @@ function createFlashMiddleware(options = {}) {
     // 1. Load incoming flash messages from session or cookie
     let incomingFlash = {};
 
+    const shouldSign = options.signed !== undefined
+      ? Boolean(options.signed)
+      : Boolean(req.secret || options.secret);
+
     if (req.session && req.session[FLASH_SESSION_KEY]) {
       incomingFlash = req.session[FLASH_SESSION_KEY] || {};
       // Delete from session for next request (consume)
@@ -239,7 +243,7 @@ function createFlashMiddleware(options = {}) {
       incomingFlash = (signedVal && typeof signedVal === 'string') ? (decodeFlashCookie(signedVal) || {}) : {};
       // Clear cookie immediately
       res.clearCookie(cookieName, { path: '/' });
-    } else if (!options.signed && req.cookies && req.cookies[cookieName]) {
+    } else if (!shouldSign && req.cookies && req.cookies[cookieName]) {
       incomingFlash = decodeFlashCookie(req.cookies[cookieName]) || {};
       // Clear cookie immediately
       res.clearCookie(cookieName, { path: '/' });

@@ -75,11 +75,12 @@ function registerCommand(program) {
           .filter((d) => fs.existsSync(d));
 
         const uniqueDirs = Array.from(new Set(watchDirs));
+        const watchers = [];
         let debounceTimer = null;
 
         for (const dir of uniqueDirs) {
           try {
-            fs.watch(dir, { recursive: true }, (eventType, filename) => {
+            const w = fs.watch(dir, { recursive: true }, (eventType, filename) => {
               if (
                 filename &&
                 (filename.endsWith('.js') || filename.endsWith('.ts') || filename.endsWith('.njk'))
@@ -93,10 +94,21 @@ function registerCommand(program) {
                 }, 150);
               }
             });
+            w.on('error', () => {});
+            watchers.push(w);
           } catch {
             // Watch unsupported on platform or directory
           }
         }
+
+        const cleanupWatchers = () => {
+          if (debounceTimer) clearTimeout(debounceTimer);
+          for (const w of watchers) {
+            try { w.close(); } catch {}
+          }
+        };
+        process.once('SIGINT', cleanupWatchers);
+        process.once('SIGTERM', cleanupWatchers);
       }
     });
 }
