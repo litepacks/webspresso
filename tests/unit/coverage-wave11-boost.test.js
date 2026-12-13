@@ -794,4 +794,245 @@ describe('Coverage Boost: Branch-Heavy Modules (client/api, redis-session, api-t
     expect(inferHandlerWireResponse('module.exports = { handler(req, res) { return apiResult({ items: [] }); } };')).toBeDefined();
     expect(inferHandlerWireResponse('module.exports = { handler(req, res) { res.status(204).end(); } };')).toBeDefined();
   });
+
+  it('exercises core/events/dispatcher.js wildcard, sender, serial, waterfall, and queue branches', async () => {
+    const {
+      EventDispatcher,
+      createEventDispatcher,
+      patternToRegExp,
+      matchesSender,
+    } = require('../../core/events/dispatcher');
+
+    expect(patternToRegExp('*').test('anything')).toBe(true);
+    expect(patternToRegExp('**').test('a.b.c')).toBe(true);
+    expect(patternToRegExp('order.*').test('order.created')).toBe(true);
+    expect(patternToRegExp('order.*').test('order.created')).toBe(true); // cache hit
+
+    function OrderModel() {}
+    expect(matchesSender(null, null)).toBe(true);
+    expect(matchesSender('Order', null)).toBe(false);
+    expect(matchesSender('Order', 'Order')).toBe(true);
+    expect(matchesSender(OrderModel, { name: 'ordermodel' })).toBe(true);
+    expect(matchesSender({ name: 'User' }, OrderModel)).toBe(false);
+
+    const dispatched = [];
+    const queue = { dispatch: vi.fn(async (name, data) => ({ id: 'j1', name, data })) };
+    const dispatcher = createEventDispatcher({ queue, logger: { error: vi.fn(), warn: vi.fn() } });
+    expect(dispatcher).toBeInstanceOf(EventDispatcher);
+
+    expect(() => dispatcher.on('', () => {})).toThrow(TypeError);
+    expect(() => dispatcher.on('a', 'nope')).toThrow(TypeError);
+
+    const unsub1 = dispatcher.on('order.created', (d) => dispatched.push(`exact:${d.id}`), { priority: 10 });
+    dispatcher.on('order.*', (d) => dispatched.push(`wild:${d.id}`), { priority: 5, sender: 'Order' });
+    dispatcher.once('order.created', (d) => dispatched.push(`once:${d.id}`), { priority: 1 });
+    const unsubAny = dispatcher.onAny((evt, d) => dispatched.push(`any:${evt}:${d.id}`));
+
+    expect(dispatcher.eventNames()).toContain('order.created');
+    expect(dispatcher.listenerCount()).toBeGreaterThanOrEqual(4);
+    expect(dispatcher.listenerCount('order.created')).toBeGreaterThanOrEqual(4);
+
+    dispatcher.emit('order.created', { id: 1 }, { sender: 'Order' });
+    expect(dispatched).toContain('exact:1');
+    expect(dispatched).toContain('wild:1');
+    expect(dispatched).toContain('once:1');
+    expect(dispatched).toContain('any:order.created:1');
+
+    // Second emit: once listener should not fire, non-matching sender skips wildcard
+    dispatched.length = 0;
+    await dispatcher.emitAsync('order.created', { id: 2 }, { sender: 'Other' });
+    expect(dispatched).toContain('exact:2');
+    expect(dispatched).not.toContain('wild:2');
+    expect(dispatched).not.toContain('once:2');
+
+    unsubAny();
+    // Serial & waterfall
+    if (typeof dispatcher.emitSerial === 'function') {
+      await dispatcher.emitSerial('order.created', { id: 3 }, { sender: 'Order' });
+    }
+    if (typeof dispatcher.emitWaterfall === 'function') {
+      dispatcher.on('price.calc', (v) => v + 10, { priority: 2 });
+      dispatcher.on('price.calc', (v) => v * 2, { priority: 1 });
+      const finalVal = await dispatcher.emitWaterfall('price.calc', 5);
+      expect(finalVal).toBe(30);
+    }
+    if (typeof dispatcher.emitToQueue === 'function') {
+      await dispatcher.emitToQueue('order.created', { id: 4 });
+      expect(queue.dispatch).toHaveBeenCalled();
+    }
+
+    // Error handling paths
+    dispatcher.on('err.evt', () => { throw new Error('boom'); });
+    if (typeof dispatcher.emitAsync === 'function') {
+      await expect(dispatcher.emitAsync('err.evt', {}, { ignoreErrors: true })).resolves.toBeDefined();
+    }
+
+    unsub1();
+    dispatcher.removeAllListeners('order.created');
+    dispatcher.clear();
+    expect(dispatcher.listenerCount()).toBe(0);
+  });
+
+  it('exercises src/dev/typegen.js zodToTsType across all Zod types and modes', () => {
+    const { z } = require('../../core/validation');
+    const { zodToTsType, generateDeclarationCode } = require('../../src/dev/typegen');
+
+    const RoleEnum = { ADMIN: 'admin', USER: 'user' };
+    const fullSchema = z.object({
+      str: z.string(),
+      num: z.number(),
+      bool: z.boolean(),
+      big: z.bigint(),
+      dt: z.date(),
+      und: z.undefined(),
+      nul: z.null(),
+      anyVal: z.any(),
+      unkVal: z.unknown(),
+      litStr: z.literal('active'),
+      litNum: z.literal(42),
+      litBool: z.literal(true),
+      en: z.enum(['a', 'b']),
+      nen: z.nativeEnum(RoleEnum),
+      arr: z.array(z.string()),
+      tup: z.tuple([z.string(), z.number()]),
+      rec: z.record(z.string(), z.number()),
+      uni: z.union([z.string(), z.number()]),
+      disc: z.discriminatedUnion('kind', [
+        z.object({ kind: z.literal('a'), val: z.string() }),
+        z.object({ kind: z.literal('b'), count: z.number() }),
+      ]),
+      inter: z.intersection(z.object({ a: z.string() }), z.object({ b: z.number() })),
+      opt: z.string().optional(),
+      def: z.number().default(1),
+      nullable: z.string().nullable(),
+      cNum: z.coerce.number(),
+      cBool: z.coerce.boolean(),
+      cDate: z.coerce.date(),
+      tNum: z.string().transform((v) => Number(v)),
+      tStr: z.string().transform((v) => v.trim()),
+      tBool: z.string().transform((v) => Boolean(v)),
+      tSplit: z.string().transform((v) => v.split(',')),
+      tDate: z.string().transform((v) => new Date(v)),
+      tCustom: z.string().transform((v) => v.length),
+      pipe: z.string().pipe(z.string().min(1)),
+    });
+
+    for (const mode of ['output', 'input', 'wire']) {
+      const ts = zodToTsType(fullSchema, 0, mode);
+      expect(ts).toContain('str: string');
+      expect(ts).toContain("'active'");
+    }
+    expect(zodToTsType(null)).toBe('unknown');
+    expect(typeof zodToTsType(z.void())).toBe('string');
+    expect(typeof zodToTsType(z.never())).toBe('string');
+    expect(typeof zodToTsType(z.map(z.string(), z.number()))).toBe('string');
+    expect(typeof zodToTsType(z.set(z.string()))).toBe('string');
+    expect(typeof zodToTsType(z.promise(z.string()))).toBe('string');
+
+    const dts = generateDeclarationCode({
+      models: [{
+        name: 'User',
+        table: 'users',
+        columns: [
+          { name: 'id', tsType: 'number', isOptional: false },
+          { name: 'email', tsType: 'string', isOptional: false },
+          { name: 'bio', tsType: 'string | null', isOptional: true },
+        ],
+      }],
+      services: [
+        { name: 'user.get', inputTsType: '{ id: number }' },
+        { name: 'user.list', inputTsType: 'void' },
+      ],
+      routes: [
+        { path: '/users/:id', method: 'GET' },
+        { pattern: '/about' },
+      ],
+    });
+    expect(dts).toContain('UserModel');
+    expect(dts).toContain('user.get');
+  });
+
+  it('exercises plugins/webhooks/dispatcher.js static endpoints, CRUD, dispatch, and dispose', async () => {
+    const { WebhookDispatcher } = require('../../plugins/webhooks/dispatcher');
+    const queue = { dispatch: vi.fn(async () => ({ id: 'q1' })) };
+    const dispatcher = new WebhookDispatcher({
+      endpoints: [
+        { id: 'ep1', url: 'https://example.com/hook', events: ['order.*'], secret: 'whsec_1', is_active: true },
+        { id: 'ep2', url: 'https://example.com/off', events: ['*'], secret: 'whsec_2', is_active: false },
+      ],
+      queue,
+      maxAttempts: 2,
+      backoffBaseMs: 10,
+      timeoutMs: 2000,
+      logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    });
+
+    const matched = await dispatcher.getEndpointsForEvent('order.created');
+    expect(matched.length).toBe(1);
+    expect(matched[0].id).toBe('ep1');
+    expect((await dispatcher.getEndpointsForEvent('user.created')).length).toBe(0);
+
+    const listed = await dispatcher.listEndpoints();
+    expect(listed.length).toBe(2);
+    const activeOnly = await dispatcher.listEndpoints({ active: true });
+    expect(activeOnly.length).toBe(1);
+    const inactiveOnly = await dispatcher.listEndpoints({ active: false });
+    expect(inactiveOnly.length).toBe(1);
+
+    const result = await dispatcher.dispatch('order.created', { orderId: 99 });
+    expect(result).toBeDefined();
+    expect(queue.dispatch).toHaveBeenCalled();
+
+    dispatcher.setQueue(null);
+    dispatcher.dispose();
+  });
+
+  it('exercises core/http/pipeline.js validateRequestInput and runMiddlewares branches', async () => {
+    const { z } = require('../../core/validation');
+    const { validateRequestInput, runMiddlewares } = require('../../core/http/pipeline');
+
+    const req1 = { body: { name: 'Ada' }, params: { id: '7' }, query: { p: '2' }, headers: { 'x-a': '1' } };
+    validateRequestInput(req1, null);
+    expect(req1.input.body).toBeUndefined();
+
+    validateRequestInput(req1, {
+      body: z.object({ name: z.string() }),
+      params: z.object({ id: z.string() }),
+      query: z.object({ p: z.string() }),
+      headers: z.object({ 'x-a': z.string() }),
+    });
+    expect(req1.input.body.name).toBe('Ada');
+    expect(req1.input.headers['x-a']).toBe('1');
+
+    validateRequestInput(req1, {});
+    expect(req1.input.body).toEqual({ name: 'Ada' });
+
+    const order = [];
+    const res = {
+      headersSent: false,
+      writableEnded: false,
+      finished: false,
+      end() {
+        this.writableEnded = true;
+        this.finished = true;
+      },
+    };
+    await runMiddlewares([], req1, res);
+    await runMiddlewares([
+      null,
+      (r, s, next) => { order.push('sync3'); next(); },
+      async (r, s) => { order.push('async2'); },
+      (r, s) => { order.push('end'); s.end(); },
+      (r, s, next) => { order.push('skipped'); next(); },
+    ], req1, res);
+    expect(order).toEqual(['sync3', 'async2', 'end']);
+
+    const res2 = { headersSent: false, writableEnded: false, finished: false, end() {} };
+    await expect(runMiddlewares([
+      (r, s, next) => next(new Error('mw-err')),
+    ], req1, res2)).rejects.toThrow('mw-err');
+    await expect(runMiddlewares([
+      async () => { throw new Error('async-mw-err'); },
+    ], req1, res2)).rejects.toThrow('async-mw-err');
+  });
 });
