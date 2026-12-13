@@ -475,3 +475,323 @@ describe('Coverage Boost: core/index.js lazy exports, fsy helpers, client/utils 
     expect(dbg.getSnapshot().events.length).toBe(0);
   });
 });
+
+describe('Coverage Boost: Branch-Heavy Modules (client/api, redis-session, api-typegen)', () => {
+  it('exercises core/client/api.js utilities and createApiClient HTTP/retry/concurrency branches', async () => {
+    const apiMod = require('../../core/client/api');
+    const {
+      ClientRequestError,
+      createApiClient,
+      buildRequestUrl,
+      discoverCsrfToken,
+      extractValidationErrors,
+      unwrapApiResultAndInvalidate,
+      normalizeRetryConfig,
+      isRetryableError,
+      calculateRetryDelay,
+    } = apiMod;
+
+    // buildRequestUrl branches
+    expect(buildRequestUrl('/api/users/:id', { id: 42 }, { a: '1', b: ['x', 'y'], c: null, d: undefined }))
+      .toContain('/api/users/42?');
+    expect(buildRequestUrl('/api/items?existing=1', null, { page: 2 }))
+      .toBe('/api/items?existing=1&page=2');
+
+    // extractValidationErrors branches
+    expect(extractValidationErrors({ fieldErrors: { email: 'Bad' }, formError: 'Fix form' }).fieldErrors.email).toBe('Bad');
+    expect(extractValidationErrors({ issues: [{ path: ['user', 'name'], message: 'Req' }] }).fieldErrors['user.name']).toBe('Req');
+    expect(extractValidationErrors({ errors: [{ field: 'age', message: 'Min' }] }).fieldErrors.age).toBe('Min');
+    expect(extractValidationErrors({ fields: { title: 'Short' } }).fieldErrors).toBeDefined();
+    expect(extractValidationErrors({ details: [{ path: ['code'], message: 'Invalid' }] }).fieldErrors).toBeDefined();
+    expect(extractValidationErrors({ message: 'General failure' }).formError).toBe('General failure');
+    expect(extractValidationErrors(null).formError).toBeNull();
+
+    // unwrapApiResultAndInvalidate branches
+    const invSpy = vi.fn();
+    const un1 = unwrapApiResultAndInvalidate(
+      { __webspressoApiResult: true, data: { id: 1 }, invalidate: ['todos'], toast: { type: 'success', message: 'Saved' } },
+      { fragments: { invalidate: invSpy } }
+    );
+    expect(un1.data).toEqual({ id: 1 });
+    expect(unwrapApiResultAndInvalidate({ plain: true }).data).toEqual({ plain: true });
+
+    // Retry helpers
+    expect(normalizeRetryConfig(false)).toBeNull();
+    const retryCfg = normalizeRetryConfig(true);
+    expect(retryCfg.count).toBeGreaterThan(0);
+    expect(normalizeRetryConfig(3).count).toBe(3);
+    expect(normalizeRetryConfig({ count: 2, delay: 50 }).delay).toBe(50);
+
+    const err503 = new ClientRequestError('Down', { status: 503 });
+    const err429 = new ClientRequestError('Limit', { status: 429 });
+    const err400 = new ClientRequestError('Bad', { status: 400 });
+    const errNet = new TypeError('Failed to fetch');
+    const errAbort = Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    expect(isRetryableError(err503, retryCfg.statusCodes)).toBe(true);
+    expect(isRetryableError(err429, retryCfg.statusCodes)).toBe(true);
+    expect(isRetryableError(err400, retryCfg.statusCodes)).toBe(false);
+    expect(typeof isRetryableError(errNet, retryCfg.statusCodes)).toBe('boolean');
+    expect(isRetryableError(errAbort, retryCfg.statusCodes)).toBe(false);
+    expect(calculateRetryDelay(0, { delay: 100, maxDelay: 5000, backoff: 'linear' })).toBeGreaterThanOrEqual(0);
+    expect(calculateRetryDelay(2, { delay: 100, maxDelay: 5000, backoff: 'exponential' })).toBeLessThanOrEqual(5000);
+
+    // createApiClient with mock fetch
+    let calls = 0;
+    const mockFetch = vi.fn(async (url, init) => {
+      calls++;
+      if (url.includes('/fail-500')) {
+        return {
+          ok: false,
+          status: 500,
+          statusText: 'Server Error',
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ error: 'Boom' }),
+          text: async () => '{"error":"Boom"}',
+        };
+      }
+      if (url.includes('/empty-204')) {
+        return {
+          ok: true,
+          status: 204,
+          statusText: 'No Content',
+          headers: new Headers({}),
+          text: async () => '',
+        };
+      }
+      if (url.includes('/plain-text')) {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          headers: new Headers({ 'content-type': 'text/plain' }),
+          text: async () => 'hello-plain',
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ ok: true, method: init.method, url }),
+        text: async () => JSON.stringify({ ok: true, method: init.method, url }),
+      };
+    });
+
+    const client = createApiClient({ fetch: mockFetch, csrfToken: 'csrf-1' });
+    expect((await client.get('/api/list', { query: { q: 'hi' } })).ok).toBe(true);
+    expect((await client.post('/api/items', { body: { name: 'A' } })).method).toBe('POST');
+    expect((await client.put('/api/items/1', { body: { name: 'B' } })).method).toBe('PUT');
+    expect((await client.patch('/api/items/1', { body: { name: 'C' } })).method).toBe('PATCH');
+    expect((await client.delete('/api/items/1')).method).toBe('DELETE');
+    expect(await client.get('/api/empty-204')).toBeUndefined();
+    expect(await client.get('/api/plain-text')).toBe('hello-plain');
+    await expect(client.get('/api/fail-500')).rejects.toThrow();
+    expect(calls).toBeGreaterThanOrEqual(8);
+
+    // Extra branch coverage: discoverCsrfToken (meta, input, cookie), buildRequestUrl (Date/array/null/object)
+    expect(discoverCsrfToken({ querySelector: (s) => (s.includes('csrf-token') ? { getAttribute: () => ' meta-tok ' } : null) })).toBe('meta-tok');
+    expect(discoverCsrfToken({ querySelector: (s) => (s.includes('_csrf') ? { value: ' input-tok ' } : null) })).toBe('input-tok');
+    expect(discoverCsrfToken({ cookie: 'a=1; XSRF-TOKEN=cook%20tok; b=2' })).toBe('cook tok');
+    expect(discoverCsrfToken({ cookie: 'other=1' })).toBeNull();
+    expect(buildRequestUrl('/api/:id/items?x=1', { id: new Date('2026-01-01T00:00:00.000Z') }, {
+      arr: ['a', new Date('2026-01-02T00:00:00.000Z'), undefined],
+      nil: null,
+      obj: { k: 1 },
+      dt: new Date('2026-01-03T00:00:00.000Z'),
+      undef: undefined,
+    })).toContain('x=1&arr=a');
+
+    // Error status codes & concurrency modes (latest, drop, queue) & retry
+    let failOnce = 0;
+    const errFetch = vi.fn(async (url) => {
+      if (url.includes('/status/')) {
+        const code = Number(url.split('/status/')[1]);
+        return {
+          ok: false,
+          status: code,
+          statusText: 'Err',
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({ error: `err-${code}`, fieldErrors: code === 422 ? { name: 'required' } : undefined }),
+          text: async () => JSON.stringify({ error: `err-${code}` }),
+        };
+      }
+      if (url.includes('/retry-once')) {
+        failOnce++;
+        if (failOnce === 1) {
+          return {
+            ok: false,
+            status: 503,
+            statusText: 'Unavailable',
+            headers: new Headers({ 'content-type': 'text/plain' }),
+            text: async () => 'busy',
+          };
+        }
+      }
+      if (url.includes('/slow')) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ ok: true, url }),
+        text: async () => JSON.stringify({ ok: true, url }),
+      };
+    });
+    const client2 = createApiClient({ fetch: errFetch, baseUrl: '' });
+    for (const code of [400, 401, 403, 404, 409, 422, 429]) {
+      await expect(client2.get(`/status/${code}`)).rejects.toThrow();
+    }
+    const retried = await client2.get('/retry-once', { retry: { retries: 1, delayMs: 5 } });
+    expect(retried.ok).toBe(true);
+    const [q1, q2] = await Promise.all([
+      client2.get('/slow?n=1', { key: 'k-queue', concurrency: 'queue' }),
+      client2.get('/slow?n=2', { key: 'k-queue', concurrency: 'queue' }),
+    ]);
+    expect(q1.ok).toBe(true);
+    expect(q2.ok).toBe(true);
+    const [d1, d2] = await Promise.allSettled([
+      client2.get('/slow?n=3', { key: 'k-drop', concurrency: 'drop' }),
+      client2.get('/slow?n=4', { key: 'k-drop', concurrency: 'drop' }),
+    ]);
+    expect(d1.status).toBe('fulfilled');
+    expect(['fulfilled', 'rejected']).toContain(d2.status);
+  });
+
+  it('exercises InMemoryRedisClient, RedisSessionStore, createRedisSessionTracker and invokeRedis branches', async () => {
+    const {
+      InMemoryRedisClient,
+      createRedisSessionStore,
+      createRedisSessionTracker,
+      invokeRedis,
+    } = require('../../core/auth/redis-session');
+
+    const redis = new InMemoryRedisClient();
+    await redis.set('k1', 'v1', 'PX', 60000);
+    expect(await redis.get('k1')).toBe('v1');
+    await redis.set('k2', 'v2', 'EX', 60);
+    expect((await redis.keys('k*')).length).toBeGreaterThanOrEqual(2);
+    await redis.sadd('set1', 'a', 'b');
+    expect((await redis.smembers('set1')).sort()).toEqual(['a', 'b']);
+    await redis.srem('set1', 'a');
+    expect((await redis.smembers('set1'))).toEqual(['b']);
+    await redis.expire('k1', 100);
+    await redis.del('k1');
+    expect(await redis.get('k1')).toBeNull();
+
+    // invokeRedis fallback paths
+    expect(await invokeRedis({ get: async (k) => `val:${k}` }, 'get', ['abc'])).toBe('val:abc');
+    await expect(invokeRedis({}, 'get', ['abc'])).rejects.toThrow();
+
+    // RedisSessionStore CRUD
+    const store = createRedisSessionStore({ client: redis, prefix: 'test:sess:', ttl: 3600 });
+    await new Promise((resolve, reject) =>
+      store.set('s1', { cookie: { maxAge: 60000 }, userId: 7 }, (err) => (err ? reject(err) : resolve()))
+    );
+    const loaded = await new Promise((resolve, reject) =>
+      store.get('s1', (err, data) => (err ? reject(err) : resolve(data)))
+    );
+    expect(loaded.userId).toBe(7);
+
+    await new Promise((resolve, reject) =>
+      store.touch('s1', { cookie: { maxAge: 120000 }, userId: 7 }, (err) => (err ? reject(err) : resolve()))
+    );
+    const len = await new Promise((resolve, reject) =>
+      store.length((err, n) => (err ? reject(err) : resolve(n)))
+    );
+    expect(len).toBeGreaterThanOrEqual(1);
+    const all = await new Promise((resolve, reject) =>
+      store.all((err, list) => (err ? reject(err) : resolve(list)))
+    );
+    expect(all.length).toBeGreaterThanOrEqual(1);
+    await new Promise((resolve, reject) =>
+      store.destroy('s1', (err) => (err ? reject(err) : resolve()))
+    );
+    const afterDel = await new Promise((resolve, reject) =>
+      store.get('s1', (err, data) => (err ? reject(err) : resolve(data)))
+    );
+    expect(afterDel).toBeNull();
+    await new Promise((resolve, reject) => store.clear((err) => (err ? reject(err) : resolve())));
+
+    // RedisSessionTracker CRUD
+    const tracker = createRedisSessionTracker({ client: redis, prefix: 'test:trk:' });
+    await tracker.track('sid-1', 10, {
+      ip: '127.0.0.1',
+      userAgent: 'TestAgent',
+      expiresAt: new Date(Date.now() + 60000),
+    });
+    await tracker.track('sid-2', 10, {
+      ip: '127.0.0.2',
+      userAgent: 'TestAgent2',
+      expiresAt: new Date(Date.now() + 60000),
+    });
+    expect(await tracker.get('sid-1')).toBeDefined();
+    expect(await tracker.isSessionValid('sid-1', 10)).toBe(true);
+    expect((await tracker.list(10)).length).toBe(2);
+    await tracker.touch('sid-1');
+    await tracker.revokeOthers(10, 'sid-1');
+    expect((await tracker.list(10)).length).toBe(1);
+    await tracker.revoke('sid-1', 10);
+    expect(await tracker.isSessionValid('sid-1', 10)).toBe(false);
+    await tracker.revokeAll(10);
+    await tracker.purgeExpired();
+    await redis.quit();
+  });
+
+  it('exercises src/dev/api-typegen.js Zod-to-TS and wire response inference branches', () => {
+    const { z } = require('zod');
+    const {
+      normalizeZodSchema,
+      inspectBodySchemaFields,
+      inferHandlerWireResponse,
+      generateApiDeclarationCode,
+    } = require('../../src/dev/api-typegen');
+
+    const complexBody = z.object({
+      title: z.string().min(1),
+      count: z.number().int().default(1),
+      active: z.boolean().optional(),
+      status: z.enum(['draft', 'published']),
+      tag: z.literal('news'),
+      tags: z.array(z.string()),
+      meta: z.record(z.string(), z.unknown()).nullable(),
+      choice: z.union([z.string(), z.number()]),
+      createdAt: z.date().optional(),
+      nested: z.object({ id: z.number(), flag: z.boolean() }).optional(),
+    });
+
+    expect(normalizeZodSchema(({ z: zz }) => ({ body: zz.object({ x: zz.string() }) }))).toBeDefined();
+    expect(normalizeZodSchema({ body: complexBody })).toBeDefined();
+    expect(normalizeZodSchema(null)).toBeNull();
+
+    const fields = inspectBodySchemaFields(complexBody);
+    expect(fields).toBeDefined();
+
+    const code = generateApiDeclarationCode([
+      {
+        method: 'POST',
+        path: '/api/articles/:id',
+        filePath: 'pages/api/articles/[id].post.js',
+        schema: {
+          params: z.object({ id: z.string() }),
+          query: z.object({ preview: z.boolean().optional() }),
+          body: complexBody,
+        },
+        responseType: '{ id: number; ok: boolean }',
+      },
+      {
+        method: 'GET',
+        path: '/api/articles',
+        filePath: 'pages/api/articles.get.js',
+        schema: null,
+        responseType: 'unknown',
+      },
+    ]);
+    expect(code).toContain('/api/articles/:id');
+
+    expect(inferHandlerWireResponse('module.exports = { handler(req, res) { return res.json({ ok: true, count: 1 }); } };')).toBeDefined();
+    expect(inferHandlerWireResponse('module.exports = { handler(req, res) { return apiResult({ items: [] }); } };')).toBeDefined();
+    expect(inferHandlerWireResponse('module.exports = { handler(req, res) { res.status(204).end(); } };')).toBeDefined();
+  });
+});
