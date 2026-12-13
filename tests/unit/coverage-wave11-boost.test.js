@@ -1035,4 +1035,197 @@ describe('Coverage Boost: Branch-Heavy Modules (client/api, redis-session, api-t
       async () => { throw new Error('async-mw-err'); },
     ], req1, res2)).rejects.toThrow('async-mw-err');
   });
+
+  it('exercises core/client/host.js createClientHostManager lifecycle branches', () => {
+    const { createClientHostManager } = require('../../core/client/host');
+
+    const makeEl = (tag = 'DIV') => {
+      const attrs = new Map();
+      const children = [];
+      const el = {
+        nodeType: 1,
+        tagName: tag,
+        isConnected: true,
+        parentNode: null,
+        children,
+        className: '',
+        style: {},
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+        hasAttribute: (k) => attrs.has(k),
+        removeAttribute: (k) => attrs.delete(k),
+        appendChild: (child) => {
+          child.parentNode = el;
+          children.push(child);
+          return child;
+        },
+        removeChild: (child) => {
+          const idx = children.indexOf(child);
+          if (idx >= 0) children.splice(idx, 1);
+          child.parentNode = null;
+        },
+        remove() {
+          if (this.parentNode) this.parentNode.removeChild(this);
+          this.isConnected = false;
+        },
+        closest: () => null,
+        querySelector: () => null,
+      };
+      return el;
+    };
+
+    const body = makeEl('BODY');
+    const existingTarget = makeEl('SECTION');
+    const doc = {
+      nodeType: 9,
+      body,
+      documentElement: body,
+      createElement: (tag) => makeEl(tag.toUpperCase()),
+      querySelector: (sel) => (sel === '#existing-host' ? existingTarget : null),
+    };
+    body.ownerDocument = doc;
+    existingTarget.ownerDocument = doc;
+
+    const mgr = createClientHostManager({ root: doc, debug: { emit: vi.fn() } });
+    const h1 = mgr.mount('toasts', { tag: 'aside', className: 'toast-host', attrs: { role: 'status' } });
+    expect(h1.key).toBe('toasts');
+    expect(h1.el).toBeDefined();
+    // Idempotent reuse
+    expect(mgr.mount('toasts')).toBe(h1);
+
+    // Mount with object options + existing selector
+    const h2 = mgr.mount({ name: 'modals', selector: '#existing-host' });
+    expect(h2.el).toBe(existingTarget);
+
+    // Mount with explicit target element
+    const customTarget = makeEl('DIV');
+    customTarget.ownerDocument = doc;
+    const h3 = mgr.mount({ key: 'drawer', target: customTarget });
+    expect(h3.el).toBe(customTarget);
+
+    // Re-create when created host element was externally removed
+    h1.el.isConnected = false;
+    const h1b = mgr.mount('toasts');
+    expect(h1b.el).toBeDefined();
+
+    if (typeof mgr.get === 'function') expect(mgr.get('toasts')).toBe(h1b);
+    if (typeof mgr.has === 'function') expect(mgr.has('toasts')).toBe(true);
+    if (typeof mgr.list === 'function') expect(mgr.list().length).toBeGreaterThanOrEqual(3);
+
+    h2.unmount();
+    if (typeof mgr.unmount === 'function') mgr.unmount('drawer');
+    if (typeof mgr.dispose === 'function') {
+      mgr.dispose();
+      expect(() => mgr.mount('after-dispose')).toThrow();
+    }
+  });
+
+  it('exercises core/client/server-fragments.js helpers, auth, validation, and wrapping branches', async () => {
+    const { z } = require('../../core/validation');
+    const sf = require('../../core/client/server-fragments');
+
+    expect(() => sf.defineFragment({})).toThrow();
+    const frag = sf.defineFragment({
+      template: 'partials/list.njk',
+      dependsOn: ['items'],
+      schema: z.object({ page: z.coerce.number().default(1) }),
+      auth: 'admin',
+      middleware: [(_req, _res, next) => next()],
+      load: async () => ({ items: [] }),
+      staleTime: 5000,
+      refetchOnFocus: true,
+      refetchOnReconnect: true,
+      refetchOnVisit: true,
+      refetchInterval: 10000,
+      refetchIntervalInBackground: false,
+      persist: true,
+      lazy: true,
+      placeholder: '<div>Loading...</div>',
+      placeholderTemplate: 'partials/loading.njk',
+    });
+    expect(frag.template).toBe('partials/list.njk');
+    expect(frag.refetchOnWindowFocus).toBe(true);
+    expect(frag.refetchOnMount).toBe(true);
+    expect(frag.persistInput).toBe(true);
+
+    // apiResult / isApiResultEnvelope / sendApiResult
+    const env = sf.apiResult({ id: 5 }, { invalidate: ['items', 'stats'], status: 201, headers: { 'X-Custom': '1' } });
+    expect(sf.isApiResultEnvelope(env)).toBe(true);
+    expect(sf.isApiResultEnvelope({ plain: true })).toBe(false);
+
+    const sentHeaders = {};
+    let sentStatus = 200;
+    let sentBody = null;
+    const mockRes = {
+      setHeader: (k, v) => { sentHeaders[k] = v; },
+      status: (s) => { sentStatus = s; return mockRes; },
+      json: (b) => { sentBody = b; return mockRes; },
+    };
+    sf.sendApiResult({}, mockRes, env);
+    expect(sentStatus).toBe(201);
+    expect(sentHeaders['X-Custom']).toBe('1');
+    expect(sentBody).toBeDefined();
+
+    // ensureRequestMemo
+    const req = {};
+    const memo = sf.ensureRequestMemo(req);
+    let calls = 0;
+    const v1 = await memo('k1', async () => ++calls);
+    const v2 = await memo('k1', async () => ++calls);
+    expect(v1).toBe(1);
+    expect(v2).toBe(1);
+
+    // validateFragmentInput
+    expect(sf.validateFragmentInput('list', frag, { page: '3' })).toEqual({ page: 3 });
+    expect(sf.validateFragmentInput('list', { schema: ({ z: zod }) => ({ input: zod.object({ q: zod.string() }) }) }, { q: 'hi' })).toEqual({ q: 'hi' });
+    expect(sf.validateFragmentInput('list', { schema: { query: z.object({ q: z.string() }) } }, { q: 'ok' })).toEqual({ q: 'ok' });
+    expect(sf.validateFragmentInput('list', { schema: { q: z.string() } }, { q: 'plain' })).toEqual({ q: 'plain' });
+    expect(() => sf.validateFragmentInput('list', { schema: z.object({ id: z.number() }) }, { id: 'bad' })).toThrow();
+
+    // enforceFragmentAuth branches
+    await sf.enforceFragmentAuth('list', { auth: null }, {});
+    await expect(sf.enforceFragmentAuth('list', { auth: true }, {})).rejects.toThrow();
+    await sf.enforceFragmentAuth('list', { auth: true }, { user: { id: 1, role: 'user' } });
+    await expect(sf.enforceFragmentAuth('list', { auth: 'admin' }, {})).rejects.toThrow();
+    await expect(sf.enforceFragmentAuth('list', { auth: 'admin' }, { user: { id: 1, role: 'user' } })).rejects.toThrow();
+    await sf.enforceFragmentAuth('list', { auth: 'admin' }, { user: { id: 1, role: 'admin' } });
+    await expect(sf.enforceFragmentAuth('list', { auth: ['admin'] }, {})).rejects.toThrow();
+    await sf.enforceFragmentAuth('list', { auth: ['admin', 'editor'] }, { user: { id: 1, roles: ['editor'] } });
+    await expect(sf.enforceFragmentAuth('list', { auth: ['admin'] }, { user: { id: 1, role: 'viewer' } })).rejects.toThrow();
+    await sf.enforceFragmentAuth('list', { auth: (u) => u.id === 1 }, { user: { id: 1 } });
+    await expect(sf.enforceFragmentAuth('list', { auth: () => false }, {})).rejects.toThrow();
+    await expect(sf.enforceFragmentAuth('list', { auth: () => false }, { user: { id: 1 } })).rejects.toThrow();
+
+    // wrapFragmentRootHtml & matchPageEntryByPath
+    const wrapped = sf.wrapFragmentRootHtml({
+      name: 'list',
+      instanceId: 'list-1',
+      pagePath: '/items',
+      dependsOn: ['items'],
+      validatedInput: { page: 1 },
+      innerHtml: '<p>Hello</p>',
+      tag: 'section',
+      className: 'frag-box',
+      staleTime: 5000,
+      refetchOnWindowFocus: true,
+      refetchOnReconnect: true,
+      refetchOnMount: true,
+      refetchInterval: 10000,
+      refetchIntervalInBackground: false,
+      persistInput: true,
+      lazy: true,
+    });
+    expect(wrapped).toContain('data-w-fragment');
+    expect(wrapped).toContain('<p>Hello</p>');
+
+    const pages = [
+      { path: '/users/:id', routePath: '/users/:id', fragments: { card: frag } },
+      { path: '/about', routePath: '/about', fragments: {} },
+    ];
+    const matched = sf.matchPageEntryByPath('/users/42', pages);
+    expect(matched).toBeTruthy();
+    expect(matched.params.id).toBe('42');
+    expect(sf.matchPageEntryByPath('/about/', pages)).toBeTruthy();
+    expect(sf.matchPageEntryByPath('/missing', pages)).toBeNull();
+  });
 });
