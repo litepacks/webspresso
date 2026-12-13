@@ -360,13 +360,27 @@ class McpServer extends EventEmitter {
    * @returns {Promise<Object|null>} Response object or null if notification
    */
   async handleMessage(message, callContext = {}) {
-    // Support JSON-RPC 2.0 batch requests
+    // Support JSON-RPC 2.0 batch requests (bounded & flat — nested arrays are invalid JSON-RPC 2.0)
     if (Array.isArray(message)) {
       if (message.length === 0) {
         return createJsonRpcError(null, ERROR_CODES.INVALID_REQUEST, 'Invalid Request: Empty batch');
       }
+      const maxBatch = Number.isInteger(this.maxBatchSize) && this.maxBatchSize > 0 ? this.maxBatchSize : 50;
+      if (message.length > maxBatch) {
+        return createJsonRpcError(
+          null,
+          ERROR_CODES.INVALID_REQUEST,
+          `Invalid Request: Batch size ${message.length} exceeds limit of ${maxBatch}`
+        );
+      }
       const results = [];
       for (const item of message) {
+        if (Array.isArray(item)) {
+          results.push(
+            createJsonRpcError(null, ERROR_CODES.INVALID_REQUEST, 'Invalid Request: Nested batch arrays are not allowed')
+          );
+          continue;
+        }
         const res = await this.handleMessage(item, callContext);
         if (res !== null) {
           results.push(res);

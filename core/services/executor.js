@@ -174,7 +174,13 @@ async function checkServiceAuth(serviceDef, ctx, options = {}) {
         `Access denied to execute service '${serviceDef.name}' by authorization policy`
       );
     }
+    return;
   }
+
+  // 5. Fail closed on any unsupported truthy auth configuration
+  throw new ForbiddenError(
+    `Unsupported auth configuration for service '${serviceDef.name}'`
+  );
 }
 
 /**

@@ -46,6 +46,7 @@ function createSecurityServices(options = {}) {
     },
 
     'security.ban': {
+      auth: 'admin',
       schema: z.object({
         ip: z.string().min(1),
         reason: z.string().optional(),
@@ -62,6 +63,7 @@ function createSecurityServices(options = {}) {
     },
 
     'security.unban': {
+      auth: 'admin',
       schema: z.object({
         ip: z.string().min(1),
       }),
@@ -93,6 +95,7 @@ function createSecurityServices(options = {}) {
     },
 
     'security.incidents': {
+      auth: 'admin',
       schema: z.object({
         limit: z.number().optional(),
         type: z.string().optional(),
@@ -105,6 +108,7 @@ function createSecurityServices(options = {}) {
     },
 
     'security.audit': {
+      auth: 'admin',
       schema: z.object({}).optional(),
       async handler() {
         return auditSecurityPosture({ options: pluginOptions, firewall, incidentRecorder, app });

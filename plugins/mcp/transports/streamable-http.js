@@ -217,6 +217,11 @@ function mountStreamableHttpTransport(options) {
         .json(createJsonRpcError(null, ERROR_CODES.INVALID_REQUEST, `Session "${sessionId}" not found or expired`));
     }
 
+    const maxSseClients = options.maxSseClients || 200;
+    if (globalSseClients.size >= maxSseClients) {
+      return res.status(429).json({ error: 'Too Many Requests: SSE client connection limit reached' });
+    }
+
     if (typeof res.compress === 'function') {
       res.compress(false);
     }
@@ -265,6 +270,9 @@ function mountStreamableHttpTransport(options) {
 
     req.on('close', client.cleanup);
     req.on('error', client.cleanup);
+    res.on('close', client.cleanup);
+    res.on('finish', client.cleanup);
+    res.on('error', client.cleanup);
   });
 
   // 3. DELETE /_mcp — Explicit session termination

@@ -303,12 +303,12 @@ describe('Security & Queue Branch Coverage', () => {
       // Upload with non-existent filePath
       await expect(
         services['fileManager.upload'].handler({
-          filePath: '/path/does/not/exist.txt',
+          filePath: path.join(require('os').tmpdir(), 'does-not-exist-w11.txt'),
         })
       ).rejects.toThrow(/Source file not found/);
 
       // Upload with string buffer
-      const tmpDir = path.join(__dirname, '../../tmp/test-fm-upload');
+      const tmpDir = path.join(require('os').tmpdir(), 'test-fm-upload');
       fs.mkdirSync(tmpDir, { recursive: true });
       const uploaded = await services['fileManager.upload'].handler({
         baseDir: tmpDir,

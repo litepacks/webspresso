@@ -160,7 +160,7 @@ describe('Built-in Media Services (media.*)', () => {
 
       // 3. Missing filePath
       await expect(
-        services.call('media.upload', { filePath: '/non/existent/image.png' })
+        services.call('media.upload', { filePath: path.join(os.tmpdir(), 'non-existent-image.png') })
       ).rejects.toThrow('Source file not found');
 
       // 4. Delete non-existent file

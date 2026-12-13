@@ -4,6 +4,7 @@
  */
 
 const fs = require('fs/promises');
+const os = require('os');
 const path = require('path');
 const { z } = require('zod');
 const { ValidationError, NotFoundError } = require('../../errors');
@@ -65,6 +66,29 @@ function createMediaServices(options = {}) {
     destDir,
     publicBasePath: options.publicBasePath,
   });
+  const resolvedDestDir = path.resolve(destDir);
+  const tmpDirRoot = path.resolve(os.tmpdir());
+
+  function resolveConfinedDestDir(customDest) {
+    if (!customDest) return resolvedDestDir;
+    const resolved = path.resolve(customDest);
+    const inDest = resolved === resolvedDestDir || resolved.startsWith(resolvedDestDir + path.sep);
+    const inTmp = resolved === tmpDirRoot || resolved.startsWith(tmpDirRoot + path.sep);
+    if (!inDest && !inTmp && options.allowExternalDestDir !== true) {
+      throw new ValidationError('destDir override must reside within the configured uploads directory');
+    }
+    return resolved;
+  }
+
+  function resolveConfinedFilePath(filePath) {
+    const resolved = path.resolve(filePath);
+    const inDest = resolved.startsWith(resolvedDestDir + path.sep);
+    const inTmp = resolved.startsWith(tmpDirRoot + path.sep);
+    if (!inDest && !inTmp && options.allowExternalFilePath !== true) {
+      throw new ValidationError('filePath must reside within the configured uploads or temp directory');
+    }
+    return resolved;
+  }
 
   return {
     'media.upload': {
@@ -98,8 +122,9 @@ function createMediaServices(options = {}) {
             finalMime = parsed.mimeType;
           }
         } else if (!buffer && filePath) {
+          const safeFilePath = resolveConfinedFilePath(filePath);
           try {
-            buffer = await fs.readFile(path.resolve(filePath));
+            buffer = await fs.readFile(safeFilePath);
             if (!originalName || originalName === 'upload.bin') {
               originalName = path.basename(filePath);
             }
@@ -115,7 +140,7 @@ function createMediaServices(options = {}) {
         }
 
         const activeProvider = (customDest || customBase)
-          ? createLocalFileProvider({ destDir: customDest || destDir, publicBasePath: customBase })
+          ? createLocalFileProvider({ destDir: resolveConfinedDestDir(customDest), publicBasePath: customBase })
           : provider;
 
         const uploadResult = await activeProvider.put({
@@ -143,7 +168,7 @@ function createMediaServices(options = {}) {
       }),
       async handler(input, ctx) {
         const { key, destDir: customDest } = input;
-        const targetDir = customDest ? path.resolve(customDest) : destDir;
+        const targetDir = resolveConfinedDestDir(customDest);
         const targetPath = resolveSafeKeyPath(key, targetDir);
 
         try {
@@ -165,7 +190,7 @@ function createMediaServices(options = {}) {
       }),
       async handler(input, ctx) {
         const { key, destDir: customDest } = input;
-        const targetDir = customDest ? path.resolve(customDest) : destDir;
+        const targetDir = resolveConfinedDestDir(customDest);
         const targetPath = resolveSafeKeyPath(key, targetDir);
 
         try {

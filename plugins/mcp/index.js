@@ -189,6 +189,7 @@ function mcpPlugin(options = {}) {
           pagesDir: ctx.pagesDir || ctx.options?.pagesDir || null,
           db,
           serviceRegistry: registry,
+          middlewares: ctx.middlewares || {},
           all: Boolean(aOpts.all),
           include: aOpts.include,
           exclude: aOpts.exclude,
@@ -217,8 +218,18 @@ function mcpPlugin(options = {}) {
       }
 
       // 6. Mount Streamable HTTP (2025-11-25) & Legacy SSE Transports on Express
+      // Fail closed against remote unauthenticated access by defaulting to localhostOnly: true
+      // unless auth.token, auth.verify, or explicit auth.allowUnauthenticated: true is configured.
+      const effectiveAuth =
+        auth.token || auth.localhostOnly !== undefined || auth.verify || auth.allowUnauthenticated
+          ? auth
+          : { ...auth, localhostOnly: true };
       const authMiddleware =
-        auth.token || auth.localhostOnly || auth.verify ? createMcpAuthMiddleware(auth) : null;
+        effectiveAuth.allowUnauthenticated === true
+          ? null
+          : (effectiveAuth.token || effectiveAuth.localhostOnly || effectiveAuth.verify
+            ? createMcpAuthMiddleware(effectiveAuth)
+            : null);
 
       streamableTransport = mountStreamableHttpTransport({
         app,

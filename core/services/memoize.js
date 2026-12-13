@@ -163,11 +163,28 @@ function memoize(fn, options = {}) {
     providerKeyToTags.delete(key);
   }
 
+  const keyNamespace = options.namespace ? `svc:${options.namespace}:` : '';
+  const scopeByUser = options.scopeByUser === true;
+
+  function resolveUserScopeId(ctx) {
+    if (!ctx || typeof ctx !== 'object') return 'anon';
+    const authUser = ctx.auth
+      ? (typeof ctx.auth.user === 'function' ? ctx.auth.user() : ctx.auth.user)
+      : null;
+    const user = ctx.user || authUser || (ctx.req && (ctx.req.user || ctx.req.session?.user)) || null;
+    if (user && user.id !== undefined && user.id !== null) {
+      return String(user.id);
+    }
+    return 'anon';
+  }
+
   function getKey(input, ctx) {
     if (customKeyFn) {
-      return String(customKeyFn(input, ctx));
+      return `${keyNamespace}${String(customKeyFn(input, ctx))}`;
     }
-    return stableCacheKey(input);
+    const baseKey = stableCacheKey(input);
+    const userPrefix = scopeByUser ? `u:${resolveUserScopeId(ctx)}:` : '';
+    return `${keyNamespace}${userPrefix}${baseKey}`;
   }
 
   function resolveTags(input, ctx) {

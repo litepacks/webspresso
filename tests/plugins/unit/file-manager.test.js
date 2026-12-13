@@ -187,7 +187,7 @@ describe('File Manager Core & Security', () => {
 
       // 4. Missing filePath
       await expect(
-        services['fileManager.upload'].handler({ filePath: '/non/existent/file.bin' })
+        services['fileManager.upload'].handler({ filePath: path.join(os.tmpdir(), 'non-existent-file-w11.bin') })
       ).rejects.toThrow('Source file not found');
 
       // 5. Invalid buffer type (number)

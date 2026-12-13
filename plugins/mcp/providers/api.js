@@ -11,6 +11,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { resolveMiddlewares } = require('../../../src/routing/middleware-resolver');
 const { z } = require('../../../core/validation');
 const { convertZodToInputSchema, matchesPattern } = require('./services');
 const { isApiResultEnvelope, apiResult } = require('../../../core/client/server-fragments');
@@ -295,6 +296,7 @@ function createApiTools(options = {}) {
     exclude,
     readOnly = false,
     role = 'admin',
+    middlewares = {},
   } = options;
 
   if (!Array.isArray(routes) || routes.length === 0) {
@@ -420,10 +422,25 @@ function createApiTools(options = {}) {
           },
         };
 
-        // Execute functional route middlewares declared on apiDef before invoking handler
-        const routeMiddlewares = Array.isArray(apiDef.middleware)
+        // Resolve & execute route middlewares (including named & tuple middlewares) before invoking handler
+        const rawMiddlewares = Array.isArray(apiDef.middleware)
           ? apiDef.middleware
           : (apiDef.middleware ? [apiDef.middleware] : []);
+        const mwRegistry = { ...(middlewares || {}), ...(callCtx.middlewares || {}) };
+        for (const item of rawMiddlewares) {
+          if (typeof item === 'string') {
+            const mwName = item.split(':')[0].trim();
+            if (!Object.prototype.hasOwnProperty.call(mwRegistry, mwName)) {
+              throw new Error(`MCP API tool '${toolName}': middleware '${item}' is not registered`);
+            }
+          } else if (Array.isArray(item) && typeof item[0] === 'string') {
+            const mwName = item[0].trim();
+            if (!Object.prototype.hasOwnProperty.call(mwRegistry, mwName)) {
+              throw new Error(`MCP API tool '${toolName}': middleware '${mwName}' is not registered`);
+            }
+          }
+        }
+        const routeMiddlewares = resolveMiddlewares(rawMiddlewares, mwRegistry);
         for (const mw of routeMiddlewares) {
           if (typeof mw === 'function') {
             await new Promise((resolve, reject) => {

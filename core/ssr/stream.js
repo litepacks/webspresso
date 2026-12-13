@@ -197,12 +197,20 @@ function createHtmlStream(options = {}) {
             }
           } else {
             const rawStr = typeof resolvedData === 'string' ? resolvedData : JSON.stringify(resolvedData);
-            // Prevent </template> breakout XSS when raw data is injected into <template>
-            slotHtml = String(rawStr ?? '').replace(/<\/template/gi, '<\\/template');
+            // HTML-escape raw/JSON deferred slot values when no slotTemplate is provided to prevent XSS
+            slotHtml = String(rawStr ?? '')
+              .replace(/&/g, '&amp;')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/"/g, '&quot;')
+              .replace(/'/g, '&#39;');
           }
 
           const safeKeyAttr = escapeHtmlAttr(key);
-          const safeKeyJs = JSON.stringify(String(key));
+          const safeKeyJs = JSON.stringify(String(key))
+            .replace(/</g, '\\u003c')
+            .replace(/>/g, '\\u003e')
+            .replace(/&/g, '\\u0026');
           // Push an out-of-order streaming chunk with inline replacement script or comment
           const slotChunk = `
 <template data-stream-slot="${safeKeyAttr}">${slotHtml}</template>

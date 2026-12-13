@@ -264,13 +264,11 @@ async function executeApiPipeline(params) {
 
     if (descriptor.file && pagesDir) {
       let cascadingMw = [];
-      try {
-        const absPagesDir = path.resolve(pagesDir);
-        const relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
-        if (relFile && !relFile.startsWith('..')) {
-          cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
-        }
-      } catch (_e) { /* ignore cascading resolution failure for virtual/module routes */ }
+      const absPagesDir = path.resolve(pagesDir);
+      const relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
+      if (relFile && !relFile.startsWith('..') && !path.isAbsolute(relFile)) {
+        cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
+      }
 
       if (cascadingMw.length > 0) {
         await runMiddlewares(cascadingMw, req, res);
@@ -627,13 +625,11 @@ async function executePagePipeline(params) {
       // 3.0. Cascading folder middlewares (_middleware.js)
       if (descriptor.file && pagesDir) {
         let cascadingMw = [];
-        try {
-          const absPagesDir = path.resolve(pagesDir);
-          const relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
-          if (relFile && !relFile.startsWith('..')) {
-            cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
-          }
-        } catch (_e) { /* ignore cascading resolution failure for virtual/module routes */ }
+        const absPagesDir = path.resolve(pagesDir);
+        const relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
+        if (relFile && !relFile.startsWith('..') && !path.isAbsolute(relFile)) {
+          cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
+        }
 
         if (cascadingMw.length > 0) {
           await runMiddlewares(cascadingMw, req, res);

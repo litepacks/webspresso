@@ -1103,7 +1103,7 @@ describe('Core Architecture Branch Coverage', () => {
       // 2. Non-existent file path
       await expect(
         services['fileManager.upload'].handler({
-          filePath: '/path/to/definitely/nonexistent/file/12345.png',
+          filePath: path.join(require('os').tmpdir(), 'definitely-nonexistent-file-12345.png'),
           originalName: 'test.png',
         })
       ).rejects.toThrow(/Source file not found/);

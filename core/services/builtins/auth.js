@@ -88,11 +88,10 @@ function createAuthServices(options = {}) {
         email: z.string().email(),
         password: z.string().min(8, 'Password must be at least 8 characters long'),
         name: z.string().optional(),
-        role: z.string().optional(),
       }),
       transaction: true,
       async handler(input, ctx) {
-        const { email, password, name, role } = input;
+        const { email, password, name } = input;
         const db = ctx.db;
         const trx = ctx.trx;
         if (!db) {
@@ -114,7 +113,6 @@ function createAuthServices(options = {}) {
         };
 
         if (name !== undefined) userData[fields.name] = name;
-        if (role !== undefined) userData[fields.role] = role;
 
         const user = await repo.create(userData, { trx });
         const { [fields.password]: _, ...safeUser } = user;
@@ -204,7 +202,14 @@ function createAuthServices(options = {}) {
         const { currentPassword, newPassword } = input;
         const db = ctx.db;
         const trx = ctx.trx;
-        const currentUser = ctx.user || (ctx.auth && ctx.auth.user) || (ctx.req && ctx.req.session && ctx.req.session.user);
+        const authUser = ctx.auth
+          ? (typeof ctx.auth.user === 'function' ? ctx.auth.user() : ctx.auth.user)
+          : null;
+        const currentUser =
+          ctx.user ||
+          authUser ||
+          (ctx.req && (ctx.req.user || (ctx.req.session && ctx.req.session.user))) ||
+          null;
 
         if (!currentUser || !currentUser.id) {
           throw new UnauthorizedError('User authentication required');

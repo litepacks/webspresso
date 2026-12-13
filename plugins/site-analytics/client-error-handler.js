@@ -37,12 +37,51 @@ async function ensureErrorsTable(knex, tableName = DEFAULT_TABLE) {
  * @param {string} [options.tableName='analytics_client_errors']
  */
 function createErrorReportHandler(options) {
-  const { knex, tableName = DEFAULT_TABLE } = options;
+  const {
+    knex,
+    tableName = DEFAULT_TABLE,
+    maxReportsPerMinute = 30,
+    rateLimitWindowMs = 60000,
+    maxTrackedIps = 10000,
+  } = options;
   let tableReadyPromise = null;
+  const ipBuckets = new Map();
+
+  function isRateLimited(req) {
+    if (!maxReportsPerMinute || maxReportsPerMinute <= 0) return false;
+    const ip = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+    const now = Date.now();
+    const cutoff = now - rateLimitWindowMs;
+    let timestamps = ipBuckets.get(ip);
+    if (!timestamps) {
+      if (ipBuckets.size >= maxTrackedIps) {
+        const oldestKey = ipBuckets.keys().next().value;
+        if (oldestKey !== undefined) ipBuckets.delete(oldestKey);
+      }
+      timestamps = [];
+      ipBuckets.set(ip, timestamps);
+    }
+    while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+      timestamps.shift();
+    }
+    if (timestamps.length >= maxReportsPerMinute) {
+      return true;
+    }
+    timestamps.push(now);
+    return false;
+  }
 
   return async function errorReportHandler(req, res) {
     if (req.method !== 'POST') {
       return res.status(405).json({ error: 'Method not allowed' });
+    }
+
+    if (req.headers && req.headers['sec-fetch-site'] === 'cross-site') {
+      return res.status(403).json({ error: 'Cross-site error reports are forbidden' });
+    }
+
+    if (isRateLimited(req)) {
+      return res.status(429).json({ error: 'Too many error reports' });
     }
 
     try {

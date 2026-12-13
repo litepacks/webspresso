@@ -4,6 +4,7 @@
  */
 
 const path = require('path');
+const os = require('os');
 const fs = require('fs/promises');
 const { z } = require('zod');
 const { ValidationError, NotFoundError } = require('../../errors');
@@ -28,12 +29,35 @@ const { parseBase64 } = require('./media');
  */
 function createFileManagerServices(options = {}) {
   const defaultBaseDir = path.resolve(
-    options.baseDir || path.join(process.cwd(), 'public', 'uploads')
+    options.baseDir || options.defaultBaseDir || path.join(process.cwd(), 'public', 'uploads')
   );
   const defaultPublicBase = options.publicBasePath || '/uploads';
+  const tmpDirRoot = path.resolve(os.tmpdir());
+
+  function resolveConfinedBaseDir(customBaseDir) {
+    if (!customBaseDir) return defaultBaseDir;
+    const resolved = path.resolve(customBaseDir);
+    const inDefault = resolved === defaultBaseDir || resolved.startsWith(defaultBaseDir + path.sep);
+    const inTmp = resolved === tmpDirRoot || resolved.startsWith(tmpDirRoot + path.sep);
+    if (!inDefault && !inTmp && options.allowExternalBaseDir !== true) {
+      throw new ValidationError('baseDir override must reside within the configured uploads directory');
+    }
+    return resolved;
+  }
+
+  function resolveConfinedSourceFile(filePath) {
+    const resolved = path.resolve(filePath);
+    const inDefault = resolved.startsWith(defaultBaseDir + path.sep);
+    const inTmp = resolved.startsWith(tmpDirRoot + path.sep);
+    if (!inDefault && !inTmp && options.allowExternalFilePath !== true) {
+      throw new ValidationError('filePath must reside within the configured uploads or temp directory');
+    }
+    return resolved;
+  }
 
   return {
     'fileManager.list': {
+      auth: 'admin',
       schema: z.object({
         path: z.string().optional().default(''),
         search: z.string().optional(),
@@ -46,7 +70,7 @@ function createFileManagerServices(options = {}) {
         publicBasePath: z.string().optional(),
       }),
       async handler(input) {
-        const baseDir = input.baseDir ? path.resolve(input.baseDir) : defaultBaseDir;
+        const baseDir = resolveConfinedBaseDir(input.baseDir);
         const publicBasePath = input.publicBasePath || defaultPublicBase;
 
         return listFiles(baseDir, input.path, {
@@ -62,53 +86,58 @@ function createFileManagerServices(options = {}) {
     },
 
     'fileManager.mkdir': {
+      auth: 'admin',
       schema: z.object({
         path: z.string().optional().default(''),
         name: z.string().min(1, 'Directory name is required'),
         baseDir: z.string().optional(),
       }),
       async handler(input) {
-        const baseDir = input.baseDir ? path.resolve(input.baseDir) : defaultBaseDir;
+        const baseDir = resolveConfinedBaseDir(input.baseDir);
         return createDirectory(baseDir, input.path, input.name);
       },
     },
 
     'fileManager.rename': {
+      auth: 'admin',
       schema: z.object({
         path: z.string().min(1, 'Target path is required'),
         newName: z.string().min(1, 'New name is required'),
         baseDir: z.string().optional(),
       }),
       async handler(input) {
-        const baseDir = input.baseDir ? path.resolve(input.baseDir) : defaultBaseDir;
+        const baseDir = resolveConfinedBaseDir(input.baseDir);
         return renameItem(baseDir, input.path, input.newName);
       },
     },
 
     'fileManager.delete': {
+      auth: 'admin',
       schema: z.object({
         path: z.string().min(1, 'Path is required'),
         baseDir: z.string().optional(),
       }),
       async handler(input) {
-        const baseDir = input.baseDir ? path.resolve(input.baseDir) : defaultBaseDir;
+        const baseDir = resolveConfinedBaseDir(input.baseDir);
         return deleteItem(baseDir, input.path);
       },
     },
 
     'fileManager.move': {
+      auth: 'admin',
       schema: z.object({
         source: z.string().min(1, 'Source path is required'),
         destination: z.string().optional().default(''),
         baseDir: z.string().optional(),
       }),
       async handler(input) {
-        const baseDir = input.baseDir ? path.resolve(input.baseDir) : defaultBaseDir;
+        const baseDir = resolveConfinedBaseDir(input.baseDir);
         return moveItem(baseDir, input.source, input.destination);
       },
     },
 
     'fileManager.upload': {
+      auth: 'admin',
       schema: z.object({
         path: z.string().optional().default(''),
         buffer: z.any().optional(),
@@ -130,7 +159,7 @@ function createFileManagerServices(options = {}) {
           baseDir: customBaseDir,
           publicBasePath: customPublicBase,
         } = input;
-        const baseDir = customBaseDir ? path.resolve(customBaseDir) : defaultBaseDir;
+        const baseDir = resolveConfinedBaseDir(customBaseDir);
         const publicBasePath = customPublicBase || defaultPublicBase;
 
         if (buffer && !(buffer instanceof Buffer) && !(buffer instanceof Uint8Array)) {
@@ -148,8 +177,9 @@ function createFileManagerServices(options = {}) {
             mimeType = parsed.mimeType;
           }
         } else if (!buffer && filePath) {
+          const safeSrcPath = resolveConfinedSourceFile(filePath);
           try {
-            buffer = await fs.readFile(path.resolve(filePath));
+            buffer = await fs.readFile(safeSrcPath);
             if (!originalName || originalName === 'upload.bin') {
               originalName = path.basename(filePath);
             }
@@ -174,13 +204,14 @@ function createFileManagerServices(options = {}) {
     },
 
     'fileManager.getContent': {
+      auth: 'admin',
       schema: z.object({
         path: z.string().min(1, 'Path is required'),
         baseDir: z.string().optional(),
         maxTextBytes: z.number().int().positive().optional(),
       }),
       async handler(input) {
-        const baseDir = input.baseDir ? path.resolve(input.baseDir) : defaultBaseDir;
+        const baseDir = resolveConfinedBaseDir(input.baseDir);
         return getFileContent(baseDir, input.path, {
           maxTextBytes: input.maxTextBytes,
         });
@@ -188,6 +219,7 @@ function createFileManagerServices(options = {}) {
     },
 
     'fileManager.saveContent': {
+      auth: 'admin',
       schema: z.object({
         path: z.string().min(1, 'Path is required'),
         content: z.string(),
@@ -197,7 +229,7 @@ function createFileManagerServices(options = {}) {
         publicBasePath: z.string().optional(),
       }),
       async handler(input) {
-        const baseDir = input.baseDir ? path.resolve(input.baseDir) : defaultBaseDir;
+        const baseDir = resolveConfinedBaseDir(input.baseDir);
         const publicBasePath = input.publicBasePath || defaultPublicBase;
         return saveFileContent(baseDir, input.path, input.content, {
           overwrite: input.overwrite,

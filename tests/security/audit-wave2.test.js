@@ -340,7 +340,7 @@ describe('Wave-2 Audit Security & Bugfix Regression Suite', () => {
       });
 
       const output = chunks.join('');
-      expect(output).toContain('<\\/template>');
+      expect(output).toContain('&lt;/template&gt;');
       expect(output).not.toContain('</p></template><script>');
     });
   });

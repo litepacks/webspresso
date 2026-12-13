@@ -1100,7 +1100,9 @@ function createHelpers(ctx) {
      * @returns {string}
      */
     url(path, query = null) {
-      let url = path.startsWith('/') ? path : `/${path}`;
+      const raw = String(path || '/');
+      // Collapse leading slashes to prevent protocol-relative open redirects (e.g. //evil.com)
+      let url = '/' + raw.replace(/^\/+/, '');
       if (query && Object.keys(query).length > 0) {
         url += '?' + querystring.stringify(query);
       }

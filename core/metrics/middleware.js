@@ -231,13 +231,17 @@ function setupMetricsMiddleware(app, options, context = {}) {
 
   // Mount scrape endpoint
   const metricsHandler = (req, res) => {
-    // Optional auth verification
+    // Optional auth verification (fail closed if auth object is configured without a valid token)
     if (config.auth) {
       const expectedToken = typeof config.auth === 'string' ? config.auth : config.auth.token;
+      if (!expectedToken || typeof expectedToken !== 'string' || !expectedToken.trim()) {
+        res.setHeader('WWW-Authenticate', 'Bearer realm="Metrics"');
+        return res.status(401).send('Unauthorized');
+      }
       const authHeader = req.headers['authorization'] || '';
       const providedToken = authHeader.replace(/^Bearer\s+/i, '').trim();
 
-      if (expectedToken && !safeCompare(String(providedToken), String(expectedToken))) {
+      if (!safeCompare(String(providedToken), String(expectedToken))) {
         res.setHeader('WWW-Authenticate', 'Bearer realm="Metrics"');
         return res.status(401).send('Unauthorized');
       }

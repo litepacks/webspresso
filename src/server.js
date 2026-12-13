@@ -1271,28 +1271,46 @@ function createApp(options = {}) {
   const origAppUse = app.use.bind(app);
   app.use = function(pathOrHandler, ...handlers) {
     if (fastPathMounted && !postRoutesSealed) {
-      let normPrefix = null;
+      const mountMatchers = [];
       let rawHandlers = [];
+      const normalizeStrPrefix = (p) => (p.length > 1 && p.endsWith('/') ? p.slice(0, -1) : p);
+
       if (typeof pathOrHandler === 'string' && handlers.length > 0) {
-        normPrefix = (pathOrHandler.length > 1 && pathOrHandler.endsWith('/'))
-          ? pathOrHandler.slice(0, -1)
-          : pathOrHandler;
+        mountMatchers.push({ prefix: normalizeStrPrefix(pathOrHandler) });
+        rawHandlers = handlers.flat();
+      } else if (pathOrHandler instanceof RegExp && handlers.length > 0) {
+        mountMatchers.push({ regex: pathOrHandler });
+        rawHandlers = handlers.flat();
+      } else if (
+        Array.isArray(pathOrHandler) &&
+        handlers.length > 0 &&
+        pathOrHandler.every((p) => typeof p === 'string' || p instanceof RegExp)
+      ) {
+        for (const p of pathOrHandler) {
+          if (typeof p === 'string') mountMatchers.push({ prefix: normalizeStrPrefix(p) });
+          else if (p instanceof RegExp) mountMatchers.push({ regex: p });
+        }
         rawHandlers = handlers.flat();
       } else if (typeof pathOrHandler === 'function' || Array.isArray(pathOrHandler)) {
-        normPrefix = '/';
+        mountMatchers.push({ prefix: '/' });
         rawHandlers = [pathOrHandler, ...handlers].flat();
       }
 
-      if (normPrefix !== null && rawHandlers.length > 0) {
+      if (mountMatchers.length > 0 && rawHandlers.length > 0) {
+        const hasSubRouter = rawHandlers.some((h) => h && h.handle && Array.isArray(h.stack));
         // Filter out sub-routers (which need Express prefix trimming) and 4-arg error handlers
         const actualMiddlewares = rawHandlers.filter(
           (h) => typeof h === 'function' && h.length < 4 && !(h.handle && Array.isArray(h.stack))
         );
-        if (actualMiddlewares.length > 0) {
-          prefixMiddlewares.push({
-            prefix: normPrefix,
-            handlers: actualMiddlewares.map((h) => wrapAsync(h)),
-          });
+        for (const matcher of mountMatchers) {
+          if (hasSubRouter) {
+            prefixMiddlewares.push({ ...matcher, bypassFastPath: true, handlers: [] });
+          } else if (actualMiddlewares.length > 0) {
+            prefixMiddlewares.push({
+              ...matcher,
+              handlers: actualMiddlewares.map((h) => wrapAsync(h)),
+            });
+          }
         }
       }
     }
@@ -1996,12 +2014,21 @@ function createApp(options = {}) {
     const pathname = rawPath.length > 1 && rawPath.endsWith('/') ? rawPath.slice(0, -1) : rawPath;
     const method = req.method ? req.method.toUpperCase() : 'GET';
 
+    function matchesPrefixMiddleware(pm) {
+      if (pm.regex) {
+        if (pm.regex.global || pm.regex.sticky) pm.regex.lastIndex = 0;
+        return pm.regex.test(pathname);
+      }
+      return pm.prefix === '/' || pathname === pm.prefix || pathname.startsWith(pm.prefix + '/');
+    }
+
     function getHandlersWithMiddlewares(routeHandlers) {
       if (prefixMiddlewares.length === 0) return routeHandlers;
       const applicable = [];
       for (let i = 0; i < prefixMiddlewares.length; i++) {
         const pm = prefixMiddlewares[i];
-        if (pm.prefix === '/' || pathname === pm.prefix || pathname.startsWith(pm.prefix + '/')) {
+        if (matchesPrefixMiddleware(pm)) {
+          if (pm.bypassFastPath) return null;
           applicable.push(...pm.handlers);
         }
       }
@@ -2015,10 +2042,12 @@ function createApp(options = {}) {
       entry = fastPathStaticByMethod.GET ? fastPathStaticByMethod.GET.get(pathname) : undefined;
     }
     if (entry) {
+      const combined = getHandlersWithMiddlewares(entry.handlers);
+      if (combined === null) return next();
       if (!req.params) req.params = {};
       req.route = entry.routeInfo;
       req.__webspressoFastPathEntry = entry;
-      return dispatchFastPath(getHandlersWithMiddlewares(entry.handlers), req, res, next);
+      return dispatchFastPath(combined, req, res, next);
     }
 
     // 2. Dynamic route fast-path with LRU caching
@@ -2031,19 +2060,23 @@ function createApp(options = {}) {
       }
 
       if (cached) {
+        const combined = getHandlersWithMiddlewares(cached.entry.handlers);
+        if (combined === null) return next();
         req.params = Object.assign({}, cached.params);
         req.route = cached.entry.routeInfo;
         req.__webspressoFastPathEntry = cached.entry;
-        return dispatchFastPath(getHandlersWithMiddlewares(cached.entry.handlers), req, res, next);
+        return dispatchFastPath(combined, req, res, next);
       }
 
       if (method === 'HEAD') {
         const cachedGet = getDynamicCache(`GET ${pathname}`);
         if (cachedGet && cachedGet !== NOT_FOUND_SENTINEL) {
+          const combined = getHandlersWithMiddlewares(cachedGet.entry.handlers);
+          if (combined === null) return next();
           req.params = Object.assign({}, cachedGet.params);
           req.route = cachedGet.entry.routeInfo;
           req.__webspressoFastPathEntry = cachedGet.entry;
-          return dispatchFastPath(getHandlersWithMiddlewares(cachedGet.entry.handlers), req, res, next);
+          return dispatchFastPath(combined, req, res, next);
         }
       }
 

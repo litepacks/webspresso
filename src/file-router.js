@@ -113,17 +113,20 @@ async function handleDirectoryErrorBoundary({
       Object.assign(errorData, njkTpl.dataPatch);
     }
 
+    const isProduction = process.env.NODE_ENV === 'production';
+    const maskServerError = !isDev && isProduction && statusCode >= 500 && err?.expose !== true;
+    const safeErrorMessage = maskServerError ? 'Internal Server Error' : (err?.message || 'An error occurred');
     const errorRenderContext = {
       ...(ctx?.data || {}),
       ...errorData,
       error: {
-        message: err?.message || 'An error occurred',
+        message: safeErrorMessage,
         status: statusCode,
         statusCode,
-        code: err?.code || 'ERROR',
-        name: err?.name || 'Error',
-        details: err?.details,
-        fields: err?.fields,
+        code: maskServerError ? 'INTERNAL_SERVER_ERROR' : (err?.code || 'ERROR'),
+        name: maskServerError ? 'Error' : (err?.name || 'Error'),
+        details: maskServerError ? undefined : err?.details,
+        fields: maskServerError ? undefined : err?.fields,
         stack: isDev ? err?.stack : undefined,
       },
       route: {
@@ -132,7 +135,7 @@ async function handleDirectoryErrorBoundary({
       },
       meta: Object.assign({}, ctx?.meta, {
         title: errorData.title || `Error ${statusCode}`,
-        description: errorData.description || err?.message,
+        description: errorData.description || safeErrorMessage,
       }),
       locale: ctx?.locale,
       t: ctx?.t,
@@ -911,9 +914,12 @@ function getPluralRules(locale) {
 
 const KEY_PARTS_CACHE = new Map();
 
+const FORBIDDEN_I18N_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function resolveTranslationValue(dict, key) {
   if (!dict || typeof dict !== 'object' || typeof key !== 'string') return undefined;
-  if (dict[key] !== undefined) return dict[key];
+  if (FORBIDDEN_I18N_KEYS.has(key)) return undefined;
+  if (Object.prototype.hasOwnProperty.call(dict, key) && dict[key] !== undefined) return dict[key];
   if (!key.includes('.')) return undefined;
 
   let parts = lruGet(KEY_PARTS_CACHE, key);
@@ -924,8 +930,10 @@ function resolveTranslationValue(dict, key) {
 
   let curr = dict;
   for (let i = 0; i < parts.length; i++) {
-    if (curr && typeof curr === 'object') {
-      curr = curr[parts[i]];
+    const part = parts[i];
+    if (FORBIDDEN_I18N_KEYS.has(part)) return undefined;
+    if (curr && typeof curr === 'object' && Object.prototype.hasOwnProperty.call(curr, part)) {
+      curr = curr[part];
     } else {
       return undefined;
     }

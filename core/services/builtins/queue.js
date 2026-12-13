@@ -76,6 +76,7 @@ function createQueueServices(options = {}) {
     },
 
     'queue.cancel': {
+      auth: 'admin',
       schema: z.object({
         id: z.union([z.string(), z.number()]),
       }),
@@ -85,6 +86,7 @@ function createQueueServices(options = {}) {
     },
 
     'queue.clean': {
+      auth: 'admin',
       schema: z.object({
         status: z.union([z.string(), z.array(z.string())]).optional(),
         days: z.number().optional(),
@@ -96,6 +98,7 @@ function createQueueServices(options = {}) {
     },
 
     'queue.purge': {
+      auth: 'admin',
       schema: z.object({
         status: z.union([z.string(), z.array(z.string())]).optional(),
       }).optional(),
@@ -122,6 +125,7 @@ function createQueueServices(options = {}) {
     },
 
     'queue.pause': {
+      auth: 'admin',
       schema: z.object({}).optional(),
       async handler() {
         queueManager.pause();
@@ -130,6 +134,7 @@ function createQueueServices(options = {}) {
     },
 
     'queue.resume': {
+      auth: 'admin',
       schema: z.object({}).optional(),
       async handler() {
         queueManager.resume();

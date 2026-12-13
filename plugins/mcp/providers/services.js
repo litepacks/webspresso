@@ -165,10 +165,11 @@ function createServiceTools(options = {}) {
       description,
       inputSchema,
       handler: async (args, ctx) => {
-        // Execute service via registry
+        // Execute service via registry — preserve authenticated req.user over synthetic agent role
+        const callerUser = (ctx && (ctx.user || (ctx.req && ctx.req.user))) || null;
         const execCtx = {
           ...ctx,
-          user: ctx.user || (role ? { id: 'mcp-agent', role } : null),
+          user: callerUser || (role ? { id: 'mcp-agent', role } : null),
         };
 
         const result = await registry.execute(name, args, execCtx);

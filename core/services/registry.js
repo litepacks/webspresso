@@ -122,6 +122,12 @@ class ServiceRegistry {
       if (!memoizeOpts.provider && this.cacheProvider) {
         memoizeOpts.provider = this.cacheProvider;
       }
+      if (!memoizeOpts.namespace) {
+        memoizeOpts.namespace = name;
+      }
+      if (memoizeOpts.scopeByUser === undefined && definition.auth && memoizeOpts.shared !== true) {
+        memoizeOpts.scopeByUser = true;
+      }
       memoizeFn = memoize(definition.handler, memoizeOpts);
       handler = memoizeFn;
     }

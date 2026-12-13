@@ -66,6 +66,7 @@ function createWebhookServices(options = {}) {
     },
 
     'webhook.replay': {
+      auth: 'admin',
       schema: z.object({
         deliveryId: z.union([z.number(), z.string()]),
         event: z.string().optional(),
@@ -78,6 +79,7 @@ function createWebhookServices(options = {}) {
     },
 
     'webhook.rotate-secret': {
+      auth: 'admin',
       schema: z.object({
         endpointId: z.union([z.number(), z.string()]),
         prefix: z.string().optional(),

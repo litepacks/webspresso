@@ -98,8 +98,9 @@ class TextStreamController extends EventEmitter {
     }
 
     // 4. Listen for disconnect / termination
+    // Note: Do NOT listen to `req.on('close')` because Node 16+ emits it as soon as
+    // the request body finishes draining on POST requests, prematurely killing the response stream.
     if (this.req) {
-      this.req.on('close', this._cleanupBound);
       this.req.on('aborted', this._cleanupBound);
     }
     this.res.on('close', this._cleanupBound);
@@ -122,7 +123,6 @@ class TextStreamController extends EventEmitter {
     }
 
     if (this.req) {
-      this.req.removeListener('close', this._cleanupBound);
       this.req.removeListener('aborted', this._cleanupBound);
     }
     this.res.removeListener('close', this._cleanupBound);
@@ -263,14 +263,13 @@ class TextStreamController extends EventEmitter {
    * Close the stream and terminate the HTTP response
    */
   close() {
-    if (this.isClosed) return;
-
     try {
       if (!this.res.writableEnded && !this.res.destroyed) {
         this.res.end();
       }
     } catch (_) {}
 
+    if (this.isClosed) return;
     this._handleClose();
   }
 
