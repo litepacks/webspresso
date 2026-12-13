@@ -108,11 +108,15 @@ function normalizeSource(source) {
  * @param {string} mjmlSource
  * @returns {Promise<{ html: string, errors: Array }>}
  */
-async function compileMjml(mjmlSource) {
+async function compileMjml(mjmlSource, options = {}) {
   if (!mjml2html) {
     throw new Error('mjml is required for MJML templates. Install it with: npm install mjml');
   }
-  const result = await mjml2html(mjmlSource, { validationLevel: 'soft' });
+  const sourceStr = String(mjmlSource || '');
+  if (!options.allowIncludes && /<\s*mj-include\b/i.test(sourceStr)) {
+    throw new Error('MJML <mj-include> directives are disabled for security reasons');
+  }
+  const result = await mjml2html(sourceStr, { validationLevel: 'soft' });
   return {
     html: result.html,
     errors: result.errors || [],

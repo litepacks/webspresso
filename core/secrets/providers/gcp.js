@@ -218,7 +218,7 @@ class GcpSecretProvider {
     // 1. Duck-typed official client support
     if (this.client && typeof this.client.accessSecretVersion === 'function') {
       const name = secretName.startsWith('projects/')
-        ? (version ? `${secretName}/versions/${version}` : secretName)
+        ? (secretName.includes('/versions/') ? secretName : (version ? `${secretName}/versions/${version}` : secretName))
         : `projects/${this.projectId}/secrets/${secretName}/versions/${version}`;
       try {
         const [response] = await this.client.accessSecretVersion({ name });
@@ -256,7 +256,7 @@ class GcpSecretProvider {
     const token = await this.getAccessToken();
 
     const resourcePath = secretName.startsWith('projects/')
-      ? `${secretName}/versions/${version}:access`
+      ? (secretName.includes('/versions/') ? `${secretName}:access` : `${secretName}/versions/${version}:access`)
       : `projects/${encodeURIComponent(projectId)}/secrets/${encodeURIComponent(secretName)}/versions/${encodeURIComponent(version)}:access`;
 
     const url = `https://secretmanager.googleapis.com/v1/${resourcePath}`;

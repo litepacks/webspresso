@@ -404,7 +404,12 @@ class RedisAdapter {
                 this._inMemoryUnsubscribers.delete(channel);
               }
             } else if (this.subClient && typeof this.subClient.unsubscribe === 'function') {
-              this.subClient.unsubscribe(channel);
+              try {
+                const unsubRes = this.subClient.unsubscribe(channel);
+                if (unsubRes && typeof unsubRes.catch === 'function') {
+                  unsubRes.catch(() => {});
+                }
+              } catch (_) {}
             }
           }
         }

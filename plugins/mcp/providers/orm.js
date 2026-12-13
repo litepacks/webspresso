@@ -274,8 +274,14 @@ function createOrmTools(options = {}) {
  * @returns {{ resources: Array<Object>, templates: Array<Object> }}
  */
 function createOrmResources(options = {}) {
-  const { db } = options;
+  const { db, models: allowedModels } = options;
   if (!db) return { resources: [], templates: [] };
+
+  const allowedSet = Array.isArray(allowedModels) && allowedModels.length > 0
+    ? new Set(allowedModels)
+    : null;
+
+  const filterModels = (list) => (allowedSet ? list.filter((m) => m && allowedSet.has(m.name)) : list);
 
   const resources = [
     {
@@ -285,7 +291,8 @@ function createOrmResources(options = {}) {
       mimeType: 'application/json',
       handler: async () => {
         const models = getAllModels ? getAllModels() : [];
-        const modelList = models instanceof Map ? Array.from(models.values()) : (Array.isArray(models) ? models : Object.values(models));
+        const rawList = models instanceof Map ? Array.from(models.values()) : (Array.isArray(models) ? models : Object.values(models));
+        const modelList = filterModels(rawList);
         return modelList.map((m) => ({
           name: m.name,
           table: m.table,
@@ -301,7 +308,8 @@ function createOrmResources(options = {}) {
       mimeType: 'application/json',
       handler: async () => {
         const models = getAllModels ? getAllModels() : [];
-        const modelList = models instanceof Map ? Array.from(models.values()) : (Array.isArray(models) ? models : Object.values(models));
+        const rawList = models instanceof Map ? Array.from(models.values()) : (Array.isArray(models) ? models : Object.values(models));
+        const modelList = filterModels(rawList);
         const result = {};
         for (const model of modelList) {
           result[model.name] = describeModel(model);
@@ -318,6 +326,9 @@ function createOrmResources(options = {}) {
       description: 'Get full schema and relationship definition for a specific model.',
       mimeType: 'application/json',
       handler: async (uri, params) => {
+        if (allowedSet && !allowedSet.has(params.model)) {
+          throw new Error(`Model "${params.model}" is not allowed via MCP.`);
+        }
         const modelDef = db.getModel ? db.getModel(params.model) : null;
         if (!modelDef) {
           throw new Error(`Model "${params.model}" not found.`);

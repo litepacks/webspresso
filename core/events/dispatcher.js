@@ -217,7 +217,12 @@ class EventDispatcher extends EventEmitter {
         }
       }
       if (matchedOnceIds) {
-        this.exactListeners.set(event, list.filter((l) => !matchedOnceIds.has(l.id)));
+        const remaining = list.filter((l) => !matchedOnceIds.has(l.id));
+        if (remaining.length === 0) {
+          this.exactListeners.delete(event);
+        } else {
+          this.exactListeners.set(event, remaining);
+        }
       }
     }
 
@@ -318,8 +323,9 @@ class EventDispatcher extends EventEmitter {
       }
     }
     if (this.exactListeners.has(event)) {
-      if (sender === null) return true;
       const list = this.exactListeners.get(event);
+      if (!list || list.length === 0) return false;
+      if (sender === null) return true;
       for (let i = 0; i < list.length; i++) {
         if (matchesSender(list[i].sender, sender)) return true;
       }
@@ -613,12 +619,12 @@ class EventDispatcher extends EventEmitter {
         const err = new Error(
           `[EventDispatcher] Cannot queue job '${jobName}' for event '${event}'. No QueueManager is attached.`
         );
-        if (this.listenerCount('error') > 0) {
+        if (this.exactListeners.has('error') && this.exactListeners.get('error').length > 0) {
           this.emit('error', err);
         } else if (this.logger && typeof this.logger.error === 'function') {
           this.logger.error(err.message);
         }
-        return Promise.reject(err);
+        return;
       }
       const dispatchPromise = this.queue.dispatch(jobName, data, queueOptions);
       if (dispatchPromise && typeof dispatchPromise.catch === 'function') {

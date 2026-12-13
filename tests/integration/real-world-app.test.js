@@ -797,6 +797,7 @@ describe.sequential('Comprehensive Real-World Application: Express & Hono Runtim
 
       // Feature Flags Manager
       const flagManager = createFeatureFlagManager({
+        trustUserIdHeader: true,
         flags: {
           canary_feature: {
             users: ['vip_user'],
@@ -1403,6 +1404,7 @@ describe.sequential('Comprehensive Real-World Application: Express & Hono Runtim
 
       // Feature Flags Manager on Hono
       const flagManagerHono = createFeatureFlagManager({
+        trustUserIdHeader: true,
         flags: {
           canary_feature: {
             users: ['vip_user'],

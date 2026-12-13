@@ -72,7 +72,20 @@ function mountSseTransport(options) {
           cleanup();
         }
       },
+      cleanup,
     };
+
+    const maxSessions = options.maxSessions || 500;
+    while (sessions.size >= maxSessions) {
+      const oldestId = sessions.keys().next().value;
+      if (oldestId === undefined) break;
+      const oldest = sessions.get(oldestId);
+      if (oldest) {
+        try { oldest.cleanup?.(); } catch {}
+        try { oldest.res?.end?.(); } catch {}
+      }
+      sessions.delete(oldestId);
+    }
 
     sessions.set(sessionId, sessionObj);
 
@@ -152,6 +165,9 @@ function mountSseTransport(options) {
 
   const close = () => {
     for (const [id, session] of sessions.entries()) {
+      try {
+        session.cleanup?.();
+      } catch {}
       try {
         session.res.end();
       } catch {}

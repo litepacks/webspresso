@@ -65,10 +65,10 @@ function verifyPolarWebhook(rawPayload, headers, secret) {
 
 async function updateUserTier(knex, user, patch, config) {
   const f = config.fields;
-  if (config.hooks.onSubscriptionChange && patch.tier !== undefined) {
+  if (config.hooks.onSubscriptionChange && patch[f.tier] !== undefined) {
     await config.hooks.onSubscriptionChange({
       user,
-      tier: patch.tier,
+      tier: patch[f.tier],
       polarStatus: patch[f.polarStatus],
       subscription: patch._subscription || null,
       knex,
@@ -126,13 +126,11 @@ async function handlePolarWebhookEvent(event, knex, config, hooks = {}) {
 
       if (isProActive) {
         patch[f.tier] = mergedConfig.proTierName;
-        patch.tier = mergedConfig.proTierName;
         await updateUserTier(knex, user, patch, mergedConfig);
         return { processed: true, action: 'subscription_activated', userId: user[f.id], tier: mergedConfig.proTierName };
       }
 
       patch[f.tier] = user[f.tier];
-      patch.tier = user[f.tier];
       await updateUserTier(knex, user, patch, mergedConfig);
 
       const syncedUser = await syncPolarBillingForUser(user, knex, mergedConfig);
@@ -157,10 +155,8 @@ async function handlePolarWebhookEvent(event, knex, config, hooks = {}) {
 
       if (isImmediate) {
         patch[f.tier] = mergedConfig.freeTierName;
-        patch.tier = mergedConfig.freeTierName;
       } else {
         patch[f.tier] = user[f.tier];
-        patch.tier = user[f.tier];
       }
 
       await updateUserTier(knex, user, patch, mergedConfig);
@@ -199,7 +195,6 @@ async function handlePolarWebhookEvent(event, knex, config, hooks = {}) {
       if (hasNoActiveSubs && userHasProTier(user, mergedConfig)) {
         const patch = {
           [f.tier]: mergedConfig.freeTierName,
-          tier: mergedConfig.freeTierName,
           [f.polarStatus]: 'none',
           [f.polarCancelAtPeriodEnd]: false,
           [f.polarCurrentPeriodEnd]: null,

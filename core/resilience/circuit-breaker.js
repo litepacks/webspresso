@@ -118,6 +118,7 @@ class CircuitBreaker extends EventEmitter {
 
     const oldState = this.state;
     this.state = newState;
+    this._stateEpoch = (this._stateEpoch || 0) + 1;
     this.lastStateChange = Date.now();
 
     if (newState === STATE_CLOSED) {
@@ -164,6 +165,7 @@ class CircuitBreaker extends EventEmitter {
    */
   reset() {
     this.state = STATE_CLOSED;
+    this._stateEpoch = (this._stateEpoch || 0) + 1;
     this.consecutiveFailures = 0;
     this.consecutiveSuccesses = 0;
     this.lastStateChange = Date.now();
@@ -234,15 +236,18 @@ class CircuitBreaker extends EventEmitter {
    * Process successful call
    * @private
    */
-  _onSuccess() {
+  _onSuccess(callEpoch) {
     this.lastSuccessTime = Date.now();
     this.metrics.successfulCalls++;
     this._recordSample(true);
 
+    const isStaleEpoch = callEpoch !== undefined && callEpoch !== this._stateEpoch;
     if (this.state === STATE_HALF_OPEN) {
-      this.consecutiveSuccesses++;
-      if (this.consecutiveSuccesses >= this.successThreshold) {
-        this._transitionTo(STATE_CLOSED);
+      if (!isStaleEpoch) {
+        this.consecutiveSuccesses++;
+        if (this.consecutiveSuccesses >= this.successThreshold) {
+          this._transitionTo(STATE_CLOSED);
+        }
       }
     } else if (this.state === STATE_CLOSED) {
       this.consecutiveFailures = 0;
@@ -255,14 +260,17 @@ class CircuitBreaker extends EventEmitter {
    * Process failed call
    * @private
    */
-  _onFailure(err) {
+  _onFailure(err, callEpoch) {
     this.lastFailureTime = Date.now();
     this.metrics.failedCalls++;
     this._recordSample(false);
 
+    const isStaleEpoch = callEpoch !== undefined && callEpoch !== this._stateEpoch;
     if (this.state === STATE_HALF_OPEN) {
-      // In HALF_OPEN, any failure immediately trips circuit back to OPEN
-      this._transitionTo(STATE_OPEN);
+      // Ignore stale failures from an earlier epoch so they don't prematurely trip HALF_OPEN
+      if (!isStaleEpoch) {
+        this._transitionTo(STATE_OPEN);
+      }
     } else if (this.state === STATE_CLOSED) {
       this.consecutiveFailures++;
 
@@ -321,6 +329,7 @@ class CircuitBreaker extends EventEmitter {
     }
 
     const isTrialCall = this.state === STATE_HALF_OPEN;
+    const callEpoch = this._stateEpoch || 0;
     if (isTrialCall) this._halfOpenInFlight++;
 
     // 2. Execute operation with optional timeout
@@ -354,12 +363,12 @@ class CircuitBreaker extends EventEmitter {
       }
 
       const result = await execPromise;
-      this._onSuccess();
+      this._onSuccess(callEpoch);
       return result;
     } catch (err) {
       const isCountedFailure = this.isFailure(err);
       if (isCountedFailure) {
-        this._onFailure(err);
+        this._onFailure(err, callEpoch);
       }
 
       // If fallback configured, invoke fallback on error

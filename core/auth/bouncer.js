@@ -155,6 +155,12 @@ class Bouncer {
         return false;
       }
     }
+    if (this.policyManager && typeof this.policyManager.canAsync === 'function') {
+      if (parsed.policy) {
+        return Boolean(await this.policyManager.canAsync(this.user, parsed.action, parsed.policy, parsed.resource));
+      }
+      return Boolean(await this.policyManager.canAsync(this.user, parsed.action, null, parsed.resource));
+    }
     return Boolean(await this.allows(actionOrPolicy, ...rest));
   }
 

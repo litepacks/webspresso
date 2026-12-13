@@ -37,9 +37,11 @@ function isActionAllowed(req, action, permissions) {
   }
 
   const adminUser = req.session && req.session.adminUser;
-  const userRole = adminUser ? (adminUser.role || 'admin') : 'admin';
+  if (!adminUser || !adminUser.role) {
+    return false;
+  }
 
-  return allowedRoles.includes(userRole);
+  return allowedRoles.includes(adminUser.role);
 }
 
 /**
@@ -232,7 +234,7 @@ function createFileManagerApiHandlers(options = {}) {
               file.originalname,
               file.mimetype,
               publicBasePath,
-              securityOpts
+              { ...securityOpts, allowedExtensions }
             );
             uploaded.push(saved);
           }
@@ -264,6 +266,10 @@ function createFileManagerApiHandlers(options = {}) {
           overwrite: overwrite === true || overwrite === 'true',
           newName,
           publicBasePath,
+          allowedExtensions,
+          maxTotalStorageBytes,
+          sanitizeSvg: securityOpts.sanitizeSvg,
+          validateMagicBytes: securityOpts.validateMagicBytes,
         });
 
         return res.status(200).json({ success: true, file: result });
@@ -304,6 +310,17 @@ function createFileManagerApiHandlers(options = {}) {
         const { path: itemPath, content, overwrite, newName } = req.body || {};
         if (!itemPath || typeof content !== 'string') {
           return res.status(400).json({ success: false, error: 'Path and content string are required' });
+        }
+
+        const targetExt = (newName || itemPath).split('.').pop().toLowerCase();
+        if (allowedExtensions && allowedExtensions.length && !allowedExtensions.includes(targetExt)) {
+          return res.status(400).json({ success: false, error: `File extension .${targetExt} is not allowed` });
+        }
+        if (maxTotalStorageBytes && maxTotalStorageBytes > 0) {
+          const currentUsage = await core.getStorageUsage(baseDir);
+          if (currentUsage + Buffer.byteLength(content, 'utf8') > maxTotalStorageBytes) {
+            return res.status(507).json({ success: false, error: 'Storage quota exceeded for this instance' });
+          }
         }
 
         const result = await core.saveFileContent(baseDir, itemPath, content, {

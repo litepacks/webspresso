@@ -236,32 +236,30 @@ class MiniRedisClient extends EventEmitter {
    */
   async connect() {
     if (this.connected && this.socket) return;
-    if (this.connecting) {
-      return new Promise((resolve, reject) => {
-        this.once('ready', resolve);
-        this.once('error', reject);
-      });
+    if (this._connectPromise) {
+      return this._connectPromise;
     }
 
     this.connecting = true;
     this.status = 'connecting';
 
-    return new Promise((resolve, reject) => {
+    this._connectPromise = new Promise((resolve, reject) => {
       const onConnect = async () => {
-        this.connected = true;
-        this.connecting = false;
-        this.status = 'ready';
-
         try {
           if (this.password) {
-            await this.sendCommand(['AUTH', this.password]);
+            await this.sendCommand(['AUTH', this.password], { bypassConnect: true });
           }
           if (this.db > 0) {
-            await this.sendCommand(['SELECT', String(this.db)]);
+            await this.sendCommand(['SELECT', String(this.db)], { bypassConnect: true });
           }
+          this.connected = true;
+          this.connecting = false;
+          this.status = 'ready';
+          this._connectPromise = null;
           this.emit('ready');
           resolve();
         } catch (err) {
+          this._connectPromise = null;
           this.destroy();
           reject(err);
         }
@@ -270,6 +268,7 @@ class MiniRedisClient extends EventEmitter {
       const onError = (err) => {
         this.connecting = false;
         this.connected = false;
+        this._connectPromise = null;
         this.status = 'error';
         this.emit('error', err);
         // Reject all queued commands
@@ -402,16 +401,17 @@ class MiniRedisClient extends EventEmitter {
     }
 
     // Unrecognized protocol fallback
-    return { value: str.slice(0, crlf), bytesRead: crlf + 2 };
+    return { value: buf.subarray(0, crlf).toString('utf8'), bytesRead: crlf + 2 };
   }
 
   /**
    * Send a raw Redis command
    * @param {Array<string|number>} args
+   * @param {Object} [opts]
    * @returns {Promise<any>}
    */
-  async sendCommand(args) {
-    if (!this.connected) {
+  async sendCommand(args, opts = {}) {
+    if (!this.connected && !opts.bypassConnect) {
       await this.connect();
     }
 

@@ -190,10 +190,17 @@ function uploadPlugin(options = {}) {
           ) {
             return res.status(400).json({ error: 'File extension not allowed', message: 'File extension not allowed' });
           }
+          const isExecMime = isExecutableUpload(mime, '');
+          const isExecExt = Boolean(ext) && isExecutableUpload('', ext);
+          const mimeInAllowlist = Boolean(mimeAllowlist && mimeAllowlist.includes(mime));
+          const extInAllowlist = Boolean(extensionAllowlist && ext && extensionAllowlist.includes(ext));
+          // Allow executable upload only when the executable dimension(s) are explicitly allowlisted
+          // (never let a safe extension allowlist like ['png'] permit an executable MIME like text/html)
           const explicitlyAllowed =
-            (mimeAllowlist && mimeAllowlist.includes(mime)) ||
-            (extensionAllowlist && ext && extensionAllowlist.includes(ext));
-          if (!allowExecutable && !explicitlyAllowed && isExecutableUpload(mime, ext)) {
+            (isExecMime && isExecExt && (mimeInAllowlist || extInAllowlist)) ||
+            (isExecMime && !isExecExt && mimeInAllowlist) ||
+            (!isExecMime && isExecExt && extInAllowlist);
+          if (!allowExecutable && (isExecMime || isExecExt) && !explicitlyAllowed) {
             return res.status(415).json({ error: 'File type not allowed', message: 'File type not allowed' });
           }
         }
@@ -249,16 +256,24 @@ function uploadPlugin(options = {}) {
           return res.status(400).json({ error: 'originalName is required in request body' });
         }
 
-        const resolvedMime = String(mimeType || 'application/octet-stream').trim().toLowerCase();
-        const ext = path.extname(originalName).toLowerCase();
-        const dangerousExts = new Set(['.html', '.htm', '.svg', '.js', '.mjs', '.cjs', '.php', '.sh', '.exe', '.bat', '.cmd', '.ps1']);
-        const dangerousMimes = new Set(['text/html', 'image/svg+xml', 'application/javascript', 'text/javascript', 'application/x-httpd-php']);
-        if (!options.allowExecutable && (dangerousExts.has(ext) || dangerousMimes.has(resolvedMime))) {
+        const resolvedMime = String(mimeType || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+        const ext = extensionFromName(originalName);
+        const isExecMime = isExecutableUpload(resolvedMime, '');
+        const isExecExt = Boolean(ext) && isExecutableUpload('', ext);
+        const activeMimeAllowlist = mimeAllowlist || (Array.isArray(options.allowedMimeTypes) ? options.allowedMimeTypes.map((m) => String(m).trim().toLowerCase()) : null);
+        const execMimeExplicitlyAllowed = !isExecMime || (activeMimeAllowlist && activeMimeAllowlist.includes(resolvedMime));
+        const execExtExplicitlyAllowed = !isExecExt || (extensionAllowlist && extensionAllowlist.includes(ext));
+
+        if (!allowExecutable && (isExecMime || isExecExt) && !(execMimeExplicitlyAllowed && execExtExplicitlyAllowed)) {
           return res.status(400).json({ error: `Disallowed file type for presigned upload: ${originalName}` });
         }
 
-        if (Array.isArray(options.allowedMimeTypes) && options.allowedMimeTypes.length > 0 && !options.allowedMimeTypes.includes(resolvedMime)) {
+        if (activeMimeAllowlist && activeMimeAllowlist.length > 0 && !activeMimeAllowlist.includes(resolvedMime)) {
           return res.status(400).json({ error: `MIME type "${resolvedMime}" is not allowed` });
+        }
+
+        if (extensionAllowlist && extensionAllowlist.length > 0 && (!ext || !extensionAllowlist.includes(ext))) {
+          return res.status(400).json({ error: `File extension ".${ext || ''}" is not allowed` });
         }
 
         const maxExpSec = typeof options.maxPresignExpiresInSeconds === 'number' ? options.maxPresignExpiresInSeconds : 3600;

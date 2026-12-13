@@ -15,6 +15,9 @@ class MemoryRateLimitStore {
     /** @type {Map<string, number[]>} Map of key -> timestamps */
     this.hits = new Map();
     this.cleanupIntervalMs = options.cleanupIntervalMs || 30000;
+    this.maxKeys = options.maxKeys || 50000;
+    this.maxHitsPerKey = options.maxHitsPerKey || 10000;
+    this._maxWindowMs = 60000;
 
     // Periodic sweep to prevent memory growth
     this._cleanupTimer = setInterval(() => {
@@ -35,9 +38,16 @@ class MemoryRateLimitStore {
   async increment(key, windowMs) {
     const now = Date.now();
     const threshold = now - windowMs;
+    if (windowMs > this._maxWindowMs) {
+      this._maxWindowMs = windowMs;
+    }
 
     let timestamps = this.hits.get(key);
     if (!timestamps || timestamps.length === 0) {
+      if (!this.hits.has(key) && this.hits.size >= this.maxKeys) {
+        const oldestKey = this.hits.keys().next().value;
+        if (oldestKey !== undefined) this.hits.delete(oldestKey);
+      }
       this.hits.set(key, [now]);
       return {
         totalHits: 1,
@@ -64,7 +74,9 @@ class MemoryRateLimitStore {
       this.hits.set(key, timestamps);
     }
 
-    timestamps.push(now);
+    if (timestamps.length < this.maxHitsPerKey) {
+      timestamps.push(now);
+    }
 
     const oldest = timestamps[0];
     const resetTime = new Date(oldest + windowMs);
@@ -112,13 +124,13 @@ class MemoryRateLimitStore {
    */
   sweep() {
     const now = Date.now();
+    const expiryMs = Math.min(3600000, Math.max(this._maxWindowMs * 2, 60000));
     for (const [key, timestamps] of this.hits.entries()) {
       if (timestamps.length === 0) {
         this.hits.delete(key);
       } else {
         const latest = timestamps[timestamps.length - 1];
-        // If the newest hit is older than 1 hour, safely purge
-        if (now - latest > 3600000) {
+        if (now - latest > expiryMs) {
           this.hits.delete(key);
         }
       }

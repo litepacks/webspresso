@@ -47,6 +47,7 @@ function mountStreamableHttpTransport(options) {
       if (now - (sess.lastSeenAt || sess.createdAt) > sessionTtlMs) {
         for (const client of sess.sseClients) {
           try { client.cleanup(); } catch (_) {}
+          try { client.res?.end?.(); } catch (_) {}
         }
         sessions.delete(id);
       }
@@ -58,6 +59,7 @@ function mountStreamableHttpTransport(options) {
       if (oldest) {
         for (const client of oldest.sseClients) {
           try { client.cleanup(); } catch (_) {}
+          try { client.res?.end?.(); } catch (_) {}
         }
       }
       sessions.delete(oldestKey);
@@ -66,10 +68,18 @@ function mountStreamableHttpTransport(options) {
 
   const middlewareChain = authMiddleware ? [authMiddleware] : [];
 
-  // Forward server-emitted notifications (e.g. logging notifications/message) to connected SSE listeners
-  const onServerNotification = (notification) => {
-    const payload = `event: message\ndata: ${JSON.stringify(notification)}\n\n`;
-    for (const client of globalSseClients) {
+  // Forward server-emitted notifications to target session's SSE clients (or global only for unscoped broadcasts)
+  const onServerNotification = (notification, meta) => {
+    const targetSessionId = meta?.sessionId || notification?._sessionId || null;
+    const cleanNotification =
+      notification && typeof notification === 'object' && '_sessionId' in notification
+        ? (({ _sessionId, ...rest }) => rest)(notification)
+        : notification;
+    const payload = `event: message\ndata: ${JSON.stringify(cleanNotification)}\n\n`;
+    const targets = targetSessionId
+      ? (sessions.get(targetSessionId)?.sseClients || [])
+      : globalSseClients;
+    for (const client of targets) {
       try {
         client.res.write(payload);
         if (typeof client.res.flush === 'function') client.res.flush();

@@ -176,12 +176,18 @@ class SocketIoAdapter {
   disconnect() {
     this._isOpen = false;
     if (this.socket) {
+      const sock = this.socket;
+      this.socket = null;
       try {
-        this.socket.disconnect();
+        if (typeof sock.removeAllListeners === 'function') {
+          sock.removeAllListeners('disconnect');
+        } else if (typeof sock.off === 'function') {
+          sock.off('disconnect');
+        }
+        sock.disconnect();
       } catch (e) {
         // Disconnected
       }
-      this.socket = null;
     }
   }
 

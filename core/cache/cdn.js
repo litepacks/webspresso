@@ -131,7 +131,15 @@ class CdnPurgeClient {
     this.zoneId = options.zoneId || process.env.CLOUDFLARE_ZONE_ID;
     this.serviceId = options.serviceId || process.env.FASTLY_SERVICE_ID;
     this.customPurge = options.purge || null;
+    this.maxHistory = options.maxHistory || 1000;
     this.purgedHistory = [];
+  }
+
+  _recordHistory(entry) {
+    this.purgedHistory.push(entry);
+    if (this.purgedHistory.length > this.maxHistory) {
+      this.purgedHistory.splice(0, this.purgedHistory.length - this.maxHistory);
+    }
   }
 
   /**
@@ -147,7 +155,7 @@ class CdnPurgeClient {
       return { success: true, count: 0 };
     }
 
-    this.purgedHistory.push({ type: 'tags', tags: cleanTags, timestamp: new Date() });
+    this._recordHistory({ type: 'tags', tags: cleanTags, timestamp: new Date() });
 
     if (this.provider === 'mock') {
       return { success: true, count: cleanTags.length };
@@ -188,14 +196,17 @@ class CdnPurgeClient {
       }
 
       for (const tag of cleanTags) {
-        const url = `https://api.fastly.com/service/${this.serviceId}/purge/${tag}`;
-        await fetch(url, {
+        const url = `https://api.fastly.com/service/${encodeURIComponent(this.serviceId)}/purge/${encodeURIComponent(tag)}`;
+        const response = await fetch(url, {
           method: 'POST',
           headers: {
             'Fastly-Key': this.apiToken,
             'Accept': 'application/json',
           },
         });
+        if (!response.ok) {
+          return { success: false, error: `Fastly purge failed for tag "${tag}" (HTTP ${response.status})` };
+        }
       }
 
       return { success: true, count: cleanTags.length };
@@ -209,10 +220,15 @@ class CdnPurgeClient {
    * @returns {Promise<{ success: boolean, error?: string }>}
    */
   async purgeAll() {
-    this.purgedHistory.push({ type: 'all', timestamp: new Date() });
+    this._recordHistory({ type: 'all', timestamp: new Date() });
 
     if (this.provider === 'mock') {
       return { success: true };
+    }
+
+    if (this.provider === 'custom' && typeof this.customPurge === 'function') {
+      const res = await this.customPurge({ purgeAll: true });
+      return { success: true, ...res };
     }
 
     if (this.provider === 'cloudflare') {
@@ -227,7 +243,25 @@ class CdnPurgeClient {
       });
 
       const data = await response.json();
-      return { success: Boolean(data.success) };
+      return { success: Boolean(response.ok && data.success) };
+    }
+
+    if (this.provider === 'fastly') {
+      if (!this.serviceId || !this.apiToken) {
+        throw new Error('[CdnPurgeClient] Fastly purgeAll requires serviceId and apiToken.');
+      }
+      const url = `https://api.fastly.com/service/${encodeURIComponent(this.serviceId)}/purge_all`;
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Fastly-Key': this.apiToken,
+          'Accept': 'application/json',
+        },
+      });
+      if (!response.ok) {
+        return { success: false, error: `Fastly purge_all failed (HTTP ${response.status})` };
+      }
+      return { success: true };
     }
 
     return { success: true };

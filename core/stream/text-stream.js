@@ -163,7 +163,9 @@ class TextStreamController extends EventEmitter {
         payload = `${JSON.stringify(chunk)}\n`;
       }
     } else {
-      if (typeof chunk === 'object' && !Buffer.isBuffer(chunk)) {
+      if (Buffer.isBuffer(chunk)) {
+        payload = chunk;
+      } else if (typeof chunk === 'object') {
         payload = JSON.stringify(chunk);
       } else {
         payload = String(chunk);

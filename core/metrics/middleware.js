@@ -126,11 +126,11 @@ function createMetricsManager(options = {}, context = {}) {
         const method = req.method || 'GET';
         const status = String(res.statusCode || 200);
 
-        // Extract normalized route path; collapse unmatched 404s to prevent cardinality DoS
+        // Extract normalized route path; collapse unmatched 3xx/4xx/5xx responses to prevent cardinality DoS
         let route;
         if (req.route && req.route.path) {
           route = String(req.route.path);
-        } else if (res.statusCode === 404) {
+        } else if (res.statusCode >= 300) {
           route = '__unmatched__';
         } else {
           route = req.path || '/';

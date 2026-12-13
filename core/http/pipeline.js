@@ -499,13 +499,24 @@ async function executePagePipeline(params) {
     // 1. Injections
     if (db && !req.db) req.db = db;
     if (!req.service && serviceRegistry) {
-      const baseContext = req.context || { req, res, db, user: req.user, session: req.session };
+      const getServiceContext = (overrideCtx) => {
+        const live = {
+          ...(req.context || {}),
+          req,
+          res,
+          db: req.db || db,
+          user: req.user || req.context?.user,
+          auth: req.auth || req.context?.auth,
+          session: req.session || req.context?.session,
+        };
+        return overrideCtx ? { ...live, ...overrideCtx } : live;
+      };
       req.service = (name, input, opts) =>
-        serviceRegistry.call(name, input, baseContext, opts);
+        serviceRegistry.call(name, input, getServiceContext(opts?.ctx), opts);
       req.service.call = req.service;
       req.service.execute = req.service;
       req.service.invalidate = (name, input, ctx) =>
-        serviceRegistry.invalidate(name, input, ctx || baseContext);
+        serviceRegistry.invalidate(name, input, getServiceContext(ctx));
       req.service.clearCache = (name) =>
         serviceRegistry.clearCache(name);
       req.service.invalidateByTag = (tag, serviceName) =>

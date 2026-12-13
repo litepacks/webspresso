@@ -186,7 +186,7 @@ class McpServer extends EventEmitter {
    * @param {string} [logger]
    * @returns {boolean} True if emitted
    */
-  log(level, data, logger) {
+  log(level, data, logger, meta) {
     const levelIdx = LOG_LEVELS.indexOf(level);
     const activeIdx = LOG_LEVELS.indexOf(this.logLevel);
     if (levelIdx === -1 || levelIdx < activeIdx) {
@@ -199,7 +199,7 @@ class McpServer extends EventEmitter {
       method: 'notifications/message',
       params,
     };
-    this.emit('notification', notification);
+    this.emit('notification', notification, meta);
     this.emit('log', params);
     return true;
   }
@@ -477,7 +477,8 @@ class McpServer extends EventEmitter {
             const mergedCtx = {
               ...this.context,
               ...callContext,
-              log: (level, data, logger) => this.log(level, data, logger || params.name),
+              log: (level, data, logger) =>
+                this.log(level, data, logger || params.name, callContext?.sessionId ? { sessionId: callContext.sessionId } : undefined),
             };
             const args = params.arguments || {};
             const result = await tool.handler(args, mergedCtx);

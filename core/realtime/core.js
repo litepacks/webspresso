@@ -121,12 +121,27 @@ class RealtimeClient {
         authMetadata = await this.auth.resolveAuthMetadata();
       }
 
+      if (this._isDestroyed) {
+        this._isConnecting = false;
+        return;
+      }
+
       const connectionContext = {
         auth: authMetadata,
         client: this,
       };
 
       await this.adapter.connect(connectionContext);
+
+      if (this._isDestroyed) {
+        this._isConnecting = false;
+        try {
+          if (this.adapter && typeof this.adapter.disconnect === 'function') {
+            this.adapter.disconnect();
+          }
+        } catch (_) {}
+        return;
+      }
 
       this._isConnecting = false;
       const isReconnection = this._hasConnectedBefore;
@@ -135,7 +150,13 @@ class RealtimeClient {
       this.reconnectManager.reset();
 
       this.registry.restoreAll((sub) => {
-        return this._adapterSubscribe(sub);
+        const prevHandle = sub._adapterHandle || sub._adapterSub;
+        if (prevHandle && typeof prevHandle.unsubscribe === 'function') {
+          try { prevHandle.unsubscribe(); } catch (_) {}
+        }
+        const handle = this._adapterSubscribe(sub);
+        sub._adapterHandle = handle || null;
+        return handle;
       });
 
       if (isReconnection) {
@@ -221,11 +242,13 @@ class RealtimeClient {
       },
       onAdapterUnsubscribe: (sub) => {
         try {
-          if (sub._adapterHandle && typeof sub._adapterHandle.unsubscribe === 'function') {
-            sub._adapterHandle.unsubscribe();
+          const handle = sub._adapterHandle || sub._adapterSub;
+          if (handle && typeof handle.unsubscribe === 'function') {
+            handle.unsubscribe();
             sub._adapterHandle = null;
+            sub._adapterSub = null;
           } else if (this.adapter && typeof this.adapter.unsubscribe === 'function') {
-            this.adapter.unsubscribe(sub.identifier, sub.params, sub);
+            this.adapter.unsubscribe(sub.identifier, sub.params, handle || sub);
           }
         } catch (err) {
           console.error(`[realtime] Error unsubscribing "${sub.identifier}":`, err);

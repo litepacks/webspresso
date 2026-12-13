@@ -144,7 +144,10 @@ function createHonoCompatRes(c) {
     },
     cookie(name, value, opts = {}) {
       let cookieStr = `${name}=${encodeURIComponent(value)}`;
-      if (opts.maxAge !== undefined && opts.maxAge !== null) cookieStr += `; Max-Age=${opts.maxAge}`;
+      if (opts.maxAge !== undefined && opts.maxAge !== null) {
+        const maxAgeSec = Math.floor(Number(opts.maxAge) / 1000);
+        if (Number.isFinite(maxAgeSec)) cookieStr += `; Max-Age=${maxAgeSec}`;
+      }
       if (opts.httpOnly) cookieStr += '; HttpOnly';
       if (opts.secure) cookieStr += '; Secure';
       if (opts.path) cookieStr += `; Path=${opts.path}`;
@@ -314,16 +317,20 @@ class HonoHttpAdapter extends HttpAdapter {
             const done = (err) => {
               if (settled) return;
               settled = true;
+              res._onEnd = null;
               if (err) reject(err);
               else resolve();
             };
             res._onEnd = () => done();
 
             try {
-              h(req, res, (err) => {
+              const ret = h(req, res, (err) => {
                 if (!err) calledNext = true;
                 done(err);
               });
+              if (ret && typeof ret.then === 'function') {
+                ret.catch(done);
+              }
             } catch (err) {
               done(err);
             }
@@ -348,63 +355,101 @@ class HonoHttpAdapter extends HttpAdapter {
     const m = (method || '').toLowerCase();
     // Normalize Express bracket parameters: e.g. /api/notes/[id] -> /api/notes/:id
     const honoPath = typeof path === 'string' ? path.replace(/\[([^\[\]]+)\]/g, ':$1') : path;
+    const fnHandlers = handlers.filter((h) => typeof h === 'function');
+    if (fnHandlers.length === 0) return this;
 
-    for (const handler of handlers) {
-      if (typeof handler !== 'function') continue;
+    const honoHandler = async (c) => {
+      const req = createHonoCompatReq(c);
+      const res = createHonoCompatRes(c);
 
-      const honoHandler = async (c) => {
-        const req = createHonoCompatReq(c);
-        const res = createHonoCompatRes(c);
-
-        // Parse body if present
-        const contentType = c.req.header('content-type') || '';
-        if (contentType.includes('application/json')) {
-          try {
-            req.body = await c.req.json();
-          } catch (_) {
-            req.body = {};
-          }
-        } else if (contentType.includes('application/x-www-form-urlencoded')) {
-          try {
-            req.body = await c.req.parseBody();
-          } catch (_) {
-            req.body = {};
-          }
-        }
-
+      // Parse body if present
+      const contentType = c.req.header('content-type') || '';
+      if (contentType.includes('application/json')) {
         try {
-          const result = await handler(req, res);
-          if (res.headersSent) {
-            return res.toResponse();
-          }
-          if (result !== undefined) {
-            if (typeof result === 'object' && result !== null) {
-              return c.json(result);
-            }
-            return c.text(String(result));
-          }
-          return res.toResponse();
-        } catch (err) {
-          if (res.headersSent) {
-            return res.toResponse();
-          }
-          const status = err.status || err.statusCode || 500;
-          return c.json({
-            error: err.name || 'Error',
-            message: err.message,
-            status,
-            ...(err.issues || err.details ? { issues: err.issues || err.details } : {}),
-          }, status);
+          req.body = await c.req.json();
+        } catch (_) {
+          req.body = {};
         }
-      };
-
-      if (m === 'all') {
-        this.app.all(honoPath, honoHandler);
-      } else if (typeof this.app[m] === 'function') {
-        this.app[m](honoPath, honoHandler);
-      } else {
-        this.app.on(m.toUpperCase(), honoPath, honoHandler);
+      } else if (contentType.includes('application/x-www-form-urlencoded')) {
+        try {
+          req.body = await c.req.parseBody();
+        } catch (_) {
+          req.body = {};
+        }
       }
+
+      try {
+        let lastResult;
+        for (let i = 0; i < fnHandlers.length; i++) {
+          const handler = fnHandlers[i];
+          const isLast = i === fnHandlers.length - 1;
+          if (!isLast || handler.length >= 3) {
+            let nextCalled = false;
+            await new Promise((resolve, reject) => {
+              let settled = false;
+              const done = (err) => {
+                if (settled) return;
+                settled = true;
+                res._onEnd = null;
+                if (err) reject(err);
+                else resolve();
+              };
+              res._onEnd = () => done();
+              try {
+                const ret = handler(req, res, (err) => {
+                  if (!err) nextCalled = true;
+                  done(err);
+                });
+                if (ret && typeof ret.then === 'function') {
+                  ret.then((val) => {
+                    lastResult = val;
+                    if (!settled && (res.headersSent || isLast)) done();
+                  }, done);
+                } else {
+                  lastResult = ret;
+                  if (!settled && (res.headersSent || (isLast && handler.length < 3))) done();
+                }
+              } catch (err) {
+                done(err);
+              }
+            });
+            if (res.headersSent || !nextCalled) break;
+          } else {
+            lastResult = await handler(req, res);
+            if (res.headersSent) break;
+          }
+        }
+
+        if (res.headersSent) {
+          return res.toResponse();
+        }
+        if (lastResult !== undefined) {
+          if (typeof lastResult === 'object' && lastResult !== null) {
+            return c.json(lastResult);
+          }
+          return c.text(String(lastResult));
+        }
+        return res.toResponse();
+      } catch (err) {
+        if (res.headersSent) {
+          return res.toResponse();
+        }
+        const status = err.status || err.statusCode || 500;
+        return c.json({
+          error: err.name || 'Error',
+          message: err.message,
+          status,
+          ...(err.issues || err.details ? { issues: err.issues || err.details } : {}),
+        }, status);
+      }
+    };
+
+    if (m === 'all') {
+      this.app.all(honoPath, honoHandler);
+    } else if (typeof this.app[m] === 'function') {
+      this.app[m](honoPath, honoHandler);
+    } else {
+      this.app.on(m.toUpperCase(), honoPath, honoHandler);
     }
     return this;
   }
@@ -491,8 +536,16 @@ class HonoHttpAdapter extends HttpAdapter {
         const host = nodeReq.headers.host || `localhost:${port}`;
         const url = `${protocol}://${host}${nodeReq.url}`;
 
+        const maxBodyBytes = this.options?.maxBodyBytes || 10 * 1024 * 1024;
         const chunks = [];
+        let totalBytes = 0;
         for await (const chunk of nodeReq) {
+          totalBytes += chunk.length;
+          if (totalBytes > maxBodyBytes) {
+            nodeRes.statusCode = 413;
+            nodeRes.end('Payload Too Large');
+            return;
+          }
           chunks.push(chunk);
         }
         const body = chunks.length > 0 && nodeReq.method !== 'GET' && nodeReq.method !== 'HEAD'
@@ -509,9 +562,28 @@ class HonoHttpAdapter extends HttpAdapter {
         const webRes = await Promise.resolve(this.app.fetch(webReq));
 
         nodeRes.statusCode = webRes.status;
+        const setCookies = typeof webRes.headers.getSetCookie === 'function' ? webRes.headers.getSetCookie() : [];
         webRes.headers.forEach((val, key) => {
+          if (key.toLowerCase() === 'set-cookie' && setCookies.length > 0) return;
           nodeRes.setHeader(key, val);
         });
+        if (setCookies.length > 0) {
+          nodeRes.setHeader('set-cookie', setCookies);
+        }
+
+        if (webRes.body && typeof webRes.body.getReader === 'function') {
+          const { Readable } = require('stream');
+          if (typeof Readable.fromWeb === 'function') {
+            await new Promise((resolve, reject) => {
+              const nodeStream = Readable.fromWeb(webRes.body);
+              nodeStream.on('error', reject);
+              nodeRes.on('finish', resolve);
+              nodeRes.on('close', resolve);
+              nodeStream.pipe(nodeRes);
+            });
+            return;
+          }
+        }
 
         const resBuffer = await webRes.arrayBuffer();
         nodeRes.end(Buffer.from(resBuffer));

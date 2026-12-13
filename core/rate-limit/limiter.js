@@ -33,6 +33,7 @@ class RateLimiter {
     this.limit = options.limit || options.max || 60;
     this.windowMs = parseWindow(options.windowMs || options.window || 60000);
     this.store = options.store || new MemoryRateLimitStore();
+    this.trustProxy = options.trustProxy === true;
     this.keyGenerator = typeof options.keyGenerator === 'function' ? options.keyGenerator : extractClientIp;
     this.skip = typeof options.skip === 'function' ? options.skip : (() => false);
     this.standardHeaders = options.standardHeaders !== false;
@@ -86,8 +87,13 @@ class RateLimiter {
       const c = reqOrC;
       const next = resOrNext;
 
+      const xff = c.req.header('x-forwarded-for');
+      const firstXff = xff ? xff.split(',')[0].trim() : '';
+      const honoIp = this.trustProxy
+        ? (c.req.header('cf-connecting-ip') || firstXff || c.req.header('x-real-ip') || c.env?.remoteAddr || '127.0.0.1')
+        : (c.env?.remoteAddr || '127.0.0.1');
       const reqMock = {
-        ip: c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || '127.0.0.1',
+        ip: honoIp,
         headers: c.req.header(),
         path: c.req.path,
         method: c.req.method,

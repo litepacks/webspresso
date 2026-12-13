@@ -31,6 +31,8 @@ function normalizeIp(ip) {
   return clean;
 }
 
+const net = require('net');
+
 /**
  * Convert IPv4 address to 32-bit unsigned integer
  * @param {string} ip
@@ -59,7 +61,10 @@ function matchIpOrCidr(ip, pattern) {
   const [range, bitsStr] = normPattern.split('/');
   const bits = parseInt(bitsStr, 10);
 
-  // Validate IPv4 CIDR
+  // Validate IPv4 CIDR (prevent IPv6 strings from coercing to 0.0.0.0)
+  if (!net.isIPv4(normIp) || !net.isIPv4(range)) {
+    return false;
+  }
   if (Number.isNaN(bits) || bits < 0 || bits > 32) {
     return false;
   }
@@ -338,6 +343,10 @@ class FirewallManager extends EventEmitter {
       });
     }
 
+    if (!this.store.violations.has(cleanIp) && this.store.violations.size >= this.store.maxEntries) {
+      const oldestKey = this.store.violations.keys().next().value;
+      if (oldestKey !== undefined) this.store.violations.delete(oldestKey);
+    }
     this.store.violations.set(cleanIp, history);
     const count = history.length;
 

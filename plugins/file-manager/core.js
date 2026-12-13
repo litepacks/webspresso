@@ -420,8 +420,18 @@ async function renameItem(baseDir, itemRelPath, newName) {
       validateSafeExtension(safeNewName);
     }
   } catch (e) {
-    if (e instanceof ValidationError) throw e;
+    if (e instanceof ValidationError || e instanceof SecurityError) throw e;
     throw new NotFoundError(`File or folder not found: ${itemRelPath}`);
+  }
+
+  if (oldFullPath !== newFullPath) {
+    try {
+      await fs.lstat(newFullPath);
+      throw new ValidationError(`An item named "${safeNewName}" already exists`);
+    } catch (statErr) {
+      if (statErr instanceof ValidationError) throw statErr;
+      if (statErr && statErr.code !== 'ENOENT') throw statErr;
+    }
   }
 
   try {
@@ -665,21 +675,29 @@ async function saveUploadedFile(baseDir, targetDirRelPath, buffer, originalName,
 
   const fromMime = canonicalExtFromMime(mimeType);
   if (fromMime && ext !== fromMime) {
+    // Validate the MIME-derived extension too so MIME spoofing cannot bypass safe/allowed extension checks
+    const mimeCleanExt = validateSafeExtension(`file${fromMime}`);
+    if (Array.isArray(securityOpts.allowedExtensions) && securityOpts.allowedExtensions.length > 0) {
+      if (!securityOpts.allowedExtensions.includes(mimeCleanExt)) {
+        throw new ValidationError(`MIME-resolved extension .${mimeCleanExt} is not allowed`);
+      }
+    }
     ext = fromMime;
   }
 
+  const finalExt = ext.replace(/^\./, '').toLowerCase();
   let finalBuffer = buffer;
 
   // Security 2: SVG Stored XSS Sanitization
-  if (cleanExt === 'svg' || mimeType === 'image/svg+xml') {
+  if (finalExt === 'svg' || cleanExt === 'svg' || mimeType === 'image/svg+xml') {
     if (securityOpts.sanitizeSvg !== false) {
       finalBuffer = sanitizeSvgContent(finalBuffer);
     }
   }
 
-  // Security 3: Magic Bytes Verification
+  // Security 3: Magic Bytes Verification against final resolved extension
   if (securityOpts.validateMagicBytes !== false) {
-    validateMagicBytes(finalBuffer, cleanExt);
+    validateMagicBytes(finalBuffer, finalExt);
   }
 
   let baseNameOnly = path.basename(safeOriginal, path.extname(safeOriginal)).replace(/[^a-zA-Z0-9_\-\s]/g, '').trim() || 'file';
@@ -766,10 +784,38 @@ async function saveEditedImage(baseDir, itemPath, data, options = {}) {
     } catch {}
   }
 
-  validateSafeExtension(finalFileName);
+  const finalExt = validateSafeExtension(finalFileName);
+  if (Array.isArray(options.allowedExtensions) && options.allowedExtensions.length > 0 && !options.allowedExtensions.includes(finalExt)) {
+    throw new ValidationError(`File extension .${finalExt} is not allowed`);
+  }
   resolveSafePath(baseDir, path.relative(baseDir, finalTarget));
 
-  await fs.writeFile(finalTarget, buffer);
+  let finalBuffer = buffer;
+  if (finalExt === 'svg' || mimeType === 'image/svg+xml') {
+    if (options.sanitizeSvg !== false) {
+      finalBuffer = sanitizeSvgContent(finalBuffer);
+    }
+  }
+  if (options.validateMagicBytes !== false) {
+    validateMagicBytes(finalBuffer, finalExt);
+  }
+  if (options.maxTotalStorageBytes && options.maxTotalStorageBytes > 0) {
+    const currentUsage = await getStorageUsage(baseDir);
+    let existingSize = 0;
+    if (overwrite) {
+      try {
+        const st = await fs.stat(finalTarget);
+        existingSize = st.size || 0;
+      } catch {}
+    }
+    if (currentUsage - existingSize + finalBuffer.length > options.maxTotalStorageBytes) {
+      const err = new Error('Storage quota exceeded for this instance');
+      err.statusCode = 507;
+      throw err;
+    }
+  }
+
+  await fs.writeFile(finalTarget, finalBuffer);
   invalidateStorageCache(baseDir);
 
   const relFilePath = path.relative(path.resolve(baseDir), finalTarget).replace(/\\/g, '/');
@@ -781,7 +827,7 @@ async function saveEditedImage(baseDir, itemPath, data, options = {}) {
     name: finalFileName,
     path: relFilePath,
     publicUrl,
-    size: buffer.length,
+    size: finalBuffer.length,
     mimeType: mimeType || getMimeType(ext),
     ext,
     type: 'image',
@@ -953,7 +999,7 @@ async function saveFileContent(baseDir, itemPath, content, options = {}) {
     size: buffer.length,
     mimeType: getMimeType(ext),
     ext,
-    type: getFileType(finalFileName, false),
+    type: getFileType(ext),
   };
 }
 
@@ -1092,10 +1138,11 @@ async function createZipFromPaths(baseDir, itemPaths) {
   }
 
   const allEntries = [];
+  const sharedLimits = { count: 0, bytes: 0, maxFiles: 1000, maxBytes: 100 * 1024 * 1024 };
   for (const itemPath of itemPaths) {
     const safePath = resolveSafePath(baseDir, itemPath);
     const itemName = path.basename(safePath);
-    const entries = await collectFilesForZip(baseDir, safePath, itemName);
+    const entries = await collectFilesForZip(baseDir, safePath, itemName, sharedLimits);
     allEntries.push(...entries);
   }
 

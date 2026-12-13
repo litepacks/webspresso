@@ -386,7 +386,8 @@ function createApiTools(options = {}) {
 
         const effectiveDb = callCtx.db || db;
         const effectiveRegistry = callCtx.serviceRegistry || serviceRegistry;
-        const mcpUser = {
+        const callerUser = callCtx.req?.user || null;
+        const mcpUser = callerUser || {
           id: 'mcp-agent',
           role: Array.isArray(role) ? role[0] : role,
           roles: Array.isArray(role) ? role : [role],
@@ -399,17 +400,17 @@ function createApiTools(options = {}) {
           path: routePath,
           url: routePath,
           originalUrl: routePath,
-          headers: { accept: 'application/json' },
+          headers: { accept: 'application/json', ...(callCtx.req?.headers || {}) },
           params: validatedInput.params,
           query: validatedInput.query,
           body: validatedInput.body,
           input: validatedInput,
           db: effectiveDb,
           user: mcpUser,
-          auth: {
+          auth: callCtx.req?.auth || {
             user: () => mcpUser,
-            check: () => true,
-            id: () => mcpUser.id,
+            check: () => Boolean(mcpUser),
+            id: () => mcpUser?.id,
           },
           service: (name, input, opts) => {
             if (!effectiveRegistry) {
@@ -419,6 +420,49 @@ function createApiTools(options = {}) {
           },
         };
 
+        // Execute functional route middlewares declared on apiDef before invoking handler
+        const routeMiddlewares = Array.isArray(apiDef.middleware)
+          ? apiDef.middleware
+          : (apiDef.middleware ? [apiDef.middleware] : []);
+        for (const mw of routeMiddlewares) {
+          if (typeof mw === 'function') {
+            await new Promise((resolve, reject) => {
+              let settled = false;
+              const next = (err) => {
+                if (settled) return;
+                settled = true;
+                if (err) reject(err);
+                else resolve();
+              };
+              try {
+                const ret = mw(req, res, next);
+                if (ret && typeof ret.then === 'function') {
+                  ret.then(() => {
+                    if (!settled && state.sent) {
+                      settled = true;
+                      resolve();
+                    }
+                  }, (err) => {
+                    if (!settled) {
+                      settled = true;
+                      reject(err);
+                    }
+                  });
+                } else if (!settled && state.sent) {
+                  settled = true;
+                  resolve();
+                }
+              } catch (err) {
+                if (!settled) {
+                  settled = true;
+                  reject(err);
+                }
+              }
+            });
+            if (state.sent) break;
+          }
+        }
+
         const handlerCtx = {
           req,
           res,
@@ -427,7 +471,7 @@ function createApiTools(options = {}) {
           query: req.query,
           body: req.body,
           input: req.input,
-          user: mcpUser,
+          user: req.user,
           auth: req.auth,
           service: req.service,
           apiResult,
@@ -435,7 +479,7 @@ function createApiTools(options = {}) {
           log: callCtx.log || (() => false),
         };
 
-        const returned = await apiDef.handler(req, res, handlerCtx);
+        const returned = state.sent ? undefined : await apiDef.handler(req, res, handlerCtx);
         let payload = state.sent ? state.body : returned;
 
         // Unwrap apiResult envelope cleanly if returned directly

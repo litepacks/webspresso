@@ -40,7 +40,7 @@ class RealtimeError extends Error {
     return {
       code: this.code,
       message: this.message,
-      cause: this.cause ? this.cause.message || String(this.cause) : null,
+      cause: this.cause ? sanitizeErrorMessage(this.cause.message || String(this.cause)) : null,
     };
   }
 }

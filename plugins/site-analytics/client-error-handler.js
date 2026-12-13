@@ -38,7 +38,7 @@ async function ensureErrorsTable(knex, tableName = DEFAULT_TABLE) {
  */
 function createErrorReportHandler(options) {
   const { knex, tableName = DEFAULT_TABLE } = options;
-  let tableReady = false;
+  let tableReadyPromise = null;
 
   return async function errorReportHandler(req, res) {
     if (req.method !== 'POST') {
@@ -46,10 +46,13 @@ function createErrorReportHandler(options) {
     }
 
     try {
-      if (!tableReady) {
-        await ensureErrorsTable(knex, tableName);
-        tableReady = true;
+      if (!tableReadyPromise) {
+        tableReadyPromise = ensureErrorsTable(knex, tableName).catch((err) => {
+          tableReadyPromise = null;
+          throw err;
+        });
       }
+      await tableReadyPromise;
 
       const body = req.body || {};
       const { type, message, stack, path, referrer, userAgent, source, line, column } = body;

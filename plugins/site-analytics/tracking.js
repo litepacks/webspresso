@@ -244,9 +244,6 @@ function createTrackingMiddleware(options = {}) {
         // Rate-limited sanitized logging (no raw SQL query leakage)
         logError(e, 'Batch insert failed');
 
-        // Schedule next attempt respecting backoff
-        scheduleFlush(backoffDelay);
-
         // Drop policy: If fatal/permanent error (disk full, corrupted DB, etc.), drop entire batch
         if (!isPermanentDbError(e)) {
           const retryable = [];
@@ -265,6 +262,9 @@ function createTrackingMiddleware(options = {}) {
             }
           }
         }
+
+        // Schedule next attempt respecting backoff AFTER re-queueing so queue.length > 0
+        scheduleFlush(backoffDelay);
       } finally {
         isFlushing = false;
         flushPromise = null;

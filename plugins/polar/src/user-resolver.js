@@ -168,7 +168,7 @@ function extractSubscriptionFields(data, user, config) {
   return {
     subscriptionId: normalized.id || user?.[f.polarSubscriptionId] || null,
     customerId: normalized.customer_id || normalized.customer?.id || user?.[f.polarCustomerId] || null,
-    status: normalized.status || 'active',
+    status: normalized.status || null,
     periodEnd: normalizePolarTimestamp(normalized.current_period_end),
     cancelAtPeriodEnd: Boolean(normalized.cancel_at_period_end),
   };

@@ -223,12 +223,20 @@ class ServerSentEventsStream extends EventEmitter {
     let eventId = id;
     let retryMs;
 
-    if (
+    const isEnvelope =
       payloadOrData !== null &&
       typeof payloadOrData === 'object' &&
       !Buffer.isBuffer(payloadOrData) &&
-      ('data' in payloadOrData || 'event' in payloadOrData || 'id' in payloadOrData || 'retry' in payloadOrData)
-    ) {
+      !Array.isArray(payloadOrData) &&
+      (
+        'data' in payloadOrData ||
+        (
+          Object.keys(payloadOrData).length > 0 &&
+          Object.keys(payloadOrData).every((k) => k === 'event' || k === 'id' || k === 'retry')
+        )
+      );
+
+    if (isEnvelope) {
       data = payloadOrData.data;
       eventName = payloadOrData.event !== undefined ? payloadOrData.event : event;
       eventId = payloadOrData.id !== undefined ? payloadOrData.id : id;
@@ -437,7 +445,7 @@ function createSseStream(req, res, sourceOrOptions, maybeOptions) {
     if (typeof source === 'function') {
       return sseInstance.stream(source);
     }
-    return sseInstance.pipe(source, options.map);
+    return sseInstance.pipe(source, options.map).finally(() => sseInstance.close());
   }
 
   return sseInstance;

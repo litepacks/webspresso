@@ -155,14 +155,19 @@ function createBruteForceMiddleware(options = {}) {
     }
 
     const rawPath = (req.path || req.url || '').split('?')[0].toLowerCase();
-    const isTargetRoute = routes.some(target => rawPath === target || rawPath.endsWith(target));
+    const normalizedPath = rawPath.replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
+    const matchedRoute = routes.find((target) => {
+      const normTarget = target.replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
+      return normalizedPath === normTarget || normalizedPath.endsWith(normTarget);
+    });
 
-    if (!isTargetRoute) {
+    if (!matchedRoute) {
       return next();
     }
 
     const clientIp = extractClientIp(req);
-    const trackerKey = `${clientIp}::${rawPath}`;
+    const canonicalRoute = matchedRoute.replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
+    const trackerKey = `${clientIp}::${canonicalRoute}`;
 
     if (firewall && firewall.isWhitelisted(clientIp)) {
       return next();

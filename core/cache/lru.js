@@ -266,15 +266,18 @@ class LruCache {
   set(key, value, options = {}) {
     const entrySize = this._calcSize(value, key, options.size);
 
-    // If a single entry exceeds the entire byte budget, it cannot fit
-    if (this.maxBytes > 0 && entrySize > this.maxBytes) {
-      return this;
-    }
-
-    // If key already exists, subtract its previous size before calculating space
+    // If key already exists, remove it before checking maxBytes or inserting so oversized overwrites don't leave stale data
     const existing = this._store.get(key);
     if (existing) {
       this._removeEntry(key, existing, 'delete');
+    }
+
+    // Invalidate any in-flight getOrSet for this key so it won't overwrite this newer set()
+    this._inFlight.delete(key);
+
+    // If a single entry exceeds the entire byte budget, it cannot fit
+    if (this.maxBytes > 0 && entrySize > this.maxBytes) {
+      return this;
     }
 
     // Capacity enforcement loop: evict LRU entries until under entry and byte limits
@@ -316,6 +319,8 @@ class LruCache {
    * @returns {boolean} True if deleted, false if not found
    */
   delete(key) {
+    // Cancel any in-flight getOrSet for this key so stale factory results are not written after delete()
+    this._inFlight.delete(key);
     const entry = this._store.get(key);
     if (!entry) return false;
 
@@ -398,9 +403,7 @@ class LruCache {
       try {
         return await asyncFactory(key);
       } finally {
-        if (this._inFlight.get(key) === executionPromise) {
-          this._inFlight.delete(key);
-        }
+        // Defer removal until after stale-check below
       }
     })();
 
@@ -410,11 +413,19 @@ class LruCache {
     try {
       result = await executionPromise;
     } catch (err) {
+      if (this._inFlight.get(key) === executionPromise) {
+        this._inFlight.delete(key);
+      }
       // Do not cache rejected promises / errors
       throw err;
     }
 
-    if (this._generation === gen) {
+    const stillCurrentInFlight = this._inFlight.get(key) === executionPromise;
+    if (stillCurrentInFlight) {
+      this._inFlight.delete(key);
+    }
+
+    if (this._generation === gen && stillCurrentInFlight) {
       this.set(key, result, options);
     }
     return this.clone ? safeClone(result) : result;

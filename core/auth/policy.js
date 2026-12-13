@@ -134,6 +134,57 @@ class PolicyManager {
   }
 
   /**
+   * Async version of can() that properly awaits async gates, policies, and before callbacks
+   * @param {Object|null} user
+   * @param {string} action
+   * @param {string|null} [policy=null]
+   * @param {*} [resource=null]
+   * @returns {Promise<boolean>}
+   */
+  async canAsync(user, action, policy = null, resource = null) {
+    if (this.beforeCallback) {
+      try {
+        const beforeResult = await this.beforeCallback(user, action, policy, resource);
+        if (beforeResult === true || beforeResult === false) {
+          return beforeResult;
+        }
+      } catch {
+        return false;
+      }
+    }
+
+    if (!policy) {
+      const gate = this.gates.get(action);
+      if (gate) {
+        try {
+          return Boolean(await gate(user, resource));
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    }
+
+    const policyRules = this.policies.get(policy);
+    if (!policyRules) {
+      console.warn(`Policy "${policy}" is not defined`);
+      return false;
+    }
+
+    const rule = policyRules[action];
+    if (!rule) {
+      console.warn(`Action "${action}" is not defined in policy "${policy}"`);
+      return false;
+    }
+
+    try {
+      return Boolean(await rule(user, resource));
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Check if user cannot perform an action
    * @param {Object|null} user - Current user
    * @param {string} action - Action name

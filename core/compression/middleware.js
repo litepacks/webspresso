@@ -253,7 +253,16 @@ function createCompressionMiddleware(options = {}) {
         headers = undefined;
       }
 
+      res.statusCode = statusCode;
       pendingWriteHead = { statusCode, reason: reasonPhrase, headers };
+
+      // Flush immediately for non-compressible responses (e.g. text/event-stream, 204, 304)
+      if (!checkCanCompress()) {
+        decided = true;
+        shouldCompress = false;
+        flushHeaders(false);
+        return res;
+      }
 
       let cl = res.getHeader('Content-Length');
       if (!cl && headers) {
@@ -289,6 +298,20 @@ function createCompressionMiddleware(options = {}) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? encoding : 'utf8');
 
       if (!decided) {
+        const ct = String(res.getHeader('Content-Type') || '').toLowerCase();
+        const isStreamingContent = ct.includes('text/event-stream') || ct.includes('application/x-ndjson');
+        if (isStreamingContent || res.statusCode === 204 || res.statusCode === 304) {
+          decided = true;
+          shouldCompress = false;
+          flushHeaders(false);
+          for (const prev of chunks) {
+            _write.call(res, prev);
+          }
+          chunks = [];
+          return encoding !== undefined
+            ? _write.call(res, chunk, encoding, callback)
+            : _write.call(res, chunk, callback);
+        }
         chunks.push(buf);
         bufferedBytes += buf.length;
 

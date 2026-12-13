@@ -77,7 +77,7 @@ function createSecurityApiHandlers(context = {}) {
 
         const record = firewall.ban(ip.trim(), {
           reason: reason || 'manual_ban',
-          duration: duration || '24h',
+          duration: duration !== undefined ? duration : '24h',
           meta: meta || {},
         });
 

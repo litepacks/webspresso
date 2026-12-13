@@ -24,11 +24,19 @@ class FeatureFlagManager {
     this.identify = typeof options.identify === 'function'
       ? options.identify
       : ((req) => {
-          const headerVal = (req && typeof req.header === 'function' ? req.header('x-user-id') : null)
-            || (req && typeof req.get === 'function' ? req.get('x-user-id') : null)
-            || (req?.headers ? req.headers['x-user-id'] : null)
-            || req?.raw?.headers?.get?.('x-user-id');
-          return req?.user?.id || req?.user?.userId || req?.session?.userId || headerVal || req?.ip || 'anonymous';
+          const authUser = req?.auth
+            ? (typeof req.auth.user === 'function' ? req.auth.user() : req.auth.user)
+            : null;
+          const userId = req?.user?.id || req?.user?.userId || authUser?.id || authUser?.userId || req?.session?.userId;
+          if (userId) return userId;
+          if (options.trustUserIdHeader === true) {
+            const headerVal = (req && typeof req.header === 'function' ? req.header('x-user-id') : null)
+              || (req && typeof req.get === 'function' ? req.get('x-user-id') : null)
+              || (req?.headers ? req.headers['x-user-id'] : null)
+              || req?.raw?.headers?.get?.('x-user-id');
+            if (headerVal) return headerVal;
+          }
+          return req?.ip || 'anonymous';
         });
 
     // Bind methods for direct extraction
@@ -165,7 +173,13 @@ class FeatureFlagManager {
         };
       };
 
-      const flagsContext = this.forContext(buildContext());
+      // Lazily evaluate context so route-level auth middleware (e.g. jwt/auth) is reflected
+      const flagsContext = {
+        isEnabled: (key) => this.isEnabled(key, buildContext()),
+        getVariant: (key) => this.getVariant(key, buildContext()),
+        evaluate: (key) => this.evaluate(key, buildContext()),
+        all: () => this.getAllFlags(buildContext()),
+      };
       req.flags = flagsContext;
       req.hasFeature = (key, customCtx) => this.isEnabled(key, Object.assign(buildContext(), customCtx));
       req.getVariant = (key, customCtx) => this.getVariant(key, Object.assign(buildContext(), customCtx));

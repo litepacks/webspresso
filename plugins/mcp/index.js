@@ -172,7 +172,7 @@ function mcpPlugin(options = {}) {
         });
         serverInstance.registerTools(ormTools);
 
-        const { resources, templates } = createOrmResources({ db });
+        const { resources, templates } = createOrmResources({ db, models: oOpts.models });
         for (const r of resources) {
           serverInstance.registerResource(r);
         }

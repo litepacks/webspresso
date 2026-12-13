@@ -1283,35 +1283,57 @@ class AuthManager extends EventEmitter {
 
     // Claim jti BEFORE awaiting findUserById to prevent TOCTOU concurrent replay
     if (payload.jti) {
-      if (revocationStore && typeof revocationStore.has === 'function') {
-        const isRevoked = await revocationStore.has(payload.jti);
-        if (isRevoked) {
-          throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
-        }
-        if (rotate && typeof revocationStore.add === 'function') {
-          await revocationStore.add(payload.jti, expiresAtMs);
-        }
-      } else {
-        if (this._revokedRefreshJtis.has(payload.jti)) {
-          const expMs = this._revokedRefreshJtis.get(payload.jti);
-          if (expMs > now) {
-            throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
+      if (!this._pendingRefreshJtis) {
+        this._pendingRefreshJtis = new Set();
+      }
+      if (rotate && this._pendingRefreshJtis.has(payload.jti)) {
+        throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
+      }
+      if (rotate) {
+        this._pendingRefreshJtis.add(payload.jti);
+      }
+      try {
+        if (revocationStore && typeof revocationStore.has === 'function') {
+          if (rotate && typeof revocationStore.claim === 'function') {
+            const claimed = await revocationStore.claim(payload.jti, expiresAtMs);
+            if (!claimed) {
+              throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
+            }
+          } else {
+            const isRevoked = await revocationStore.has(payload.jti);
+            if (isRevoked) {
+              throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
+            }
+            if (rotate && typeof revocationStore.add === 'function') {
+              await revocationStore.add(payload.jti, expiresAtMs);
+            }
           }
-          this._revokedRefreshJtis.delete(payload.jti);
+        } else {
+          if (this._revokedRefreshJtis.has(payload.jti)) {
+            const expMs = this._revokedRefreshJtis.get(payload.jti);
+            if (expMs > now) {
+              throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
+            }
+            this._revokedRefreshJtis.delete(payload.jti);
+          }
+          if (rotate) {
+            // Prune expired entries and enforce bounded cap (LRU eviction) to prevent unbounded memory growth
+            if (this._revokedRefreshJtis.size >= 5000) {
+              for (const [k, expMs] of this._revokedRefreshJtis.entries()) {
+                if (expMs <= now) this._revokedRefreshJtis.delete(k);
+              }
+              while (this._revokedRefreshJtis.size >= 5000) {
+                const oldestKey = this._revokedRefreshJtis.keys().next().value;
+                if (oldestKey === undefined) break;
+                this._revokedRefreshJtis.delete(oldestKey);
+              }
+            }
+            this._revokedRefreshJtis.set(payload.jti, expiresAtMs);
+          }
         }
+      } finally {
         if (rotate) {
-          // Prune expired entries and enforce bounded cap (LRU eviction) to prevent unbounded memory growth
-          if (this._revokedRefreshJtis.size >= 5000) {
-            for (const [k, expMs] of this._revokedRefreshJtis.entries()) {
-              if (expMs <= now) this._revokedRefreshJtis.delete(k);
-            }
-            while (this._revokedRefreshJtis.size >= 5000) {
-              const oldestKey = this._revokedRefreshJtis.keys().next().value;
-              if (oldestKey === undefined) break;
-              this._revokedRefreshJtis.delete(oldestKey);
-            }
-          }
-          this._revokedRefreshJtis.set(payload.jti, expiresAtMs);
+          this._pendingRefreshJtis.delete(payload.jti);
         }
       }
     }

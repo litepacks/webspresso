@@ -441,13 +441,17 @@ class WebhookDispatcher extends EventEmitter {
       autoRetry = true,
     } = params;
 
+    const mergedHeaders = params.headers
+      ? { ...(endpoint.headers || {}), ...params.headers }
+      : endpoint.headers;
+
     const res = await sendWebhook({
       url: endpoint.url,
       event,
       payload,
       secret: endpoint.secret,
       deliveryId: String(deliveryId),
-      headers: endpoint.headers,
+      headers: mergedHeaders,
       timeoutMs: this.timeoutMs,
       wrapPayload: this.wrapPayload,
     });
