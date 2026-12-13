@@ -854,18 +854,22 @@ class AuthManager extends EventEmitter {
       return null;
     }
     
-    // Token valid, get user
+    // Atomically claim/delete token before rotating so concurrent requests cannot replay it
+    const deleted = await this.rememberTokens.delete(hashedToken);
+    if (deleted === 0 || deleted === false) {
+      res.clearCookie(this.config.rememberMe.cookieName);
+      return null;
+    }
+
+    // Token valid & claimed, get user
     const user = await this.findUserById(tokenRecord.user_id);
     
     if (!user) {
-      // User not found, delete token
-      await this.rememberTokens.delete(hashedToken);
       res.clearCookie(this.config.rememberMe.cookieName);
       return null;
     }
     
     // Rotate token for security
-    await this.rememberTokens.delete(hashedToken);
     await this.createRememberToken(user.id, res);
     
     return user;
@@ -977,6 +981,14 @@ class AuthManager extends EventEmitter {
     const hashed = await hashPassword(newPassword);
     await this.updateUser(verified.userId, { [this.passwordField]: hashed });
     await this.authTokens.deleteAllForUser(verified.userId, TOKEN_TYPES.PASSWORD_RESET);
+
+    // Revoke all active sessions and remember-me tokens after password reset
+    if (this.sessionManager && typeof this.revokeAllSessions === 'function') {
+      await this.revokeAllSessions(verified.userId);
+    }
+    if (this.rememberTokens && typeof this.rememberTokens.deleteAllForUser === 'function') {
+      await this.rememberTokens.deleteAllForUser(verified.userId);
+    }
 
     return { ok: true };
   }

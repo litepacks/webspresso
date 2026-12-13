@@ -190,7 +190,7 @@ function quickAuth(options) {
         return await db.knex('remember_tokens').where({ token }).first();
       },
       delete: async (token) => {
-        await db.knex('remember_tokens').where({ token }).delete();
+        return await db.knex('remember_tokens').where({ token }).delete();
       },
       deleteAllForUser: async (userId) => {
         await db.knex('remember_tokens').where({ user_id: userId }).delete();

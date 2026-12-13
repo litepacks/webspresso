@@ -130,13 +130,22 @@ function registerCommand(program) {
       const managedProcesses = [];
       let isCleaningUp = false;
 
+      const isPosix = process.platform !== 'win32';
       const cleanup = (code = 0) => {
         if (isCleaningUp) return;
         isCleaningUp = true;
         for (const p of managedProcesses) {
           try {
             if (p && !p.killed) {
-              p.kill('SIGTERM');
+              if (isPosix && p.pid) {
+                try {
+                  process.kill(-p.pid, 'SIGTERM');
+                } catch (_) {
+                  p.kill('SIGTERM');
+                }
+              } else {
+                p.kill('SIGTERM');
+              }
             }
           } catch (_) {}
         }
@@ -149,7 +158,8 @@ function registerCommand(program) {
       if (shouldWatchCss) {
         const cssWatch = spawn('npm', ['run', 'watch:css'], {
           stdio: 'inherit',
-          shell: true,
+          shell: !isPosix,
+          detached: isPosix,
         });
         managedProcesses.push(cssWatch);
         cssWatch.on('exit', () => cleanup(0));
@@ -158,15 +168,16 @@ function registerCommand(program) {
       if (shouldWatchJs) {
         const jsWatch = spawn('npm', ['run', 'watch:js'], {
           stdio: 'inherit',
-          shell: true,
+          shell: !isPosix,
+          detached: isPosix,
         });
         managedProcesses.push(jsWatch);
         jsWatch.on('exit', () => cleanup(0));
       }
 
-      const server = spawn('node', watchArgs, {
+      const server = spawn(process.execPath, watchArgs, {
         stdio: 'inherit',
-        shell: true,
+        detached: isPosix,
         env: { ...process.env, PORT: options.port, NODE_ENV: 'development' },
       });
       managedProcesses.push(server);

@@ -135,21 +135,39 @@ class FeatureFlagManager {
         const c = reqOrC;
         const next = resOrNext;
 
-        const context = {
-          user: c.get?.('user') || null,
-          distinctId: this.identify(c.req),
-          ip: c.req?.header ? (c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || '127.0.0.1') : '127.0.0.1',
-          path: c.req?.path || '/',
+        const buildHonoContext = () => {
+          const user = c.get?.('user') || c.req?.user || null;
+          const ip = c.req?.header
+            ? (c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || '127.0.0.1')
+            : '127.0.0.1';
+          const customId = this.identify ? this.identify({ ...c.req, user, ip }) : null;
+          const distinctId =
+            (customId && customId !== 'anonymous' ? customId : null) ||
+            user?.id ||
+            user?.email ||
+            undefined;
+          return {
+            user,
+            distinctId,
+            ip,
+            path: c.req?.path || '/',
+          };
         };
 
-        const flagsContext = this.forContext(context);
+        const lazyFlags = {
+          isEnabled: (key, customCtx) => this.isEnabled(key, Object.assign(buildHonoContext(), customCtx)),
+          getVariant: (key, customCtx) => this.getVariant(key, Object.assign(buildHonoContext(), customCtx)),
+          evaluate: (key, customCtx) => this.evaluate(key, Object.assign(buildHonoContext(), customCtx)),
+          getAll: (customCtx) => this.getAll(Object.assign(buildHonoContext(), customCtx)),
+        };
+
         if (typeof c.set === 'function') {
-          c.set('flags', flagsContext);
-          c.set('hasFeature', (key, customCtx) => this.isEnabled(key, Object.assign({}, context, customCtx)));
-          c.set('getVariant', (key, customCtx) => this.getVariant(key, Object.assign({}, context, customCtx)));
+          c.set('flags', lazyFlags);
+          c.set('hasFeature', (key, customCtx) => lazyFlags.isEnabled(key, customCtx));
+          c.set('getVariant', (key, customCtx) => lazyFlags.getVariant(key, customCtx));
         }
-        c.hasFeature = (key, customCtx) => this.isEnabled(key, Object.assign({}, context, customCtx));
-        c.getVariant = (key, customCtx) => this.getVariant(key, Object.assign({}, context, customCtx));
+        c.hasFeature = (key, customCtx) => lazyFlags.isEnabled(key, customCtx);
+        c.getVariant = (key, customCtx) => lazyFlags.getVariant(key, customCtx);
 
         return next();
       }

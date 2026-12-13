@@ -37,8 +37,13 @@ class TaskScheduler {
       this._handleJobSettled(job, err, null);
     };
 
+    this._onJobCancelled = (job) => {
+      this._handleJobSettled(job, null, null);
+    };
+
     this.queue.on('job:completed', this._onJobCompleted);
     this.queue.on('job:failed', this._onJobFailed);
+    this.queue.on('job:cancelled', this._onJobCancelled);
 
     if (options.autoStart !== false && queue.isRunning) {
       this.start();
@@ -289,6 +294,7 @@ class TaskScheduler {
     this.schedules.clear();
     this.queue.removeListener('job:completed', this._onJobCompleted);
     this.queue.removeListener('job:failed', this._onJobFailed);
+    this.queue.removeListener('job:cancelled', this._onJobCancelled);
   }
 
   /**

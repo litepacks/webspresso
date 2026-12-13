@@ -190,13 +190,13 @@ describe('Scopes', () => {
       expect(result.tenant_id).toBe(456);
     });
 
-    it('should not override existing tenant_id', () => {
+    it('should enforce context tenant_id over caller-supplied tenant_id', () => {
       const data = { name: 'Test', tenant_id: 789 };
       const context = { ...createScopeContext(), tenantId: 456 };
       
       const result = applyInsertTenant(data, context, modelWithTenant);
       
-      expect(result.tenant_id).toBe(789);
+      expect(result.tenant_id).toBe(456);
     });
 
     it('should return unchanged data without tenant context', () => {

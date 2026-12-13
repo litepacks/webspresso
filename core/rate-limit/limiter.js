@@ -34,7 +34,9 @@ class RateLimiter {
     this.windowMs = parseWindow(options.windowMs || options.window || 60000);
     this.store = options.store || new MemoryRateLimitStore();
     this.trustProxy = options.trustProxy === true;
-    this.keyGenerator = typeof options.keyGenerator === 'function' ? options.keyGenerator : extractClientIp;
+    this.keyGenerator = typeof options.keyGenerator === 'function'
+      ? options.keyGenerator
+      : (req) => extractClientIp(req, { trustProxy: this.trustProxy });
     this.skip = typeof options.skip === 'function' ? options.skip : (() => false);
     this.standardHeaders = options.standardHeaders !== false;
     this.legacyHeaders = Boolean(options.legacyHeaders);

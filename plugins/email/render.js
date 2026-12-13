@@ -30,15 +30,32 @@ function getNestedValue(data, keyPath) {
   return String(cur);
 }
 
+function escapeHtmlChars(val) {
+  return String(val)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /**
- * Replace {{key}} and {{a.b}} placeholders
+ * Replace {{key}} / {{{key}}} and {{a.b}} placeholders
  * @param {string} source
  * @param {Object} [data={}]
+ * @param {Object} [options={}]
+ * @param {boolean} [options.escapeHtml=false]
  * @returns {string}
  */
-function interpolate(source, data = {}) {
+function interpolate(source, data = {}, options = {}) {
   if (!source) return '';
-  return String(source).replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, key) => getNestedValue(data, key));
+  const shouldEscape = options && options.escapeHtml === true;
+  let out = String(source).replace(/\{\{\{\s*([\w.]+)\s*\}\}\}/g, (_, key) => getNestedValue(data, key));
+  out = out.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, key) => {
+    const val = getNestedValue(data, key);
+    return shouldEscape ? escapeHtmlChars(val) : val;
+  });
+  return out;
 }
 
 /**
@@ -133,13 +150,13 @@ async function renderSource(source, data = {}) {
   const normalized = normalizeSource(source);
 
   if (normalized.mjml) {
-    const interpolated = interpolate(normalized.mjml, data);
+    const interpolated = interpolate(normalized.mjml, data, { escapeHtml: true });
     const { html, errors } = await compileMjml(interpolated);
     return { html, errors };
   }
 
   if (normalized.html) {
-    return { html: interpolate(normalized.html, data) };
+    return { html: interpolate(normalized.html, data, { escapeHtml: true }) };
   }
 
   if (normalized.text) {

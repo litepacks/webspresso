@@ -1288,13 +1288,13 @@ describe('Coverage Boost: Auth Middleware Deep Branches', () => {
     expect(req1.user.name).toBe('Alice');
     expect(next1).toHaveBeenCalled();
 
-    // 2. Valid JWT but user not found -> fallback to payload
+    // 2. Valid JWT but user not found -> deleted user must not authenticate
     mockAuthManager.verifyJwt.mockReturnValueOnce({ id: 11, role: 'guest' });
     mockAuthManager.findUserById.mockResolvedValueOnce(null);
     const req2 = { headers: { Authorization: 'Bearer token-2' } };
     const next2 = vi.fn();
     await mw.authenticate(req2, {}, next2);
-    expect(req2.user.role).toBe('guest');
+    expect(req2.user).toBeNull();
 
     // 3. Valid JWT without id in payload
     mockAuthManager.verifyJwt.mockReturnValueOnce({ sub: 'service-acc' });

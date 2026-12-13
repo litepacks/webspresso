@@ -1527,18 +1527,18 @@ describe.sequential('Comprehensive Real-World Application: Express & Hono Runtim
       authToken = loginData.token;
     });
 
-    it('rejects registration with HTTP 422 ValidationError on Hono when schema fails', async () => {
+    it('rejects registration with HTTP 400 validation error on Hono when schema fails', async () => {
       const res = await honoAdapter.request('http://localhost/api/auth/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: 'invalid-email', password: '12' }),
       });
 
-      expect(res.status).toBe(422);
+      expect(res.status).toBe(400);
       const data = await res.json();
-      expect(data.error).toBe('ValidationError');
-      expect(data.status).toBe(422);
-      expect(data.issues).toBeDefined();
+      expect(data.error).toBe('Validation Error');
+      expect(Array.isArray(data.issues)).toBe(true);
+      expect(data.issues.length).toBeGreaterThan(0);
     });
 
     it('rejects unauthenticated requests on Hono with HTTP 401', async () => {

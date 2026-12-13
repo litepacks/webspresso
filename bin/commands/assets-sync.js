@@ -185,18 +185,11 @@ function registerCommand(program) {
         process.exit(1);
       }
 
-      console.log(`🚀 Uploading ${files.length} assets to ${provider.toUpperCase()} bucket "${bucket}"...`);
-
-      // Mock / direct upload loop
-      let uploadedCount = 0;
-      for (const file of files) {
-        const destKey = prefix ? `${prefix}/${file.relativePath}` : file.relativePath;
-        // In actual cloud environments, uses the corresponding cloud SDK or HTTP PUT
-        uploadedCount++;
-        console.log(`  ✓ [${uploadedCount}/${files.length}] ${file.relativePath} -> ${destKey}`);
-      }
-
-      console.log(`\n🎉 Successfully synced ${uploadedCount} assets to ${provider.toUpperCase()} (${bucket})!`);
+      console.error(
+        `❌ Direct cloud upload to ${provider.toUpperCase()} bucket "${bucket}" is not implemented in webspresso assets:sync.\n` +
+        `   Use --dry-run to inspect the asset manifest/Cache-Control plan, or sync "${options.dir || 'public'}" with your cloud CLI (e.g. aws s3 sync, gsutil rsync, or wrangler r2).`
+      );
+      process.exit(1);
     });
 }
 

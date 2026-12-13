@@ -524,6 +524,7 @@ function createMailPreviewHandlers({ mailer, basePath = '/_webspresso/mail-previ
         return res.status(404).send('<p>Message not found</p>');
       }
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Security-Policy', 'sandbox');
       const safeText = String(msg.text || 'No content')
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')

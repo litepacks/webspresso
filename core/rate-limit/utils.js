@@ -43,7 +43,7 @@ function parseWindow(window) {
  * @param {Object} req
  * @returns {string} client IP
  */
-function extractClientIp(req) {
+function extractClientIp(req, options = {}) {
   if (!req) return '127.0.0.1';
 
   // 1. Direct req.ip (populated by Express if trust proxy is enabled)
@@ -51,38 +51,43 @@ function extractClientIp(req) {
     return req.ip;
   }
 
-  const headers = req.headers || (req.header ? {
-    'cf-connecting-ip': req.header('cf-connecting-ip'),
-    'x-forwarded-for': req.header('x-forwarded-for'),
-    'x-real-ip': req.header('x-real-ip'),
-    'fastly-client-ip': req.header('fastly-client-ip'),
-  } : {});
+  const trustProxy = options.trustProxy !== undefined ? options.trustProxy === true : true;
 
-  // 2. Cloudflare Connecting IP
-  const cfIp = headers['cf-connecting-ip'];
-  if (cfIp && typeof cfIp === 'string') {
-    return cfIp.trim();
-  }
+  if (trustProxy) {
+    const headers = req.headers || (req.header ? {
+      'cf-connecting-ip': req.header('cf-connecting-ip'),
+      'x-forwarded-for': req.header('x-forwarded-for'),
+      'x-real-ip': req.header('x-real-ip'),
+      'fastly-client-ip': req.header('fastly-client-ip'),
+      'true-client-ip': req.header('true-client-ip'),
+    } : {});
 
-  // 3. Fastly / Akamai / True-Client-IP
-  const fastlyIp = headers['fastly-client-ip'] || headers['true-client-ip'];
-  if (fastlyIp && typeof fastlyIp === 'string') {
-    return fastlyIp.trim();
-  }
-
-  // 4. Standard X-Forwarded-For (take the first client IP in chain)
-  const forwardedFor = headers['x-forwarded-for'];
-  if (forwardedFor && typeof forwardedFor === 'string') {
-    const parts = forwardedFor.split(',');
-    if (parts.length > 0 && parts[0].trim()) {
-      return parts[0].trim();
+    // 2. Cloudflare Connecting IP
+    const cfIp = headers['cf-connecting-ip'];
+    if (cfIp && typeof cfIp === 'string') {
+      return cfIp.trim();
     }
-  }
 
-  // 5. X-Real-IP
-  const realIp = headers['x-real-ip'];
-  if (realIp && typeof realIp === 'string') {
-    return realIp.trim();
+    // 3. Fastly / Akamai / True-Client-IP
+    const fastlyIp = headers['fastly-client-ip'] || headers['true-client-ip'];
+    if (fastlyIp && typeof fastlyIp === 'string') {
+      return fastlyIp.trim();
+    }
+
+    // 4. Standard X-Forwarded-For (take the first client IP in chain)
+    const forwardedFor = headers['x-forwarded-for'];
+    if (forwardedFor && typeof forwardedFor === 'string') {
+      const parts = forwardedFor.split(',');
+      if (parts.length > 0 && parts[0].trim()) {
+        return parts[0].trim();
+      }
+    }
+
+    // 5. X-Real-IP
+    const realIp = headers['x-real-ip'];
+    if (realIp && typeof realIp === 'string') {
+      return realIp.trim();
+    }
   }
 
   // 6. Socket remote address

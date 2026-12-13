@@ -144,6 +144,9 @@ class SocketIoAdapter {
   }
 
   unsubscribe(identifier, params, subId, eventHandler) {
+    if (this.socket && eventHandler) {
+      this.socket.off(identifier, eventHandler);
+    }
     if (this._subscriptions.has(identifier)) {
       const subs = this._subscriptions.get(identifier);
       if (subId) subs.delete(subId);
@@ -151,9 +154,6 @@ class SocketIoAdapter {
         this._subscriptions.delete(identifier);
         if (this.socket) {
           this.socket.emit('unsubscribe', { identifier, params });
-          if (eventHandler) {
-            this.socket.off(identifier, eventHandler);
-          }
         }
       }
     }

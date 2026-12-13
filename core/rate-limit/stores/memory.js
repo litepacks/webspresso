@@ -124,7 +124,7 @@ class MemoryRateLimitStore {
    */
   sweep() {
     const now = Date.now();
-    const expiryMs = Math.min(3600000, Math.max(this._maxWindowMs * 2, 60000));
+    const expiryMs = Math.max(this._maxWindowMs * 2, 60000);
     for (const [key, timestamps] of this.hits.entries()) {
       if (timestamps.length === 0) {
         this.hits.delete(key);

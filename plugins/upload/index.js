@@ -194,12 +194,12 @@ function uploadPlugin(options = {}) {
           const isExecExt = Boolean(ext) && isExecutableUpload('', ext);
           const mimeInAllowlist = Boolean(mimeAllowlist && mimeAllowlist.includes(mime));
           const extInAllowlist = Boolean(extensionAllowlist && ext && extensionAllowlist.includes(ext));
-          // Allow executable upload only when the executable dimension(s) are explicitly allowlisted
-          // (never let a safe extension allowlist like ['png'] permit an executable MIME like text/html)
-          const explicitlyAllowed =
-            (isExecMime && isExecExt && (mimeInAllowlist || extInAllowlist)) ||
-            (isExecMime && !isExecExt && mimeInAllowlist) ||
-            (!isExecMime && isExecExt && extInAllowlist);
+          // Allow executable upload only when every executable dimension is explicitly permitted:
+          // - An executable MIME (e.g. text/html) MUST be explicitly present in mimeAllowlist
+          // - An executable extension (e.g. .svg/.html) MUST be in extensionAllowlist, or permitted via an allowlisted executable MIME when no extensionAllowlist is set
+          const execMimeOk = !isExecMime || mimeInAllowlist;
+          const execExtOk = !isExecExt || extInAllowlist || (mimeInAllowlist && !(extensionAllowlist && extensionAllowlist.length));
+          const explicitlyAllowed = execMimeOk && execExtOk;
           if (!allowExecutable && (isExecMime || isExecExt) && !explicitlyAllowed) {
             return res.status(415).json({ error: 'File type not allowed', message: 'File type not allowed' });
           }

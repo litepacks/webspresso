@@ -47,7 +47,7 @@ function getDefaultSecretManager(options = {}) {
  * @returns {Promise<any>}
  */
 async function resolveSecret(secretName, options = {}) {
-  const manager = getDefaultSecretManager(options);
+  const manager = getDefaultSecretManager();
   return manager.get(secretName, options);
 }
 

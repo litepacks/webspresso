@@ -374,7 +374,24 @@ async function applyInsertRls(data, context, model) {
  * @param {import('./types').ModelDefinition} model - Model definition
  */
 function checkUpdateRls(data, context, model) {
-  if (!model || !model.rls || !data || typeof data !== 'object') {
+  if (!model || !data || typeof data !== 'object') {
+    return;
+  }
+
+  // Always prevent cross-tenant reassignment when tenant scope is active
+  const scopedTenantCol = model.scopes && model.scopes.tenant;
+  if (
+    scopedTenantCol &&
+    context &&
+    context.tenantId !== undefined &&
+    data[scopedTenantCol] !== undefined &&
+    data[scopedTenantCol] !== context.tenantId
+  ) {
+    const { ForbiddenError } = require('../errors');
+    throw new ForbiddenError(`Cannot reassign ${scopedTenantCol} across tenants`);
+  }
+
+  if (!model.rls) {
     return;
   }
 
@@ -492,7 +509,7 @@ function applyInsertTenant(data, context, model) {
 
   return {
     ...data,
-    [tenantColumn]: data[tenantColumn] ?? context.tenantId,
+    [tenantColumn]: context.tenantId,
   };
 }
 

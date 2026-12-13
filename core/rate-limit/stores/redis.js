@@ -119,6 +119,13 @@ class RedisRateLimitStore {
       const bucket = Math.floor(now / windowMs);
       const bucketKey = `${redisKey}:${bucket}`;
       this._lastBucketKeys = this._lastBucketKeys || new Map();
+      const maxTracked = this.maxTrackedKeys || 10000;
+      if (this._lastBucketKeys.size >= maxTracked && !this._lastBucketKeys.has(redisKey)) {
+        const oldestKey = this._lastBucketKeys.keys().next().value;
+        if (oldestKey !== undefined) {
+          this._lastBucketKeys.delete(oldestKey);
+        }
+      }
       this._lastBucketKeys.set(redisKey, bucketKey);
       let count = 1;
       if (typeof this.client.incr === 'function') {

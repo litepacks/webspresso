@@ -405,7 +405,7 @@ async function createDirectory(baseDir, parentRelPath, name) {
  * @param {string} newName
  * @returns {Promise<{ success: boolean, oldPath: string, newPath: string, newName: string }>}
  */
-async function renameItem(baseDir, itemRelPath, newName) {
+async function renameItem(baseDir, itemRelPath, newName, options = {}) {
   const safeNewName = sanitizeName(newName);
   const oldFullPath = resolveSafePath(baseDir, itemRelPath);
   const parentDir = path.dirname(oldFullPath);
@@ -414,14 +414,36 @@ async function renameItem(baseDir, itemRelPath, newName) {
   // Security check
   resolveSafePath(baseDir, path.relative(baseDir, newFullPath));
 
+  let isFile = false;
   try {
     const oldStat = await fs.lstat(oldFullPath);
-    if (oldStat.isFile()) {
+    isFile = oldStat.isFile();
+    if (isFile) {
       validateSafeExtension(safeNewName);
+      const targetExt = path.extname(safeNewName).replace(/^\./, '').toLowerCase();
+      if (
+        Array.isArray(options.allowedExtensions) &&
+        options.allowedExtensions.length > 0 &&
+        (!targetExt || !options.allowedExtensions.map((e) => String(e).replace(/^\./, '').toLowerCase()).includes(targetExt))
+      ) {
+        throw new ValidationError(`File extension .${targetExt} is not allowed`);
+      }
     }
   } catch (e) {
     if (e instanceof ValidationError || e instanceof SecurityError) throw e;
     throw new NotFoundError(`File or folder not found: ${itemRelPath}`);
+  }
+
+  let sanitizedSvgBuf = null;
+  if (isFile) {
+    const targetExt = path.extname(safeNewName).replace(/^\./, '').toLowerCase();
+    const rawBuf = await fs.readFile(oldFullPath);
+    if (targetExt === 'svg' && options.sanitizeSvg !== false) {
+      sanitizedSvgBuf = sanitizeSvgContent(rawBuf);
+    }
+    if (options.validateMagicBytes !== false) {
+      validateMagicBytes(sanitizedSvgBuf || rawBuf, targetExt);
+    }
   }
 
   if (oldFullPath !== newFullPath) {
@@ -436,6 +458,9 @@ async function renameItem(baseDir, itemRelPath, newName) {
 
   try {
     await fs.rename(oldFullPath, newFullPath);
+    if (sanitizedSvgBuf) {
+      await fs.writeFile(newFullPath, sanitizedSvgBuf);
+    }
   } catch (err) {
     if (err.code === 'EEXIST') {
       throw new ValidationError(`An item named "${safeNewName}" already exists`);
@@ -800,7 +825,7 @@ async function saveEditedImage(baseDir, itemPath, data, options = {}) {
     validateMagicBytes(finalBuffer, finalExt);
   }
   if (options.maxTotalStorageBytes && options.maxTotalStorageBytes > 0) {
-    const currentUsage = await getStorageUsage(baseDir);
+    const currentUsage = await calculateStorageUsage(baseDir);
     let existingSize = 0;
     if (overwrite) {
       try {

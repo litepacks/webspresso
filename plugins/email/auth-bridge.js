@@ -151,8 +151,12 @@ function registerAuthEmailRoutes(options) {
   if (!authEmailsConfig?.registerRoutes) return;
 
   const prefix = authEmailsConfig.routePrefix || '/api/auth';
-  const guest = ctx.middlewares?.guest;
-  const authMw = ctx.middlewares?.auth;
+  const resolveMw = (mw, opts) => {
+    if (typeof mw !== 'function') return null;
+    return mw.length < 3 ? mw(opts) : mw;
+  };
+  const guest = resolveMw(ctx.middlewares?.guest);
+  const authMw = resolveMw(ctx.middlewares?.auth, { api: true });
 
   const base = stripTrailingSlash(authEmailsConfig.baseUrl || process.env.BASE_URL || 'http://localhost:7331');
 

@@ -140,16 +140,15 @@ function createAuthMiddleware(authManager) {
         req.token = token;
         req.jwtPayload = payload;
 
-        if (payload.id) {
+        if (payload.id && !options.stateless && typeof authManager.findUserById === 'function') {
           const user = await authManager.findUserById(payload.id);
-          const hasStore = Boolean(authManager.db || authManager.userRepository);
-          if (!user && hasStore && !options.stateless) {
+          if (!user) {
             return res.status(401).json({
               error: 'Unauthorized',
               message: 'User account no longer exists',
             });
           }
-          req.user = user || payload;
+          req.user = user;
         } else {
           req.user = payload;
         }

@@ -441,9 +441,13 @@ class WebhookDispatcher extends EventEmitter {
       autoRetry = true,
     } = params;
 
+    const parsedEndpointHeaders =
+      typeof endpoint.headers === 'string'
+        ? safeJsonParse(endpoint.headers, {})
+        : (endpoint.headers && typeof endpoint.headers === 'object' ? endpoint.headers : {});
     const mergedHeaders = params.headers
-      ? { ...(endpoint.headers || {}), ...params.headers }
-      : endpoint.headers;
+      ? { ...parsedEndpointHeaders, ...params.headers }
+      : parsedEndpointHeaders;
 
     const res = await sendWebhook({
       url: endpoint.url,

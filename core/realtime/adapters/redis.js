@@ -158,14 +158,20 @@ class RedisAdapter {
           if (typeof this.options.redis === 'function') {
             this.pubClient = await this.options.redis('pub');
             this.subClient = await this.options.redis('sub');
+            this._managedPubClient = true;
+            this._managedSubClient = true;
             this._managedClients = true;
           } else if (typeof this.options.redis.duplicate === 'function') {
             this.pubClient = this.options.redis;
             this.subClient = this.options.redis.duplicate();
+            this._managedPubClient = false;
+            this._managedSubClient = true;
             this._managedClients = true;
           } else {
             this.pubClient = this.options.redis;
             this.subClient = this.options.redis;
+            this._managedPubClient = false;
+            this._managedSubClient = false;
           }
         }
 
@@ -191,21 +197,40 @@ class RedisAdapter {
   }
 
   _wireSubClient() {
-    if (!this.subClient) return;
+    if (!this.subClient || this._subClientWired) return;
 
-    const messageHandler = (channel, rawMessage) => {
+    this._onSubMessage = (channel, rawMessage) => {
       this._handleIncomingRawMessage(channel, rawMessage);
+    };
+    this._onSubError = (err) => this._emit('error', err);
+    this._onSubClose = () => {
+      this._isOpen = false;
+      this._emit('close');
     };
 
     // Standard EventEmitter / ioredis style (subClient.on('message'))
     if (typeof this.subClient.on === 'function') {
-      this.subClient.on('message', messageHandler);
-      this.subClient.on('error', (err) => this._emit('error', err));
-      this.subClient.on('close', () => {
-        this._isOpen = false;
-        this._emit('close');
-      });
+      this.subClient.on('message', this._onSubMessage);
+      this.subClient.on('error', this._onSubError);
+      this.subClient.on('close', this._onSubClose);
+      this._subClientWired = true;
     }
+  }
+
+  _unwireSubClient() {
+    if (!this.subClient || !this._subClientWired) return;
+    const offFn =
+      typeof this.subClient.off === 'function'
+        ? this.subClient.off.bind(this.subClient)
+        : typeof this.subClient.removeListener === 'function'
+          ? this.subClient.removeListener.bind(this.subClient)
+          : null;
+    if (offFn) {
+      if (this._onSubMessage) offFn('message', this._onSubMessage);
+      if (this._onSubError) offFn('error', this._onSubError);
+      if (this._onSubClose) offFn('close', this._onSubClose);
+    }
+    this._subClientWired = false;
   }
 
   _handleIncomingRawMessage(channel, rawMessage) {
@@ -262,14 +287,14 @@ class RedisAdapter {
 
     this._channelSubscriptions.clear();
 
-    // Close clients if managed
-    if (this._managedClients) {
-      if (this.subClient && typeof this.subClient.quit === 'function') {
-        try { await this.subClient.quit(); } catch {}
-      }
-      if (this.pubClient && typeof this.pubClient.quit === 'function') {
-        try { await this.pubClient.quit(); } catch {}
-      }
+    this._unwireSubClient();
+
+    // Close only adapter-owned clients (never quit a caller-owned shared pubClient)
+    if (this._managedSubClient && this.subClient && typeof this.subClient.quit === 'function') {
+      try { await this.subClient.quit(); } catch {}
+    }
+    if (this._managedPubClient && this.pubClient && typeof this.pubClient.quit === 'function') {
+      try { await this.pubClient.quit(); } catch {}
     }
 
     this._emit('close');

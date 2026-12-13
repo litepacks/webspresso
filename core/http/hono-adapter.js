@@ -6,8 +6,10 @@
  * @module core/http/hono-adapter
  */
 
+const { z } = require('zod');
 const { HttpAdapter } = require('./adapter');
 const { executeApiPipeline, executePagePipeline } = require('./pipeline');
+const { resolveMiddlewares } = require('../../src/routing/middleware-resolver');
 
 /**
  * Parses cookies from cookie header
@@ -38,7 +40,7 @@ function parseCookies(cookieHeader) {
  * @param {import('hono').Context} c
  * @returns {Object}
  */
-function createHonoCompatReq(c) {
+function createHonoCompatReq(c, opts = {}) {
   if (c && c._webspressoReq) {
     return c._webspressoReq;
   }
@@ -79,7 +81,9 @@ function createHonoCompatReq(c) {
     auth: null,
     db: null,
     service: null,
-    ip: c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || '127.0.0.1',
+    ip: opts.trustProxy === true
+      ? (c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || '127.0.0.1')
+      : (c.env?.incoming?.socket?.remoteAddress || '127.0.0.1'),
     protocol: 'http',
     get(name) {
       return c.req.header(name) ?? null;
@@ -289,6 +293,7 @@ class HonoHttpAdapter extends HttpAdapter {
       honoInstance = new Hono();
     }
     super(honoInstance, options);
+    this.trustProxy = options.trustProxy === true;
   }
 
   use(...args) {
@@ -309,7 +314,7 @@ class HonoHttpAdapter extends HttpAdapter {
       if (h.length >= 3) {
         // Express-style middleware (req, res, next)
         this.app.use(path, async (c, next) => {
-          const req = createHonoCompatReq(c);
+          const req = createHonoCompatReq(c, { trustProxy: this.trustProxy });
           const res = createHonoCompatRes(c);
           let calledNext = false;
           await new Promise((resolve, reject) => {
@@ -359,7 +364,7 @@ class HonoHttpAdapter extends HttpAdapter {
     if (fnHandlers.length === 0) return this;
 
     const honoHandler = async (c) => {
-      const req = createHonoCompatReq(c);
+      const req = createHonoCompatReq(c, { trustProxy: this.trustProxy });
       const res = createHonoCompatRes(c);
 
       // Parse body if present
@@ -454,6 +459,21 @@ class HonoHttpAdapter extends HttpAdapter {
     return this;
   }
 
+  _resolveRouteMiddlewares(middlewareConfig, context, routePath) {
+    if (!middlewareConfig) return [];
+    const list = Array.isArray(middlewareConfig) ? middlewareConfig : [middlewareConfig];
+    const registry = (context && context.middlewares) || {};
+    for (const item of list) {
+      if (typeof item === 'string') {
+        const name = item.split(':')[0].trim();
+        if (!Object.prototype.hasOwnProperty.call(registry, name)) {
+          throw new Error(`Unknown middleware "${item}" for route "${routePath}"`);
+        }
+      }
+    }
+    return resolveMiddlewares(list, registry);
+  }
+
   /**
    * Register a defineApi endpoint on Hono using Webspresso's executeApiPipeline
    * @param {string} method - HTTP method
@@ -463,7 +483,10 @@ class HonoHttpAdapter extends HttpAdapter {
    */
   registerApi(method, path, apiDef, context = {}) {
     const handler = typeof apiDef === 'function' ? apiDef : (apiDef.handler || apiDef);
-    const compiledSchema = apiDef.schema ? apiDef.schema : null;
+    const compiledSchema = apiDef && apiDef.schema
+      ? (typeof apiDef.schema === 'function' ? apiDef.schema({ z }) : apiDef.schema)
+      : null;
+    const middlewares = this._resolveRouteMiddlewares(apiDef && apiDef.middleware, context, path);
     const descriptor = { path, method: method.toUpperCase(), file: 'virtual' };
 
     return this.route(method, path, async (req, res) => {
@@ -473,7 +496,7 @@ class HonoHttpAdapter extends HttpAdapter {
         apiDef,
         handlerFn: handler,
         compiledSchema,
-        middlewares: apiDef.middleware || [],
+        middlewares,
         req,
         res,
       });
@@ -488,12 +511,13 @@ class HonoHttpAdapter extends HttpAdapter {
    */
   registerPage(path, pageDef, context = {}) {
     const descriptor = { path, method: 'GET', file: 'virtual' };
+    const middlewares = this._resolveRouteMiddlewares(pageDef && pageDef.middleware, context, path);
     return this.route('get', path, async (req, res) => {
       return executePagePipeline({
         descriptor,
         context,
         pageDef,
-        middlewares: pageDef.middleware || [],
+        middlewares,
         req,
         res,
         nunjucks: context.nunjucks,
@@ -576,9 +600,26 @@ class HonoHttpAdapter extends HttpAdapter {
           if (typeof Readable.fromWeb === 'function') {
             await new Promise((resolve, reject) => {
               const nodeStream = Readable.fromWeb(webRes.body);
-              nodeStream.on('error', reject);
-              nodeRes.on('finish', resolve);
-              nodeRes.on('close', resolve);
+              let finished = false;
+              nodeStream.on('error', (streamErr) => {
+                if (!finished) {
+                  finished = true;
+                  reject(streamErr);
+                }
+              });
+              nodeRes.on('finish', () => {
+                finished = true;
+                resolve();
+              });
+              nodeRes.on('close', () => {
+                if (!finished) {
+                  finished = true;
+                  if (typeof nodeStream.destroy === 'function') {
+                    nodeStream.destroy();
+                  }
+                  resolve();
+                }
+              });
               nodeStream.pipe(nodeRes);
             });
             return;
@@ -588,8 +629,12 @@ class HonoHttpAdapter extends HttpAdapter {
         const resBuffer = await webRes.arrayBuffer();
         nodeRes.end(Buffer.from(resBuffer));
       } catch (err) {
-        nodeRes.statusCode = 500;
-        nodeRes.end('Internal Server Error');
+        if (!nodeRes.headersSent) {
+          nodeRes.statusCode = 500;
+          nodeRes.end('Internal Server Error');
+        } else if (!nodeRes.writableEnded) {
+          nodeRes.end();
+        }
       }
     });
 

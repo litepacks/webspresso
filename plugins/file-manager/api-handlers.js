@@ -131,7 +131,14 @@ function createFileManagerApiHandlers(options = {}) {
         if (!itemPath || !newName) {
           return res.status(400).json({ success: false, error: 'Path and newName are required' });
         }
-        const result = await core.renameItem(baseDir, itemPath, newName);
+        const hasRenameOpts = Boolean(allowedExtensions || options.security);
+        const result = hasRenameOpts
+          ? await core.renameItem(baseDir, itemPath, newName, {
+              allowedExtensions,
+              sanitizeSvg: options.security?.sanitizeSvg,
+              validateMagicBytes: options.security?.validateMagicBytes,
+            })
+          : await core.renameItem(baseDir, itemPath, newName);
         return res.json({ success: true, data: result });
       } catch (err) {
         const status = err.statusCode || err.status || 400;
@@ -317,7 +324,7 @@ function createFileManagerApiHandlers(options = {}) {
           return res.status(400).json({ success: false, error: `File extension .${targetExt} is not allowed` });
         }
         if (maxTotalStorageBytes && maxTotalStorageBytes > 0) {
-          const currentUsage = await core.getStorageUsage(baseDir);
+          const currentUsage = await core.calculateStorageUsage(baseDir);
           if (currentUsage + Buffer.byteLength(content, 'utf8') > maxTotalStorageBytes) {
             return res.status(507).json({ success: false, error: 'Storage quota exceeded for this instance' });
           }
