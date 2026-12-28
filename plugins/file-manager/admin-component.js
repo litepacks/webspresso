@@ -120,6 +120,24 @@ function generateFileManagerComponent(options = {}) {
   }
 
   function FileManagerView(isPickerMode, onSelectCallback, pickerAccept) {
+    function notifyFmError(msg) {
+      if (typeof window !== 'undefined' && window.notify && typeof window.notify.error === 'function') {
+        window.notify.error(msg);
+      } else if (typeof window !== 'undefined' && typeof window.notify === 'function') {
+        window.notify(msg, 'error');
+      } else if (typeof alert === 'function') {
+        alert(msg);
+      }
+    }
+    function notifyFmSuccess(msg) {
+      if (typeof window !== 'undefined' && window.notify && typeof window.notify.success === 'function') {
+        window.notify.success(msg);
+      } else if (typeof window !== 'undefined' && typeof window.notify === 'function') {
+        window.notify(msg, 'success');
+      } else if (typeof alert === 'function') {
+        alert(msg);
+      }
+    }
     var currentPath = '';
     var breadcrumbs = [{ name: 'Root', path: '' }];
     var items = [];
@@ -241,7 +259,7 @@ function generateFileManagerComponent(options = {}) {
         textEditorState.jsonError = null;
         updateTextStats();
       } catch (e) {
-        alert('Invalid JSON: ' + e.message);
+        notifyFmError('Invalid JSON: ' + e.message);
       }
     }
 
@@ -271,7 +289,7 @@ function generateFileManagerComponent(options = {}) {
       }).catch(function(err) {
         textEditorState.saving = false;
         textEditorState.saveStatus = '';
-        alert('Failed to save file: ' + (err.message || String(err)));
+        notifyFmError('Failed to save file: ' + (err.message || String(err)));
         if (typeof m !== 'undefined' && m.redraw) m.redraw();
       });
     }
@@ -339,7 +357,7 @@ function generateFileManagerComponent(options = {}) {
         loadDirectory();
       }).catch(function(err) {
         batchActionLoading = false;
-        alert('Failed to delete selected items: ' + (err.message || String(err)));
+        notifyFmError('Failed to delete selected items: ' + (err.message || String(err)));
         if (typeof m !== 'undefined' && m.redraw) m.redraw();
       });
     }
@@ -358,7 +376,7 @@ function generateFileManagerComponent(options = {}) {
         loadDirectory();
       }).catch(function(err) {
         batchActionLoading = false;
-        alert('Failed to move selected items: ' + (err.message || String(err)));
+        notifyFmError('Failed to move selected items: ' + (err.message || String(err)));
         if (typeof m !== 'undefined' && m.redraw) m.redraw();
       });
     }
@@ -406,7 +424,7 @@ function generateFileManagerComponent(options = {}) {
         inputFolderValue = '';
         loadDirectory();
       }).catch(function(err) {
-        alert('Failed to create folder: ' + (err.message || String(err)));
+        notifyFmError('Failed to create folder: ' + (err.message || String(err)));
       });
     }
 
@@ -418,7 +436,7 @@ function generateFileManagerComponent(options = {}) {
         selectedItem = null;
         loadDirectory();
       }).catch(function(err) {
-        alert('Failed to rename: ' + (err.message || String(err)));
+        notifyFmError('Failed to rename: ' + (err.message || String(err)));
       });
     }
 
@@ -429,7 +447,7 @@ function generateFileManagerComponent(options = {}) {
         selectedItem = null;
         loadDirectory();
       }).catch(function(err) {
-        alert('Silinemedi: ' + (err.message || String(err)));
+        notifyFmError('Silinemedi: ' + (err.message || String(err)));
       });
     }
 
@@ -490,11 +508,11 @@ function generateFileManagerComponent(options = {}) {
             }, 4000);
             loadDirectory();
           } else {
-            alert('Upload error: ' + (res.error || ('HTTP ' + xhr.status)));
+            notifyFmError('Upload error: ' + (res.error || ('HTTP ' + xhr.status)));
             if (typeof m !== 'undefined' && m.redraw) m.redraw();
           }
         } catch (e) {
-          alert('Upload failed: ' + (e.message || String(e)));
+          notifyFmError('Upload failed: ' + (e.message || String(e)));
           if (typeof m !== 'undefined' && m.redraw) m.redraw();
         }
       };
@@ -503,7 +521,7 @@ function generateFileManagerComponent(options = {}) {
         activeXhr = null;
         uploading = false;
         uploadProgress = 0;
-        alert('Network error while uploading');
+        notifyFmError('Network error while uploading');
         if (typeof m !== 'undefined' && m.redraw) m.redraw();
       };
 
@@ -865,7 +883,7 @@ function generateFileManagerComponent(options = {}) {
         if (typeof m !== 'undefined' && m.redraw) m.redraw();
       };
       img.onerror = function() {
-        alert('Could not load image for editing.');
+        notifyFmError('Could not load image for editing.');
         editMode = false;
         if (typeof m !== 'undefined' && m.redraw) m.redraw();
       };
@@ -948,20 +966,20 @@ function generateFileManagerComponent(options = {}) {
           }).catch(function(err) {
             editorState.saving = false;
             editorState.saveStatus = '';
-            alert('Failed to save image: ' + (err.message || String(err)));
+            notifyFmError('Failed to save image: ' + (err.message || String(err)));
             if (typeof m !== 'undefined' && m.redraw) m.redraw();
           });
         } catch (e) {
           editorState.saving = false;
           editorState.saveStatus = '';
-          alert('Canvas processing error: ' + (e.message || String(e)));
+          notifyFmError('Canvas processing error: ' + (e.message || String(e)));
           if (typeof m !== 'undefined' && m.redraw) m.redraw();
         }
       };
       img.onerror = function() {
         editorState.saving = false;
         editorState.saveStatus = '';
-        alert('Could not reload image for canvas export.');
+        notifyFmError('Could not reload image for canvas export.');
         if (typeof m !== 'undefined' && m.redraw) m.redraw();
       };
       img.src = selectedItem.publicUrl + (selectedItem.publicUrl.indexOf('?') === -1 ? '?t=' : '&t=') + Date.now();
@@ -1206,7 +1224,7 @@ function generateFileManagerComponent(options = {}) {
           ]) : null,
 
           // Main Content / Drop Zone
-          m('div.min-h-[420px].relative', {
+          m('div.min-h-[420px].admin-scroll-isolate', {
             ondragenter: function(e) {
               e.preventDefault();
               e.stopPropagation();
@@ -1406,7 +1424,7 @@ function generateFileManagerComponent(options = {}) {
                         onclick: function(e) {
                           e.stopPropagation();
                           copyToClipboard(item.publicUrl);
-                          alert('URL copied: ' + item.publicUrl);
+                          notifyFmSuccess('URL copied: ' + item.publicUrl);
                         }
                       }, 'URL') : null,
                       m('button.text-gray-600.dark:text-slate-400.hover:text-gray-900', {
@@ -1432,7 +1450,8 @@ function generateFileManagerComponent(options = {}) {
           ]),
 
           // STICKY FLOATING BULK ACTION BAR
-          getSelectedPathsList().length > 0 ? m('div.fixed.bottom-6.left-1/2.-translate-x-1/2.z-50.bg-slate-900/95.dark:bg-slate-800/95.text-white.px-5.py-3.rounded-2xl.shadow-2xl.backdrop-blur-md.border.border-slate-700.flex.items-center.gap-4.animate-in.fade-in', [
+          getSelectedPathsList().length > 0 ? m('div.fixed.bottom-6.left-0.lg:left-64.right-0.z-admin-bulk-bar.flex.justify-center.px-4.pointer-events-none', [
+            m('div.pointer-events-auto.bg-slate-900/95.dark:bg-slate-800/95.text-white.px-5.py-3.rounded-2xl.shadow-2xl.backdrop-blur-md.border.border-slate-700.flex.items-center.gap-4.animate-in.fade-in', [
             m('div.flex.items-center.gap-2.border-r.border-slate-700.pr-4', [
               m('span.w-2.h-2.rounded-full.bg-indigo-400.animate-ping'),
               m('span.text-xs.font-semibold', getSelectedPathsList().length + ' selected')
@@ -1473,11 +1492,12 @@ function generateFileManagerComponent(options = {}) {
                 onclick: clearSelection
               }, '✕')
             ])
+            ])
           ]) : null,
 
           // MODALS
           // 1. New Folder Modal
-          modalState === 'newFolder' ? m('div.fixed.inset-0.bg-black/50.flex.items-center.justify-center.z-50.p-4', [
+          modalState === 'newFolder' ? m('div.fixed.inset-0.bg-black/50.flex.items-center.justify-center.z-admin-modal.p-4', [
             m('div.bg-white.dark:bg-slate-800.rounded-xl.shadow-xl.max-w-md.w-full.p-6.space-y-4', [
               m('h3.text-base.font-bold.text-gray-900.dark:text-slate-100', 'Create New Folder'),
               m('input.w-full.px-3.py-2.border.border-gray-300.dark:border-slate-600.rounded-lg.bg-white.dark:bg-slate-900.text-sm', {
@@ -1499,7 +1519,7 @@ function generateFileManagerComponent(options = {}) {
           ]) : null,
 
           // 2. Rename Modal
-          modalState === 'rename' && selectedItem ? m('div.fixed.inset-0.bg-black/50.flex.items-center.justify-center.z-50.p-4', [
+          modalState === 'rename' && selectedItem ? m('div.fixed.inset-0.bg-black/50.flex.items-center.justify-center.z-admin-modal.p-4', [
             m('div.bg-white.dark:bg-slate-800.rounded-xl.shadow-xl.max-w-md.w-full.p-6.space-y-4', [
               m('h3.text-base.font-bold.text-gray-900.dark:text-slate-100', 'Rename'),
               m('input.w-full.px-3.py-2.border.border-gray-300.dark:border-slate-600.rounded-lg.bg-white.dark:bg-slate-900.text-sm', {
@@ -1520,7 +1540,7 @@ function generateFileManagerComponent(options = {}) {
           ]) : null,
 
           // 3. Delete Confirmation Modal
-          modalState === 'delete' && selectedItem ? m('div.fixed.inset-0.bg-black/50.flex.items-center.justify-center.z-50.p-4', [
+          modalState === 'delete' && selectedItem ? m('div.fixed.inset-0.bg-black/50.flex.items-center.justify-center.z-admin-confirm-modal.p-4', [
             m('div.bg-white.dark:bg-slate-800.rounded-xl.shadow-xl.max-w-md.w-full.p-6.space-y-4', [
               m('h3.text-base.font-bold.text-red-600.dark:text-red-400', 'Confirm Delete'),
               m('p.text-sm.text-gray-600.dark:text-slate-300', [
@@ -1539,7 +1559,7 @@ function generateFileManagerComponent(options = {}) {
           ]) : null,
 
           // 4. Preview Modal
-          modalState === 'preview' && selectedItem && !editMode ? m('div.fixed.inset-0.bg-black/60.flex.items-center.justify-center.z-50.p-4.backdrop-blur-sm', {
+          modalState === 'preview' && selectedItem && !editMode ? m('div.fixed.inset-0.bg-black/60.flex.items-center.justify-center.z-admin-modal.p-4.backdrop-blur-sm', {
             onclick: function() { modalState = null; }
           }, [
             m('div.bg-white.dark:bg-slate-800.rounded-2xl.shadow-2xl.w-full.max-w-3xl.max-h-[85vh].flex.flex-col.overflow-hidden.border.border-gray-200.dark:border-slate-700.transition-all', {
@@ -1630,7 +1650,7 @@ function generateFileManagerComponent(options = {}) {
                   m('button.px-3.5.py-1.5.bg-indigo-600.text-white.rounded-lg.font-medium.hover:bg-indigo-700.transition', {
                     onclick: function() {
                       copyToClipboard(selectedItem.publicUrl);
-                      alert('URL copied to clipboard!');
+                      notifyFmSuccess('URL copied to clipboard!');
                     }
                   }, 'Copy URL'),
                   isPickerMode && onSelectCallback ? m('button.px-3.5.py-1.5.bg-emerald-600.text-white.rounded-lg.font-medium.hover:bg-emerald-700.transition', {
@@ -1645,7 +1665,7 @@ function generateFileManagerComponent(options = {}) {
           ]) : null,
 
           // 5. Image Editor Modal
-          editMode && selectedItem ? m('div.fixed.inset-0.bg-black/75.flex.items-center.justify-center.z-50.p-4.backdrop-blur-sm', {
+          editMode && selectedItem ? m('div.fixed.inset-0.bg-black/75.flex.items-center.justify-center.z-admin-modal.p-4.backdrop-blur-sm', {
             onclick: function() { if (!editorState.saving) editMode = false; }
           }, [
             m('div.bg-white.dark:bg-slate-800.rounded-2xl.shadow-2xl.w-full.max-w-5xl.max-h-[90vh].flex.flex-col.overflow-hidden.border.border-gray-200.dark:border-slate-700', {
@@ -1813,7 +1833,7 @@ function generateFileManagerComponent(options = {}) {
           ]) : null,
 
           // 6. Text / Code Editor Modal
-          textEditMode && textEditorState.file ? m('div.fixed.inset-0.bg-black/75.flex.items-center.justify-center.z-50.p-4.backdrop-blur-sm', {
+          textEditMode && textEditorState.file ? m('div.fixed.inset-0.bg-black/75.flex.items-center.justify-center.z-admin-modal.p-4.backdrop-blur-sm', {
             onclick: function() {
               if (textEditorState.saving) return;
               if (textEditorState.content !== textEditorState.initialContent) {
@@ -1964,7 +1984,7 @@ function generateFileManagerComponent(options = {}) {
           ]) : null,
 
           // KEYBOARD SHORTCUTS CHEATSHEET MODAL
-          showShortcutsModal ? m('div.fixed.inset-0.bg-black/60.flex.items-center.justify-center.z-50.p-4.backdrop-blur-sm', {
+          showShortcutsModal ? m('div.fixed.inset-0.bg-black/60.flex.items-center.justify-center.z-admin-modal.p-4.backdrop-blur-sm', {
             onclick: function() { showShortcutsModal = false; }
           }, [
             m('div.bg-white.dark:bg-slate-900.rounded-2xl.shadow-2xl.w-full.max-w-xl.overflow-hidden.border.border-gray-200.dark:border-slate-800.transition-all', {
@@ -2072,7 +2092,7 @@ function generateFileManagerComponent(options = {}) {
 
     var PickerModalComponent = {
       view: function() {
-        return m('div.fixed.inset-0.bg-black/60.flex.items-center.justify-center.z-[9999].p-4.backdrop-blur-sm', {
+        return m('div.fixed.inset-0.bg-black/60.flex.items-center.justify-center.z-admin-picker-modal.p-4.backdrop-blur-sm', {
           onclick: function(e) {
             if (e.target === e.currentTarget) cleanup();
           }

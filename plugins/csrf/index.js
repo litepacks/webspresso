@@ -68,6 +68,17 @@ function csrfToken() {
   return '';
 }
 
+const VALID_CSRF_TOKEN_RE = /^[A-Za-z0-9._-]{8,128}$/;
+
+function escapeHtmlAttr(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 /**
  * Nunjucks Helper: Get hidden input HTML element with CSRF token
  * @returns {nunjucks.runtime.SafeString}
@@ -76,7 +87,7 @@ function csrfInput() {
   const token = csrfToken();
   if (!token) return '';
   return new nunjucks.runtime.SafeString(
-    `<input type="hidden" name="_csrf" value="${token}">`
+    `<input type="hidden" name="_csrf" value="${escapeHtmlAttr(token)}">`
   );
 }
 
@@ -147,7 +158,10 @@ function csrfPlugin(options = {}) {
       // 1. Retrieve or generate secret token
       let csrfTokenValue;
       if (useCookie) {
-        csrfTokenValue = cookieOptions.signed ? req.signedCookies?.[cookieKey] : req.cookies?.[cookieKey];
+        const rawCookieToken = cookieOptions.signed ? req.signedCookies?.[cookieKey] : req.cookies?.[cookieKey];
+        csrfTokenValue = (typeof rawCookieToken === 'string' && VALID_CSRF_TOKEN_RE.test(rawCookieToken))
+          ? rawCookieToken
+          : null;
         if (!csrfTokenValue) {
           csrfTokenValue = randomToken(32, 'hex');
           const isHttps = req.secure || req.headers?.['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production' || process.env.COOKIE_SECURE === 'true';

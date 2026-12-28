@@ -390,7 +390,12 @@ describe('core/forms/flash.js edge cases and branches', () => {
     const next = createMockSpyNext();
     middleware(req, res, next);
 
-    expect(res.clearCookie).toHaveBeenCalledWith('__custom_flash', { path: '/' });
+    expect(res.clearCookie).toHaveBeenCalledWith('__custom_flash', {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: false,
+    });
     expect(req.flash('welcome')).toBe('hello');
 
     // Setting outgoing flash on cookie mode

@@ -1741,6 +1741,11 @@ All enhancements below are **opt-in** and extend the existing controller, form, 
     - Share selected controller state keys (`defineController({ sync: { keys: ['theme'], channel: 'prefs' } })`), propagate fragment invalidations across open tabs over `BroadcastChannel` (with `storage` fallback), and send custom tab messages via `ctx.broadcast()` / `ctx.onBroadcast()`.
 13. **Dev-Only Client Logger (`ctx.log`, `runtime.log`)**:
     - Log structured messages to both the browser console and the DevTools **Logs** tab with automatic sensitive-key redaction; tree-shaken to `NOOP_LOGGER` in production builds.
+14. **Scoped Client i18n & Fragment Locale Propagation (`fsy.clientI18n`, `definePage({ clientI18n })`, `ctx.t`, `runtime.setLocale`)**:
+    - Hydrate only explicitly allowlisted translation namespaces/keys into `<script type="application/json" id="__webspresso_i18n__">` via `{{ fsy.clientI18n({ allow: ['common', 'cart'] }) }}` or `definePage({ clientI18n: { allow: ['common', 'cart'] } })`. Wildcards (`'*'`) and `allowAll` are rejected, segment boundaries are enforced (`admin` never matches `admin_secret`), fallback translations are pre-merged, and output is escaped via `escapeJsonForHtml`.
+    - Controllers and Client Services expose `ctx.t` (single-pass `{{param}}` interpolation, `Intl.PluralRules` via `t.plural()`, `t.number()`, `t.currency()`, `t.date()`, `t.relativeTime()`, `t.has()`) and reactive `ctx.locale`.
+    - Calling `await runtime.setLocale('tr', { messages, refreshFragments: true })` validates BCP-47, reactively updates `computed`/`effect`/`watch`, sends `X-Webspresso-Locale` on fragment and API requests, and preserves cache isolation via `Vary: Accept-Language, X-Webspresso-Locale`. Lite (`webspresso/client/lite`) remains `+0 B` unless `webspresso/client/i18n` is explicitly passed via `options.i18n`.
+
 
 
 

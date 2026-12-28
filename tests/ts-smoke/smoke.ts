@@ -34,8 +34,12 @@ import {
   type WebspressoApplication,
   defineController,
   defineClientService,
+  definePage,
   bootClient,
   createClientRuntime,
+  createClientI18n,
+  type ClientTranslator,
+  type I18nDotPaths,
   type InferClientService,
   type InferClientServicesMap,
 } from '../..';
@@ -440,4 +444,60 @@ const controllerWithTypedServices = defineController<
   },
 });
 void controllerWithTypedServices;
+
+// 6. Client i18n TypeScript Contracts
+interface DemoI18nMessages {
+  common: { save: string; cancel: string };
+  cart: { items: { one: string; other: string } };
+}
+type DemoPaths = I18nDotPaths<DemoI18nMessages>;
+const _validPath: DemoPaths = 'common.save';
+void _validPath;
+
+const i18nStore = createClientI18n<DemoI18nMessages>({
+  locale: 'en',
+  defaultLocale: 'en',
+  messages: { common: { save: 'Save', cancel: 'Cancel' } },
+});
+const _tr: ClientTranslator<DemoI18nMessages> = i18nStore.t;
+const _savedLabel: string = _tr('common.save');
+const _pluralLabel: string = _tr.plural('cart.items', 2);
+const _formattedPrice: string = _tr.currency(19.99, 'USD');
+const _hasSave: boolean = _tr.has('common.save');
+void _savedLabel;
+void _pluralLabel;
+void _formattedPrice;
+void _hasSave;
+
+const i18nPage = definePage({
+  clientI18n: { allow: ['common', 'cart'], keys: ['nav.home'] },
+  load: () => ({ ok: true }),
+});
+void i18nPage;
+
+async function verifyClientI18nRuntime() {
+  const res = await typedRuntime.setLocale('tr', {
+    messages: { common: { save: 'Kaydet' } },
+    refreshFragments: true,
+  });
+  const _loc: string = res.locale;
+  const _curLoc: string = typedRuntime.locale;
+  const _label: string = typedRuntime.t('common.save');
+  void _loc;
+  void _curLoc;
+  void _label;
+}
+void verifyClientI18nRuntime;
+
+const i18nController = defineController({
+  state: () => ({ count: 1 }),
+  connect({ t, locale }) {
+    const _loc: string = locale;
+    const _txt: string = t ? t('common.save') : '';
+    void _loc;
+    void _txt;
+  },
+});
+void i18nController;
+
 

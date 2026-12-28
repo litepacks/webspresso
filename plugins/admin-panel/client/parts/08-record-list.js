@@ -407,7 +407,7 @@ var DataExchangeImportModal = {
     if (!dataExchangeState.importOpen) return null;
     const modelLabel = dataExchangeState.modelMeta?.label || dataExchangeState.modelName;
 
-    return m('div.fixed.inset-0.z-50.flex.items-center.justify-center.p-4', [
+    return m('div.fixed.inset-0.z-admin-modal.flex.items-center.justify-center.p-4', [
       m('div.fixed.inset-0.bg-black/60.backdrop-blur-sm', {
         onclick: function() {
           if (!dataExchangeState.loading) dataExchangeState.importOpen = false;
@@ -769,7 +769,7 @@ var DataExchangeExportModal = {
     const modelLabel = dataExchangeState.modelMeta?.label || dataExchangeState.modelName;
     const cols = Object.keys(dataExchangeState.exportColumns);
 
-    return m('div.fixed.inset-0.z-50.flex.items-center.justify-center.p-4', [
+    return m('div.fixed.inset-0.z-admin-modal.flex.items-center.justify-center.p-4', [
       m('div.fixed.inset-0.bg-black/60.backdrop-blur-sm', {
         onclick: function() {
           if (!dataExchangeState.exportLoading) dataExchangeState.exportOpen = false;
@@ -1085,9 +1085,9 @@ const RecordList = {
               m('h3.text-lg.font-medium.text-gray-900 dark:text-slate-100.mb-1', 'No records found'),
               m('p.text-gray-500', activeFilterCount > 0 ? 'Try adjusting your filters' : 'Get started by creating your first record'),
             ])
-          : m('.bg-white dark:bg-slate-800.rounded-lg.shadow-sm.border.border-gray-200 dark:border-slate-600.overflow-hidden', [
+          : m('.bg-white dark:bg-slate-800.rounded-lg.shadow-sm.border.border-gray-200 dark:border-slate-600', [
             // Bulk Actions Toolbar (shown when items selected)
-            (state.selectedRecords && state.selectedRecords.size > 0) || state.selectAllMode ? m('.bg-indigo-50.dark:bg-indigo-950/40.border-b.border-indigo-100.dark:border-indigo-900/50.px-4.py-3.flex.flex-col.sm:flex-row.sm:items-center.sm:justify-between.gap-3', [
+            (state.selectedRecords && state.selectedRecords.size > 0) || state.selectAllMode ? m('.bg-indigo-50.dark:bg-indigo-950/40.border-b.border-indigo-100.dark:border-indigo-900/50.rounded-t-lg.px-4.py-3.flex.flex-col.sm:flex-row.sm:items-center.sm:justify-between.gap-3', [
               m('.flex.flex-wrap.items-center.gap-2', [
                 m('span.text-sm.text-indigo-700.dark:text-indigo-300.font-medium', 
                   state.selectAllMode 
@@ -1288,13 +1288,13 @@ const RecordList = {
               ]),
             ]) : null,
             // Table container with sticky header, fixed columns, and overflow scroll
-            m('.overflow-auto.max-h-[calc(100vh-380px)]', { style: 'position: relative;' }, [
+            m('.admin-scroll-isolate.overflow-auto.max-h-[calc(100vh-380px)]', [
               m('table.w-full.border-collapse', { style: 'min-width: 100%;' }, [
                 // Sticky header
-                m('thead.bg-gray-50.dark:bg-slate-900', { style: 'position: sticky; top: 0; z-index: 20;' }, [
+                m('thead.bg-gray-50.dark:bg-slate-900.admin-sticky-thead', [
                   m('tr', [
                     // Checkbox column header (sticky left on md+, box-shadow on right)
-                    m('th.px-4.py-3.text-left.bg-gray-50.dark:bg-slate-900.border-b.border-gray-200.dark:border-slate-700.admin-table-sticky-check', { style: 'width: 40px;' }, [
+                    m('th.px-4.py-3.text-left.bg-gray-50.dark:bg-slate-900.border-b.border-gray-200.dark:border-slate-700.admin-table-sticky-check', { style: 'width: 48px;' }, [
                       m('input[type=checkbox].rounded.border-gray-300 dark:border-slate-600.text-indigo-600.focus:ring-indigo-500', {
                         checked: state.records.length > 0 && state.selectedRecords && state.selectedRecords.size === state.records.length,
                         indeterminate: state.selectedRecords && state.selectedRecords.size > 0 && state.selectedRecords.size < state.records.length,

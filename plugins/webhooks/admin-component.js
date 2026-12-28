@@ -529,7 +529,7 @@ function generateWebhooksComponent(options = {}) {
 
         return m('div.space-y-6', [
           // Toast Notification
-          successToast ? m('div.fixed.bottom-5.right-5.z-50.px-4.py-2.5.rounded-xl.bg-emerald-600.text-white.text-sm.font-medium.shadow-xl.flex.items-center.gap-2.animate-fade-in', [
+          successToast ? m('div.fixed.bottom-5.right-5.z-admin-toast.px-4.py-2.5.rounded-xl.bg-emerald-600.text-white.text-sm.font-medium.shadow-xl.flex.items-center.gap-2.animate-fade-in', [
             m('span', '✓'),
             m('span', successToast),
           ]) : null,
@@ -870,7 +870,7 @@ function generateWebhooksComponent(options = {}) {
           ]) : null,
 
           // MODAL 1: INTERACTIVE PAYLOAD & PING TESTER
-          showTestModal && testEndpointTarget ? m('div.fixed.inset-0.z-50.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-sm', [
+          showTestModal && testEndpointTarget ? m('div.fixed.inset-0.z-admin-modal.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-sm', [
             m('div.bg-white.dark:bg-slate-800.rounded-2xl.border.border-gray-200.dark:border-slate-700.shadow-2xl.w-full.max-w-2xl.max-h-[92vh].flex.flex-col.overflow-hidden', [
               m('div.p-5.border-b.border-gray-200.dark:border-slate-700.flex.items-center.justify-between', [
                 m('div', [
@@ -964,7 +964,7 @@ function generateWebhooksComponent(options = {}) {
           ]) : null,
 
           // MODAL 2: CREATE / EDIT ENDPOINT
-          showEndpointModal ? m('div.fixed.inset-0.z-50.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-sm', [
+          showEndpointModal ? m('div.fixed.inset-0.z-admin-modal.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-sm', [
             m('div.bg-white.dark:bg-slate-800.rounded-2xl.border.border-gray-200.dark:border-slate-700.shadow-2xl.w-full.max-w-lg.p-6.space-y-4', [
               m('div.flex.items-center.justify-between', [
                 m('h3.text-lg.font-bold.text-gray-900.dark:text-white', editingEndpoint ? 'Edit Webhook Endpoint' : 'New Webhook Endpoint'),
@@ -1039,7 +1039,7 @@ function generateWebhooksComponent(options = {}) {
           ]) : null,
 
           // MODAL 3: DELIVERY DETAILS & REPLAY
-          activeDeliveryModal ? m('div.fixed.inset-0.z-50.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-sm', [
+          activeDeliveryModal ? m('div.fixed.inset-0.z-admin-modal.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-sm', [
             m('div.bg-white.dark:bg-slate-800.rounded-2xl.border.border-gray-200.dark:border-slate-700.shadow-2xl.w-full.max-w-2xl.max-h-[92vh].flex.flex-col.overflow-hidden', [
               m('div.p-5.border-b.border-gray-200.dark:border-slate-700.flex.items-center.justify-between', [
                 m('div', [

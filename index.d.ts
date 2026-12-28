@@ -5025,6 +5025,8 @@ export interface DefinePageOptions<TData = any, TParams = Record<string, string>
   layout?: string | boolean;
   hooks?: Record<string, unknown>;
   meta?: Record<string, unknown>;
+  /** Opt-in positive dot-segment allowlist of i18n namespaces/keys hydrated into `<script type="application/json" id="__webspresso_i18n__">`. */
+  clientI18n?: ClientI18nAllowOptions;
   [key: string]: unknown;
 }
 
@@ -6769,6 +6771,8 @@ export interface ClientServiceContext<TServices = AppClientServices> {
   readonly signal: AbortSignal;
   readonly root: Document | HTMLElement | null;
   readonly runtime: ClientRuntime<TServices> | null;
+  readonly t: ClientTranslator | null;
+  readonly locale: string;
   readonly services: ClientServicesRegistry<TServices>;
   readonly host: ClientServiceHostHelper;
   mountHost(keyOrOptions?: string | ClientServiceMountHostOptions, options?: ClientServiceMountHostOptions): ClientServiceHostHandle;
@@ -7133,6 +7137,10 @@ export interface ControllerContext<
   readonly context: Readonly<Record<string, any>>;
   /** Safely read a dot-path value from the injected client context. */
   inject<T = any>(key: string, fallback?: T): T;
+  /** Reactive client translator hydrated via `fsy.clientI18n()` / `definePage({ clientI18n })`. */
+  readonly t: ClientTranslator | null;
+  /** Active reactive BCP-47 locale (re-triggers `computed`/`effect`/`watch` on `runtime.setLocale()`). */
+  readonly locale: string;
   readonly instanceId: string;
   readonly name: string;
   readonly state: TState;
@@ -7468,6 +7476,8 @@ export interface ClientRuntimeOptions<TServices extends Record<string, any> = Ap
   realtimeOptions?: { event?: string; mapPayload?: (payload: any) => string | string[]; onError?: (err: unknown) => void };
   controllers?: Record<string, any>;
   services?: TServices;
+  i18n?: ClientI18nOptions | ClientI18nStore;
+  getLocale?: () => string | null | undefined;
   [key: string]: unknown;
 }
 
@@ -7478,6 +7488,10 @@ export interface ClientRuntime<TServices = AppClientServices> {
   readonly controllers: Record<string, any>;
   readonly datastar: Record<string, any>;
   readonly adapter: Record<string, any>;
+  readonly i18n: ClientI18nStore;
+  readonly t: ClientTranslator;
+  readonly locale: string;
+  setLocale(nextLocale: string, options?: ClientI18nSetLocaleOptions): Promise<{ locale: string; refreshed: boolean }>;
   readonly debug: Record<string, any>;
   register(name: string, definition: any, meta?: Record<string, unknown>): any;
   registerService<TDef>(name: string, definition: TDef): ClientServiceDefinition<InferClientService<TDef>>;
@@ -7545,6 +7559,107 @@ export function mountDevtool(
 export function createClientStorage(options?: { prefix?: string }): ClientStorage;
 export declare const defaultStorage: ClientStorage;
 
+// --- Client i18n Contracts (`webspresso/client/i18n`) ---
+
+/**
+ * Module-augmentable interface for strongly-typed client translation keys:
+ * ```ts
+ * declare module 'webspresso' {
+ *   interface AppI18nMessages {
+ *     common: { save: string; cancel: string };
+ *   }
+ * }
+ * ```
+ */
+export interface AppI18nMessages {}
+
+type I18nJoin<K, P> = K extends string ? (P extends string ? `${K}.${P}` : never) : never;
+type I18nPrevDepth = [never, 0, 1, 2, 3, 4, 5, 6, 7];
+
+export type I18nDotPaths<T, D extends number = 7> = [D] extends [never]
+  ? never
+  : T extends Record<string, any>
+    ? {
+        [K in keyof T & string]: T[K] extends string
+          ? K
+          : T[K] extends Record<string, any>
+            ? K | I18nJoin<K, I18nDotPaths<T[K], I18nPrevDepth[D]>>
+            : never;
+      }[keyof T & string]
+    : never;
+
+export type I18nKey<TMessages = AppI18nMessages> = keyof TMessages extends never
+  ? string
+  : I18nDotPaths<TMessages> | (string & {});
+
+export interface ClientI18nAllowOptions {
+  /** Positive dot-segment namespaces to hydrate (e.g. `['common', 'cart']`). Wildcard `'*'` is rejected. */
+  allow?: string[];
+  /** Explicit dot-path keys to hydrate (e.g. `['nav.home', 'actions.save']`). */
+  keys?: string[];
+}
+
+export interface ClientI18nSetLocaleOptions {
+  messages?: Record<string, any>;
+  merge?: boolean;
+  refreshFragments?: boolean;
+  updateHtmlLang?: boolean;
+  onRefreshFragments?: (nextLocale: string, opts?: ClientI18nSetLocaleOptions) => Promise<any> | any;
+}
+
+export interface ClientI18nOptions {
+  root?: Document | Element;
+  locale?: string;
+  defaultLocale?: string;
+  messages?: Record<string, any>;
+  hydrate?: boolean;
+  signals?: { value: (key: string) => any; setValue: (key: string, val: any) => void; upsertIfMissing?: (key: string, val: any) => void };
+  onRefreshFragments?: (nextLocale: string, opts?: ClientI18nSetLocaleOptions) => Promise<any> | any;
+}
+
+export interface ClientI18nSnapshot {
+  locale: string;
+  defaultLocale: string;
+  namespaces: string[];
+  keyCount: number;
+}
+
+export interface ClientTranslator<TMessages = AppI18nMessages> {
+  (key: I18nKey<TMessages>, params?: Record<string, unknown> | string, defaultValue?: string | null): string;
+  plural(key: I18nKey<TMessages>, count: number, params?: Record<string, unknown>): string;
+  plural(count: number, forms: Record<string, string>, params?: Record<string, unknown>): string;
+  number(value: number | string | null | undefined, options?: Intl.NumberFormatOptions): string;
+  formatNumber(value: number | string | null | undefined, options?: Intl.NumberFormatOptions): string;
+  currency(amount: number | string | null | undefined, currency?: string, options?: Intl.NumberFormatOptions): string;
+  formatCurrency(amount: number | string | null | undefined, currency?: string, options?: Intl.NumberFormatOptions): string;
+  date(value: Date | number | string | null | undefined, options?: Intl.DateTimeFormatOptions): string;
+  formatDate(value: Date | number | string | null | undefined, options?: Intl.DateTimeFormatOptions): string;
+  relativeTime(value: number | string | null | undefined, unit?: Intl.RelativeTimeFormatUnit, options?: Intl.RelativeTimeFormatOptions): string;
+  formatRelativeTime(value: number | string | null | undefined, unit?: Intl.RelativeTimeFormatUnit, options?: Intl.RelativeTimeFormatOptions): string;
+  has(key: I18nKey<TMessages>): boolean;
+  exists(key: I18nKey<TMessages>): boolean;
+  readonly locale: string;
+  readonly defaultLocale: string;
+  readonly messages: Readonly<Record<string, any>>;
+  readonly translations: Readonly<Record<string, any>>;
+}
+
+export interface ClientI18nStore<TMessages = AppI18nMessages> {
+  readonly t: ClientTranslator<TMessages>;
+  readonly locale: string;
+  readonly defaultLocale: string;
+  readonly messages: Readonly<Record<string, any>>;
+  setLocale(nextLocale: string, options?: ClientI18nSetLocaleOptions): Promise<{ locale: string; refreshed: boolean }>;
+  subscribe(listener: (event: { locale: string; defaultLocale: string; messages: Readonly<Record<string, any>> }) => void): () => void;
+  getSnapshot(): ClientI18nSnapshot;
+  bindSignals(signals: ClientI18nOptions['signals']): void;
+}
+
+export declare const CLIENT_I18N_ELEMENT_ID: '__webspresso_i18n__';
+export function isValidBcp47Locale(raw: unknown): boolean;
+export function readDomI18n(root?: Document | Element | null): { locale?: string; defaultLocale?: string; messages?: Record<string, any> } | null;
+export function createClientI18n<TMessages = AppI18nMessages>(options?: ClientI18nOptions): ClientI18nStore<TMessages>;
+
 export declare const client: {
   defineController: typeof defineController;
   deriveControllerNameFromPath: typeof deriveControllerNameFromPath;
@@ -7565,6 +7680,10 @@ export declare const client: {
   createClientStorage: typeof createClientStorage;
   defaultStorage: typeof defaultStorage;
   mountDevtool: typeof mountDevtool;
+  createClientI18n: typeof createClientI18n;
+  readDomI18n: typeof readDomI18n;
+  isValidBcp47Locale: typeof isValidBcp47Locale;
+  CLIENT_I18N_ELEMENT_ID: typeof CLIENT_I18N_ELEMENT_ID;
   [key: string]: any;
 };
 

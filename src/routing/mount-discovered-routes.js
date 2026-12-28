@@ -66,6 +66,9 @@ function mountDiscoveredRoutes(app, routeTable, context) {
     .map((r) => ({
       routePath: r.path,
       file: r.file,
+      routeDir: r.file
+        ? path.dirname(path.isAbsolute(r.file) ? r.file : path.resolve(context.pagesDir || '', r.file))
+        : '',
       getPageMod: () => {
         if (!r.file || !r.file.endsWith('.js')) return null;
         try {
@@ -98,30 +101,42 @@ function mountDiscoveredRoutes(app, routeTable, context) {
   if (!app.__fragmentRefreshMounted && context.nunjucks) {
     app.__fragmentRefreshMounted = true;
     const defaultLocale = process.env.DEFAULT_LOCALE || 'en';
+    const isDev = Boolean(context.isDev);
     const fragmentRefreshHandler = createFragmentRefreshHandler({
       getPageEntries: () => [
         ...(app.__ssrPageEntries || []),
         ...(app.__discoveredPageEntries || []),
       ],
       nunjucksEnv: context.nunjucks,
-      buildFsy: (req) => {
+      buildFsy: (req, entry) => {
         const locale = detectLocale(req);
-        const fsy = createHelpers({ req, res: req.res, locale });
+        const routeDir = entry?.routeDir
+          || (entry?.file && context.pagesDir
+            ? path.dirname(path.isAbsolute(entry.file) ? entry.file : path.resolve(context.pagesDir, entry.file))
+            : '');
+        let t = createTranslator({}, { locale, fallbackLocale: defaultLocale });
+        if (context.pagesDir) {
+          try {
+            const translations = loadI18n(context.pagesDir, routeDir, locale, isDev);
+            const fallbackTranslations = locale !== defaultLocale
+              ? loadI18n(context.pagesDir, routeDir, defaultLocale, isDev)
+              : undefined;
+            t = createTranslator(translations, {
+              locale,
+              fallbackTranslations,
+              fallbackLocale: defaultLocale,
+            });
+          } catch (_e) { /* ignore i18n load failure */ }
+        }
+        const fsy = createHelpers({ req, res: req.res, locale, t, defaultLocale });
         if (context.pluginManager && typeof context.pluginManager.getHelpers === 'function') {
           Object.assign(fsy, context.pluginManager.getHelpers());
         }
         return fsy;
       },
       buildContext: (req, res, { fsy }) => {
-        const locale = detectLocale(req);
-        let t = (key) => key;
-        if (context.pagesDir) {
-          try {
-            const translations = loadI18n(context.pagesDir, '', locale);
-            const fallbackTranslations = locale !== defaultLocale ? loadI18n(context.pagesDir, '', defaultLocale) : undefined;
-            t = createTranslator(translations, { locale, fallbackTranslations, fallbackLocale: defaultLocale });
-          } catch (_e) { /* ignore i18n load failure */ }
-        }
+        const locale = (fsy && fsy.locale) || detectLocale(req);
+        const t = (fsy && fsy.t) || createTranslator({}, { locale, fallbackLocale: defaultLocale });
         const ctx = {
           req,
           res,

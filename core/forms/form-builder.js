@@ -109,13 +109,32 @@ function renderFormFor(modelOrRepo, options = {}, ctx = {}) {
     method = 'POST',
     exclude = ['id', 'created_at', 'updated_at', 'deleted_at'],
     include = null,
+    includeHidden = false,
     submitLabel = 'Save',
     csrf = true,
     formClass = 'webspresso-form',
   } = options;
 
-  const excludeSet = new Set(exclude);
   const includeSet = include ? new Set(include) : null;
+  const excludeSet = new Set(exclude);
+
+  // Exclude model.hidden fields and tenant_id by default unless explicitly opted in
+  if (!includeHidden) {
+    if (!includeSet || !includeSet.has('tenant_id')) {
+      excludeSet.add('tenant_id');
+    }
+    if (model.tenantField && (!includeSet || !includeSet.has(model.tenantField))) {
+      excludeSet.add(model.tenantField);
+    }
+    const hiddenFields = Array.isArray(model.hidden)
+      ? model.hidden
+      : (model.hidden instanceof Set ? Array.from(model.hidden) : []);
+    for (const hiddenField of hiddenFields) {
+      if (!includeSet || !includeSet.has(hiddenField)) {
+        excludeSet.add(hiddenField);
+      }
+    }
+  }
 
   const fieldsHtml = [];
 

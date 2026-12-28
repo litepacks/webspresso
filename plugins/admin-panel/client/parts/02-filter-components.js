@@ -497,8 +497,8 @@ const FilterDrawer = {
     };
     
     return [
-      m('.fixed.inset-0.bg-black.bg-opacity-25.z-40.transition-opacity', { onclick: onClose }),
-      m('.fixed.inset-y-0.right-0.w-full.max-w-md.bg-white dark:bg-slate-800.shadow-xl.z-50.flex.flex-col', {
+      m('.fixed.inset-0.bg-black.bg-opacity-25.z-admin-drawer-backdrop.transition-opacity', { onclick: onClose }),
+      m('.fixed.inset-y-0.right-0.w-full.max-w-md.bg-white dark:bg-slate-800.shadow-xl.z-admin-drawer.flex.flex-col', {
         style: 'animation: filterDrawerSlideIn 0.2s ease-out;',
       }, [
         m('.flex.items-center.justify-between.px-6.py-4.border-b.border-gray-200', [

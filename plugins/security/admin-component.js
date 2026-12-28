@@ -624,7 +624,7 @@ function generateSecurityComponent(options = {}) {
         ]) : null,
 
         // BAN IP MODAL
-        self.showBanModal ? m('div.fixed.inset-0.z-50.flex.items-center.justify-center.bg-black/60.p-4', [
+        self.showBanModal ? m('div.fixed.inset-0.z-admin-modal.flex.items-center.justify-center.bg-black/60.p-4', [
           m('div.bg-white.dark:bg-gray-800.rounded-2xl.border.border-gray-200.dark:border-gray-700.max-w-md.w-full.p-6.shadow-2xl.space-y-4', [
             m('div.flex.items-center.justify-between', [
               m('h2.text-lg.font-bold.text-gray-900.dark:text-white', 'Ban IP Address'),

@@ -883,8 +883,11 @@ function createApp(options = {}) {
       });
     }
 
-    // 2. Correlation Request ID
-    const reqId = (req.headers && req.headers['x-request-id']) ? req.headers['x-request-id'] : crypto.randomUUID();
+    // 2. Correlation Request ID (validate and bound incoming header to prevent header/log injection)
+    const rawReqId = req.headers && req.headers['x-request-id'];
+    const reqId = (typeof rawReqId === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(rawReqId))
+      ? rawReqId
+      : crypto.randomUUID();
     req.id = reqId;
     res.setHeader('X-Request-Id', reqId);
 
@@ -1487,10 +1490,10 @@ function createApp(options = {}) {
     app.use(createTimeoutMiddleware(timeouts.request));
   }
   
-  // Trust proxy (for correct req.ip, req.protocol behind reverse proxy; configurable via options.trustProxy)
+  // Trust proxy (fail-closed by default: do NOT trust X-Forwarded-* headers unless explicitly configured via options.trustProxy)
   const trustProxySetting = options.trustProxy !== undefined
     ? options.trustProxy
-    : (options.server?.trustProxy !== undefined ? options.server.trustProxy : 1);
+    : (options.server?.trustProxy !== undefined ? options.server.trustProxy : false);
   if (trustProxySetting !== false) {
     app.set('trust proxy', trustProxySetting);
   } else {

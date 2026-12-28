@@ -365,11 +365,11 @@ notify.info = function(message, options) { return toastState.add('info', message
 notify.remove = function(id) { return toastState.remove(id); };
 notify.clear = function() { return toastState.clear(); };
 
-var ToastContainer = {
+var ToastContainer = (typeof window !== 'undefined' && window.ToastContainer) ? window.ToastContainer : {
   view: function() {
     var items = (typeof toastState !== 'undefined' && toastState.items) || (typeof state !== 'undefined' && state.toasts) || [];
     if (!items || items.length === 0) return null;
-    return m('div.fixed.top-4.right-4.z-50.flex.flex-col.gap-2.5.max-w-sm.w-full.pointer-events-none.px-4.sm:px-0',
+    return m('div.fixed.top-4.right-4.z-admin-toast.flex.flex-col.gap-2.5.max-w-sm.w-full.pointer-events-none.px-4.sm:px-0',
       items.map(function(t) {
         var typeConfig = {
           success: {
@@ -460,13 +460,13 @@ var confirmModal = function(options) {
   return confirmState.open(options);
 };
 
-var ConfirmModalContainer = {
+var ConfirmModalContainer = (typeof window !== 'undefined' && window.ConfirmModalContainer) ? window.ConfirmModalContainer : {
   view: function() {
     var cur = (typeof confirmState !== 'undefined' && confirmState.current) || null;
     if (!cur) return null;
     var isDanger = cur.danger || cur.confirmColor === 'red';
 
-    return m('div.fixed.inset-0.z-50.flex.items-center.justify-center.p-4', [
+    return m('div.fixed.inset-0.z-admin-confirm-modal.flex.items-center.justify-center.p-4', [
       m('div.fixed.inset-0.bg-black/50.backdrop-blur-sm', {
         onclick: function() { confirmState.close(false); }
       }),

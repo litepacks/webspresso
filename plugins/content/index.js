@@ -81,8 +81,7 @@ function contentPlugin(options = {}) {
     dependencies: { 'admin-panel': '*' },
 
     csp: {
-      styleSrc: ["'unsafe-inline'"],
-      scriptSrc: ["'unsafe-inline'"],
+      scriptSrc: ["'self'"],
     },
 
     api: {

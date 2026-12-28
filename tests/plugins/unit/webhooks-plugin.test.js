@@ -190,6 +190,7 @@ describe('Webhooks Plugin', () => {
         payload,
         secret,
         headers: { 'X-Custom-Header': 'HelloWebspresso' },
+        allowPrivateIps: true,
       });
 
       expect(result.success).toBe(true);
@@ -214,6 +215,7 @@ describe('Webhooks Plugin', () => {
         url: serverUrl,
         event: 'test.error',
         payload: { errorTest: true },
+        allowPrivateIps: true,
       });
 
       expect(result.success).toBe(false);
@@ -229,6 +231,7 @@ describe('Webhooks Plugin', () => {
         event: 'test.timeout',
         payload: { slow: true },
         timeoutMs: 10, // shorter than delay
+        allowPrivateIps: true,
       });
 
       expect(result.success).toBe(false);

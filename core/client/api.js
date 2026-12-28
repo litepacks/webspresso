@@ -17,6 +17,40 @@ const { isArray, isNumber, isFn } = require('./utils');
 
 const VALID_POLICIES = new Set(['latest', 'drop', 'queue', 'parallel']);
 const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+const BCP47_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
+
+function normalizeActiveLocale(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 2 || trimmed.length > 16) return null;
+  return BCP47_LOCALE_RE.test(trimmed) ? trimmed : null;
+}
+
+function resolveActiveLocale(getLocaleFn) {
+  if (isFn(getLocaleFn)) {
+    try {
+      const fromFn = normalizeActiveLocale(getLocaleFn());
+      if (fromFn) return fromFn;
+    } catch (_e) {}
+  }
+  if (typeof window !== 'undefined' && window.location && typeof window.location.search === 'string' && window.location.search) {
+    try {
+      const langParam = new URLSearchParams(window.location.search).get('lang');
+      const fromQuery = normalizeActiveLocale(langParam);
+      if (fromQuery) return fromQuery;
+    } catch (_e) {}
+  }
+  if (typeof document !== 'undefined' && document.documentElement) {
+    try {
+      const htmlLang = isFn(document.documentElement.getAttribute)
+        ? document.documentElement.getAttribute('lang')
+        : document.documentElement.lang;
+      const fromHtml = normalizeActiveLocale(htmlLang);
+      if (fromHtml) return fromHtml;
+    } catch (_e) {}
+  }
+  return null;
+}
 const RESERVED_OPTION_KEYS = new Set([
   'query',
   'params',
@@ -1031,6 +1065,13 @@ function createApiClient(config = {}) {
       'X-Requested-With': 'XMLHttpRequest',
       ...(options.headers || {}),
     };
+
+    if (!headers['X-Webspresso-Locale'] && !headers['x-webspresso-locale']) {
+      const activeLocale = resolveActiveLocale(config.getLocale);
+      if (activeLocale) {
+        headers['X-Webspresso-Locale'] = activeLocale;
+      }
+    }
 
     // Attach CSRF token on state-changing requests
     if (MUTATION_METHODS.has(upperMethod)) {

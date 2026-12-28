@@ -781,6 +781,25 @@ SSR Fragments (`defineFragment` / `[data-w-fragment]`), controller `tasks`, and 
   - `ctx.log.debug/info/warn/error(message, data)` logs to both the browser console and the Webspresso DevTools **Logs** tab (with automatic sensitive-key redaction).
   - Under `NODE_ENV=production`, `debug` / `devtool` modules are stripped via dead-code elimination and `ctx.log` resolves to zero-allocation `NOOP_LOGGER`.
 
+---
+
+## 19. Client i18n, Scoped Hydration & Fragment Locale Propagation
+
+- **Zero-Leak Opt-In Hydration (`fsy.clientI18n()` & `definePage({ clientI18n })`)**:
+  - Hydrate only explicitly allowlisted namespaces or keys into `<script type="application/json" id="__webspresso_i18n__">` using a positive dot-segment allowlist:
+    - In templates: `{{ fsy.clientI18n({ allow: ['common', 'cart'], keys: ['nav.home'] }) }}` (returns a Nunjucks `SafeString`).
+    - In page modules: `definePage({ clientI18n: { allow: ['common', 'cart'] }, load })` (auto-injects once before `</head>` unless already emitted).
+  - `'*'` and `allowAll` are strictly rejected; segment-boundary matching ensures `allow: ['admin']` never matches `admin_secret`; fallback translations are pre-merged; max nesting depth is 8; `__proto__`/`constructor`/`prototype` are stripped; JSON is escaped with `escapeJsonForHtml`.
+- **Reactive Client Translator (`webspresso/client/i18n`, `ctx.t`, `ctx.locale`, `runtime.setLocale`)**:
+  - Controllers (`ControllerContext`) and Client Services (`ClientServiceContext`) receive `ctx.t` and reactive `ctx.locale`.
+  - Exact server `createTranslator` parity: dot-path lookup, single-pass `{{param}}` interpolation (plain text only, immune to second-order injection), `t.plural(key, count, params)` (`Intl.PluralRules`), `t.number()`, `t.currency()`, `t.date()`, `t.relativeTime()`, `t.has()`.
+  - `await runtime.setLocale(nextLocale, { messages?, merge?, refreshFragments? })` validates strict BCP-47 (`/^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i`, max 16 chars), updates reactive `computed`/`effect`/`watch` consumers, updates `<html lang>`, and refreshes active SSR fragments with `X-Webspresso-Locale`.
+  - **Lite Runtime (`webspresso/client/lite`)**: `+0 B` default overhead; opt in by passing `createLiteClientRuntime({ i18n: createClientI18n() })`.
+- **Automatic Locale Propagation & Cache Safety**:
+  - Fragment refreshes (`POST /__webspresso/fragments`) and client API calls automatically attach `X-Webspresso-Locale` (validated server-side via BCP-47).
+  - SSR, API, and fragment responses emit `Vary: Accept-Language, X-Webspresso-Locale` to prevent shared-cache poisoning.
+
+
 
 
 

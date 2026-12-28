@@ -20,6 +20,40 @@ const { isArray, isNumber, parseDurationMs, parseRefetchMode, uid, isFn } = requ
  */
 
 const DEFAULT_FRAGMENT_ENDPOINT = '/__webspresso/fragments';
+const BCP47_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
+
+function normalizeActiveLocale(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length < 2 || trimmed.length > 16) return null;
+  return BCP47_LOCALE_RE.test(trimmed) ? trimmed : null;
+}
+
+function resolveActiveLocale(getLocaleFn) {
+  if (isFn(getLocaleFn)) {
+    try {
+      const fromFn = normalizeActiveLocale(getLocaleFn());
+      if (fromFn) return fromFn;
+    } catch (_e) {}
+  }
+  if (typeof window !== 'undefined' && window.location && typeof window.location.search === 'string' && window.location.search) {
+    try {
+      const langParam = new URLSearchParams(window.location.search).get('lang');
+      const fromQuery = normalizeActiveLocale(langParam);
+      if (fromQuery) return fromQuery;
+    } catch (_e) {}
+  }
+  if (typeof document !== 'undefined' && document.documentElement) {
+    try {
+      const htmlLang = isFn(document.documentElement.getAttribute)
+        ? document.documentElement.getAttribute('lang')
+        : document.documentElement.lang;
+      const fromHtml = normalizeActiveLocale(htmlLang);
+      if (fromHtml) return fromHtml;
+    } catch (_e) {}
+  }
+  return null;
+}
 
 /**
  * Parse `data-w-depends-on` attribute (comma-separated or JSON array).
@@ -992,6 +1026,11 @@ function createFragmentCoordinator(options = {}) {
     if (isFn(options.getCsrfToken)) {
       const token = options.getCsrfToken();
       if (token) headers['X-CSRF-Token'] = token;
+    }
+
+    const activeLocale = resolveActiveLocale(options.getLocale);
+    if (activeLocale && !headers['X-Webspresso-Locale']) {
+      headers['X-Webspresso-Locale'] = activeLocale;
     }
 
     const pagePath =

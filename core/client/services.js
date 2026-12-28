@@ -152,6 +152,7 @@ function createClientServiceRegistry(options = {}) {
   const api = options.api || null;
   const baseStorage = options.storage || defaultStorage;
   const debug = options.debug || null;
+  const i18n = options.i18n || null;
   const getRuntime = isFn(options.getRuntime) ? options.getRuntime : () => null;
 
   // Registered service definitions: name -> normalized definition
@@ -419,6 +420,16 @@ function createClientServiceRegistry(options = {}) {
       root,
       get runtime() {
         return getRuntime();
+      },
+      get t() {
+        if (i18n && i18n.t) return i18n.t;
+        const rt = getRuntime();
+        return rt && rt.t ? rt.t : null;
+      },
+      get locale() {
+        if (i18n) return i18n.locale;
+        const rt = getRuntime();
+        return (rt && rt.locale) || 'en';
       },
       services: registryApi,
       host: hostHelper,

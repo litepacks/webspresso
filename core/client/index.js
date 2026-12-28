@@ -83,6 +83,13 @@ const {
   createCrossTabSync,
 } = require('./sync');
 
+const {
+  CLIENT_I18N_ELEMENT_ID,
+  isValidBcp47Locale,
+  readDomI18n,
+  createClientI18n,
+} = require('./i18n');
+
 const { isArray, isNumber, isFn, NOOP_DEBUGGER, NOOP_LOGGER, randomId, uid } = require('./utils');
 
 const NOOP_DEVTOOL_HANDLE = Object.freeze({
@@ -177,6 +184,29 @@ function createClientRuntime(options = {}) {
   });
 
   let controllers = null;
+  let fragments = null;
+
+  const refreshActiveFragmentsForLocale = async () => {
+    if (!fragments || !isFn(fragments.getInstances) || !isFn(fragments.refreshFragments)) return;
+    const active = fragments.getInstances();
+    if (!active || active.length === 0) return;
+    await fragments.refreshFragments(
+      active.map((inst) => ({ instanceId: inst.instanceId, name: inst.name }))
+    );
+  };
+
+  const i18n =
+    options.i18n && isFn(options.i18n.t) && isFn(options.i18n.setLocale)
+      ? options.i18n
+      : createClientI18n({
+          root: rootOption,
+          ...(options.i18n && typeof options.i18n === 'object' ? options.i18n : {}),
+          signals: datastar.engine.signals,
+          onRefreshFragments: refreshActiveFragmentsForLocale,
+        });
+  if (isFn(i18n.bindSignals)) {
+    i18n.bindSignals(datastar.engine.signals);
+  }
 
   const syncBus =
     options.syncTabs === false
@@ -187,7 +217,7 @@ function createClientRuntime(options = {}) {
           BroadcastChannel: options.BroadcastChannel,
         });
 
-  const fragments = createFragmentCoordinator({
+  fragments = createFragmentCoordinator({
     root: rootOption,
     fetch: options.fetch,
     endpoint: options.fragmentEndpoint || DEFAULT_FRAGMENT_ENDPOINT,
@@ -204,6 +234,7 @@ function createClientRuntime(options = {}) {
     refetchInterval: options.refetchInterval,
     refetchIntervalInBackground: options.refetchIntervalInBackground,
     getCsrfToken: options.getCsrfToken || (() => discoverCsrfToken(rootOption)),
+    getLocale: options.getLocale || (() => i18n.locale),
     onBeforeNodeRemove(removedEl) {
       if (controllers) {
         controllers.unmountSubtree(removedEl);
@@ -242,6 +273,7 @@ function createClientRuntime(options = {}) {
     fetch: options.fetch,
     baseUrl: options.baseUrl || '',
     getCsrfToken: options.getCsrfToken || (() => discoverCsrfToken(rootOption)),
+    getLocale: options.getLocale || (() => i18n.locale),
     onInvalidate: (tags, meta) => fragments.invalidate(tags, meta),
     onRefreshError: options.onRefreshError,
     debug,
@@ -258,6 +290,7 @@ function createClientRuntime(options = {}) {
           root: rootOption,
           api,
           debug,
+          i18n,
           getRuntime: () => runtime,
           services: options.services,
         });
@@ -278,6 +311,7 @@ function createClientRuntime(options = {}) {
     onError: options.onError,
     confirm: options.confirm,
     contextStore,
+    i18n,
     apiConfig,
     services,
     lazyLoader: options.lazyLoader,
@@ -462,6 +496,12 @@ function createClientRuntime(options = {}) {
     controllers,
     datastar,
     adapter: datastar,
+    i18n,
+    t: i18n.t,
+    get locale() {
+      return i18n.locale;
+    },
+    setLocale: (nextLocale, setOpts) => i18n.setLocale(nextLocale, setOpts),
     debug,
     log: runtimeLogger,
     register: (name, def, meta) => controllers.register(name, def, meta),
@@ -694,5 +734,11 @@ module.exports = {
   createClientServiceRegistry,
   createServiceError,
   createClientHostManager,
+
+  // Client i18n
+  CLIENT_I18N_ELEMENT_ID,
+  isValidBcp47Locale,
+  readDomI18n,
+  createClientI18n,
 };
 

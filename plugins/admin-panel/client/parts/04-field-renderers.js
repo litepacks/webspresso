@@ -14,6 +14,96 @@ const BelongsToField = {
     vnode.state.displayField = null;
     vnode.state.primaryKey = 'id';
     vnode.state._searchTimer = null;
+    vnode.state._triggerEl = null;
+    vnode.state._popoverEl = null;
+    vnode.state.popoverPos = null;
+    vnode.state._listenersAttached = false;
+
+    vnode.state.updatePopoverPosition = () => {
+      const el = vnode.state._triggerEl;
+      if (!el || typeof el.getBoundingClientRect !== 'function') return false;
+      const rect = el.getBoundingClientRect();
+      const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
+      const vh = window.innerHeight || document.documentElement.clientHeight || 768;
+      if (rect.bottom < 0 || rect.top > vh) {
+        return false;
+      }
+      const estimatedHeight = 320;
+      const spaceBelow = vh - rect.bottom;
+      const spaceAbove = rect.top;
+      const flipAbove = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
+      const width = Math.min(rect.width, vw - 16);
+      const left = Math.max(8, Math.min(rect.left, vw - width - 8));
+      vnode.state.popoverPos = flipAbove
+        ? {
+            left: Math.round(left) + 'px',
+            width: Math.round(width) + 'px',
+            bottom: Math.round(vh - rect.top + 4) + 'px',
+            top: 'auto',
+            flipAbove: true,
+          }
+        : {
+            left: Math.round(left) + 'px',
+            width: Math.round(width) + 'px',
+            top: Math.round(rect.bottom + 4) + 'px',
+            bottom: 'auto',
+            flipAbove: false,
+          };
+      return true;
+    };
+
+    vnode.state._onWindowScroll = (e) => {
+      if (!vnode.state.isOpen) return;
+      if (vnode.state._popoverEl && e && e.target && vnode.state._popoverEl.contains(e.target)) {
+        return;
+      }
+      if (!vnode.state.updatePopoverPosition()) {
+        vnode.state.closePopover();
+      }
+      m.redraw();
+    };
+
+    vnode.state._onWindowResize = () => {
+      if (!vnode.state.isOpen) return;
+      if (!vnode.state.updatePopoverPosition()) {
+        vnode.state.closePopover();
+      }
+      m.redraw();
+    };
+
+    vnode.state._onKeyDown = (e) => {
+      if (vnode.state.isOpen && e.key === 'Escape') {
+        vnode.state.closePopover();
+        m.redraw();
+      }
+    };
+
+    vnode.state._attachListeners = () => {
+      if (vnode.state._listenersAttached || typeof window === 'undefined') return;
+      window.addEventListener('scroll', vnode.state._onWindowScroll, true);
+      window.addEventListener('resize', vnode.state._onWindowResize);
+      window.addEventListener('keydown', vnode.state._onKeyDown);
+      vnode.state._listenersAttached = true;
+    };
+
+    vnode.state._detachListeners = () => {
+      if (!vnode.state._listenersAttached || typeof window === 'undefined') return;
+      window.removeEventListener('scroll', vnode.state._onWindowScroll, true);
+      window.removeEventListener('resize', vnode.state._onWindowResize);
+      window.removeEventListener('keydown', vnode.state._onKeyDown);
+      vnode.state._listenersAttached = false;
+    };
+
+    vnode.state.openPopover = () => {
+      vnode.state.isOpen = true;
+      vnode.state.updatePopoverPosition();
+      vnode.state._attachListeners();
+    };
+
+    vnode.state.closePopover = () => {
+      vnode.state.isOpen = false;
+      vnode.state._detachListeners();
+    };
 
     vnode.state.fetchOptions = (vn, opts = {}) => {
       const page = opts.page || 1;
@@ -75,6 +165,11 @@ const BelongsToField = {
       clearTimeout(vnode.state._searchTimer);
       vnode.state._searchTimer = null;
     }
+    if (typeof vnode.state._detachListeners === 'function') {
+      vnode.state._detachListeners();
+    }
+    vnode.state._triggerEl = null;
+    vnode.state._popoverEl = null;
   },
   view: (vnode) => {
     const { col, value, onChange, readonly, error } = vnode.attrs;
@@ -100,7 +195,7 @@ const BelongsToField = {
         ? Number(selectedValue)
         : selectedValue;
       onChange(typedValue);
-      vnode.state.isOpen = false;
+      vnode.state.closePopover();
       vnode.state.search = '';
     };
 
@@ -121,19 +216,25 @@ const BelongsToField = {
       ]),
       m('.relative', [
         // Backdrop to close popover when clicked outside
-        vnode.state.isOpen ? m('.fixed.inset-0.z-30', {
-          onclick: () => { vnode.state.isOpen = false; },
+        vnode.state.isOpen ? m('.fixed.inset-0.z-admin-dropdown', {
+          onclick: () => { vnode.state.closePopover(); },
         }) : null,
 
         // Trigger Button / Combobox Display
-        m('button.w-full.flex.items-center.justify-between.px-3.py-2.border.rounded-md.bg-white.dark:bg-slate-900/70.text-left.text-sm.transition-colors.relative.z-30', {
+        m('button.w-full.flex.items-center.justify-between.px-3.py-2.border.rounded-md.bg-white.dark:bg-slate-900/70.text-left.text-sm.transition-colors', {
           id: col.name,
           type: 'button',
           disabled: readonly,
-          class: (readonly ? 'bg-gray-100 dark:bg-slate-800 cursor-not-allowed text-gray-500 ' : 'hover:border-gray-400 dark:hover:border-slate-500 ') + borderClass,
+          class: (vnode.state.isOpen ? 'relative z-admin-dropdown ' : '') + (readonly ? 'bg-gray-100 dark:bg-slate-800 cursor-not-allowed text-gray-500 ' : 'hover:border-gray-400 dark:hover:border-slate-500 ') + borderClass,
+          oncreate: (v) => { vnode.state._triggerEl = v.dom; },
+          onupdate: (v) => { vnode.state._triggerEl = v.dom; },
           onclick: () => {
             if (!readonly) {
-              vnode.state.isOpen = !vnode.state.isOpen;
+              if (vnode.state.isOpen) {
+                vnode.state.closePopover();
+              } else {
+                vnode.state.openPopover();
+              }
             }
           },
         }, [
@@ -154,8 +255,18 @@ const BelongsToField = {
           ]),
         ]),
 
-        // Dropdown Popover
-        vnode.state.isOpen ? m('.absolute.left-0.right-0.top-full.mt-1.bg-white.dark:bg-slate-900.border.border-gray-200.dark:border-slate-700.rounded-md.shadow-lg.z-40.overflow-hidden', [
+        // Dropdown Popover (viewport-fixed with flip-above)
+        vnode.state.isOpen ? m('.fixed.bg-white.dark:bg-slate-900.border.border-gray-200.dark:border-slate-700.rounded-md.shadow-lg.z-admin-dropdown.overflow-hidden', {
+          style: vnode.state.popoverPos ? {
+            left: vnode.state.popoverPos.left,
+            width: vnode.state.popoverPos.width,
+            top: vnode.state.popoverPos.top,
+            bottom: vnode.state.popoverPos.bottom,
+          } : {},
+          oncreate: (v) => { vnode.state._popoverEl = v.dom; },
+          onupdate: (v) => { vnode.state._popoverEl = v.dom; },
+          onremove: () => { vnode.state._popoverEl = null; },
+        }, [
           // Search input bar
           m('.p-2.border-b.border-gray-100.dark:border-slate-800.bg-gray-50/50.dark:bg-slate-900/50', [
             m('input.w-full.px-2.5.py-1.5.text-xs.border.border-gray-300.dark:border-slate-700.rounded.bg-white.dark:bg-slate-800.text-gray-900.dark:text-slate-100.focus:outline-none.focus:ring-1.focus:ring-blue-500', {

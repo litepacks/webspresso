@@ -734,7 +734,14 @@ function getAssetManager() {
  * @returns {Object} fsy helper object
  */
 function createHelpers(ctx) {
-  const { req, res, baseUrl = process.env.BASE_URL || 'http://localhost:7331', locale = 'en', t = null } = ctx || {};
+  const {
+    req,
+    res,
+    baseUrl = process.env.BASE_URL || 'http://localhost:7331',
+    locale = 'en',
+    t = null,
+    defaultLocale = null,
+  } = ctx || {};
   const resolveAssetManager = () => ctx?.assetManager || ctx?.app?.assetManager || req?.app?.assetManager || getAssetManager();
   const resolveNunjucks = () => ctx?.nunjucksEnv || ctx?.app?.nunjucksEnv || req?.app?.nunjucksEnv || req?.nunjucks || null;
   const viewStacks = new Map();
@@ -912,6 +919,30 @@ function createHelpers(ctx) {
         locale,
         ...(routeInfo ? { route: routeInfo } : {}),
       });
+    },
+
+    /**
+     * Emit a CSP-safe `<script type="application/json" id="__webspresso_i18n__">` tag
+     * containing only explicitly allowlisted client translation namespaces/keys.
+     * Pre-merged with fallback translations; `'*'` and `allowAll` are strictly rejected.
+     * @param {{ allow?: string[], keys?: string[] }} [i18nOptions={}]
+     * @returns {import('nunjucks').runtime.SafeString|string}
+     */
+    clientI18n(i18nOptions = {}) {
+      const { selectClientTranslations, renderClientI18nScript } = require('../core/client/i18n-server');
+      const translations = (t && t.translations) || {};
+      const fallbackTranslations = (t && t.fallbackTranslations) || {};
+      const activeLocale = (t && t.locale) || locale || 'en';
+      const activeDefaultLocale =
+        (t && t.fallbackLocale) || defaultLocale || process.env.DEFAULT_LOCALE || 'en';
+      const messages = selectClientTranslations(translations, fallbackTranslations, i18nOptions);
+      return toSafeString(
+        renderClientI18nScript({
+          locale: activeLocale,
+          defaultLocale: activeDefaultLocale,
+          messages,
+        })
+      );
     },
 
     /**

@@ -505,6 +505,7 @@ function createControllerRuntime(options = {}) {
       provide: options.provide,
       route: options.route,
     });
+  const i18n = options.i18n || null;
   const baseApiConfig = options.apiConfig || {};
   const lazyLoader = isFn(options.lazyLoader) ? options.lazyLoader : null;
   const services =
@@ -1725,6 +1726,10 @@ function createControllerRuntime(options = {}) {
         return contextStore.context;
       },
       inject: (key, fallback) => contextStore.inject(key, fallback),
+      t: i18n ? i18n.t : null,
+      get locale() {
+        return i18n ? i18n.locale : (contextStore.context && contextStore.context.locale) || 'en';
+      },
       get state() {
         return state;
       },
@@ -1902,7 +1907,19 @@ function createControllerRuntime(options = {}) {
     }
 
     // 3. Isolated reactive state backed by Datastar signals + computed getters
-    const computedDefs = reg.definition.computed || {};
+    const rawComputedDefs = reg.definition.computed || {};
+    const computedDefs = {};
+    for (const [compKey, getter] of Object.entries(rawComputedDefs)) {
+      if (typeof getter !== 'function') continue;
+      computedDefs[compKey] = (compArg) =>
+        getter({
+          ...compArg,
+          t: i18n ? i18n.t : null,
+          get locale() {
+            return i18n ? i18n.locale : (contextStore.context && contextStore.context.locale) || 'en';
+          },
+        });
+    }
     const initialRawState = reg.definition.state({ el: rootEl }) || {};
     const stateManager = datastar.createIsolatedControllerState(
       instanceId,

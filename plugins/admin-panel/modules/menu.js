@@ -335,11 +335,11 @@ const Sidebar = {
     
     return [
       // Backdrop overlay (mobile only)
-      sidebarOpen && m('div.fixed.inset-0.bg-black.bg-opacity-50.z-30.lg:hidden', {
+      sidebarOpen && m('div.fixed.inset-0.bg-black.bg-opacity-50.z-admin-sidebar-backdrop.lg:hidden', {
         onclick: () => { sidebarOpen = false; },
       }),
 
-      m('aside.w-64.bg-white dark:bg-slate-800.border-r.border-gray-200 dark:border-slate-600.flex.flex-col.h-screen.fixed.left-0.top-0.z-40.transition-transform.duration-200', {
+      m('aside.w-64.bg-white dark:bg-slate-800.border-r.border-gray-200 dark:border-slate-600.flex.flex-col.h-screen.fixed.left-0.top-0.z-admin-sidebar.transition-transform.duration-200', {
         class: sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
       }, [
         // Logo/Title
@@ -413,7 +413,7 @@ const Sidebar = {
 // Mobile Header with hamburger button
 const MobileHeader = {
   view(vnode) {
-    return m('div.lg:hidden.fixed.top-0.left-0.right-0.h-14.bg-white.dark:bg-slate-800.border-b.border-gray-200.dark:border-slate-600.flex.items-center.justify-between.px-4.z-20', [
+    return m('div.lg:hidden.fixed.top-0.left-0.right-0.h-14.bg-white.dark:bg-slate-800.border-b.border-gray-200.dark:border-slate-600.flex.items-center.justify-between.px-4.z-admin-topbar', [
       m('div.flex.items-center.min-w-0', [
         m('button.p-2.-ml-1.text-gray-600.dark:text-slate-400.hover:text-gray-900.dark:hover:text-slate-100.rounded-lg.hover:bg-gray-100.dark:hover:bg-slate-700', {
           onclick: () => { sidebarOpen = true; },
@@ -468,7 +468,7 @@ const VersionUpdateToast = {
     const data = versionCheckState.data;
     if (!data || !data.hasUpdate || versionCheckState.dismissed) return null;
 
-    return m('div.fixed.bottom-5.right-5.z-50.max-w-sm.bg-white.dark:bg-slate-900.border.border-indigo-200.dark:border-indigo-800.rounded-xl.shadow-2xl.p-4.transition-all', [
+    return m('div.fixed.bottom-5.right-5.z-admin-toast.max-w-sm.bg-white.dark:bg-slate-900.border.border-indigo-200.dark:border-indigo-800.rounded-xl.shadow-2xl.p-4.transition-all', [
       m('div.flex.items-start.gap-3', [
         m('div.flex-shrink-0.w-9.h-9.rounded-lg.bg-indigo-100.dark:bg-indigo-950/80.text-indigo-600.dark:text-indigo-400.flex.items-center.justify-center.font-bold', [
           m('svg.w-5.h-5', { fill: 'none', stroke: 'currentColor', viewBox: '0 0 24 24' },

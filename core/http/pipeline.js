@@ -11,7 +11,19 @@ const path = require('path');
 const { ZodError } = require('zod');
 const { translateValidationIssues, getTranslatorForRequest } = require('../../src/api/validation-i18n');
 const { runWithContext } = require('../context/request');
-const { detectLocale, loadI18n, createTranslator, resolvePageAssets, applyPageAssetsToTemplateData } = require('../../src/file-router');
+const {
+  detectLocale,
+  appendLocaleVaryHeader,
+  loadI18n,
+  createTranslator,
+  resolvePageAssets,
+  applyPageAssetsToTemplateData,
+} = require('../../src/file-router');
+const {
+  selectClientTranslations,
+  renderClientI18nScript,
+  injectClientI18nIntoHtml,
+} = require('../client/i18n-server');
 const { loadCascadingMiddlewares } = require('../../src/routing/cascading');
 const { createHelpers, getAssetManager } = require('../../src/helpers');
 const { sendEarlyHints } = require('../early-hints');
@@ -328,6 +340,7 @@ async function executeApiPipeline(params) {
           });
           if (res && typeof res.status === 'function' && typeof res.json === 'function') {
             // Same envelope as other framework errors (status/error/message/code) plus issues
+            appendLocaleVaryHeader(res);
             return res.status(400).json({
               status: 400,
               error: 'Validation Error',
@@ -378,6 +391,7 @@ async function executeApiPipeline(params) {
 
     // 3. Build Context
     const tr = getTranslatorForRequest(req, { pagesDir, routeDir, isDev });
+    appendLocaleVaryHeader(res);
 
     const apiCtx = {
       req,
@@ -528,20 +542,20 @@ async function executePagePipeline(params) {
     // 2. Build Page Context
     const baseUrl = process.env.BASE_URL || `http://localhost:${process.env.PORT || 7331}`;
     const locale = detectLocale(req);
-    const fsy = createHelpers({ req, res, baseUrl, locale });
-    if (context.pluginManager && typeof context.pluginManager.getHelpers === 'function') {
-      Object.assign(fsy, context.pluginManager.getHelpers());
-    }
+    appendLocaleVaryHeader(res);
 
     const defaultLocale = process.env.DEFAULT_LOCALE || 'en';
+    const routeDir = descriptor.file
+      ? path.dirname(path.isAbsolute(descriptor.file) ? descriptor.file : path.resolve(pagesDir, descriptor.file))
+      : '';
     let t;
     const translatorCache = context.translatorCache;
     if (!isDev && translatorCache) {
-      const transKey = `${pagesDir}::::${locale}::${defaultLocale}`;
+      const transKey = `${pagesDir}::${routeDir}::${locale}::${defaultLocale}`;
       t = translatorCache.get(transKey);
       if (!t) {
-        const translations = loadI18n(pagesDir, '', locale, false);
-        const fallbackTranslations = locale !== defaultLocale ? loadI18n(pagesDir, '', defaultLocale, false) : undefined;
+        const translations = loadI18n(pagesDir, routeDir, locale, false);
+        const fallbackTranslations = locale !== defaultLocale ? loadI18n(pagesDir, routeDir, defaultLocale, false) : undefined;
         t = createTranslator(translations, {
           locale,
           fallbackTranslations,
@@ -550,13 +564,18 @@ async function executePagePipeline(params) {
         translatorCache.set(transKey, t);
       }
     } else {
-      const translations = loadI18n(pagesDir, '', locale, isDev);
-      const fallbackTranslations = locale !== defaultLocale ? loadI18n(pagesDir, '', defaultLocale, isDev) : undefined;
+      const translations = loadI18n(pagesDir, routeDir, locale, isDev);
+      const fallbackTranslations = locale !== defaultLocale ? loadI18n(pagesDir, routeDir, defaultLocale, isDev) : undefined;
       t = createTranslator(translations, {
         locale,
         fallbackTranslations,
         fallbackLocale: defaultLocale,
       });
+    }
+
+    const fsy = createHelpers({ req, res, baseUrl, locale, t, defaultLocale });
+    if (context.pluginManager && typeof context.pluginManager.getHelpers === 'function') {
+      Object.assign(fsy, context.pluginManager.getHelpers());
     }
 
     const pageCtx = {
@@ -791,11 +810,29 @@ async function executePagePipeline(params) {
           });
         }
 
+        const maybeInjectClientI18n = (html) => {
+          if (pageDef && pageDef.clientI18n && typeof pageDef.clientI18n === 'object') {
+            const clientMessages = selectClientTranslations(
+              t.translations,
+              t.fallbackTranslations,
+              pageDef.clientI18n
+            );
+            const scriptTag = renderClientI18nScript({
+              locale,
+              defaultLocale,
+              messages: clientMessages,
+            });
+            return injectClientI18nIntoHtml(html, scriptTag);
+          }
+          return html;
+        };
+
         return new Promise((resolve, reject) => {
           nunjucks.render(njkCandidate, templateData, (err, rawHtml) => {
             if (err) return reject(err);
             resolvePendingSsrFragments(rawHtml, req)
-              .then((html) => {
+              .then((resolvedHtml) => {
+                const html = maybeInjectClientI18n(resolvedHtml);
                 if (res && !res.headersSent && !res.writableEnded && !res.finished) {
                   res.setHeader('Content-Type', 'text/html; charset=utf-8');
                   res.send(html);
@@ -809,7 +846,18 @@ async function executePagePipeline(params) {
 
       // 8. Render via definePage render() method
       if (typeof pageDef.render === 'function') {
-        const html = await pageDef.render(loadedData, pageCtx);
+        let html = await pageDef.render(loadedData, pageCtx);
+        if (typeof html === 'string' && pageDef.clientI18n && typeof pageDef.clientI18n === 'object') {
+          const clientMessages = selectClientTranslations(
+            t.translations,
+            t.fallbackTranslations,
+            pageDef.clientI18n
+          );
+          html = injectClientI18nIntoHtml(
+            html,
+            renderClientI18nScript({ locale, defaultLocale, messages: clientMessages })
+          );
+        }
         if (res && !res.headersSent && !res.writableEnded && !res.finished) {
           res.setHeader('Content-Type', 'text/html; charset=utf-8');
           return res.send(html);

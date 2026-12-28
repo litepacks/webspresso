@@ -460,10 +460,10 @@ function adminPanelPlugin(options = {}) {
       ctx.addRoute('post', `${adminPath}/api/extensions/export`, requireAuth, extensionHandlers.exportHandler);
       ctx.addRoute('get', `${adminPath}/api/extensions/activity`, requireAuth, extensionHandlers.activityLogHandler);
       
-      // RBAC guard: admin or superadmin required
+      // RBAC guard: admin or superadmin required (fail-closed)
       const requireAdminRole = (req, res, next) => {
         const role = req.session?.adminUser?.role;
-        if (role && role !== 'admin' && role !== 'superadmin') {
+        if (typeof role !== 'string' || (role !== 'admin' && role !== 'superadmin')) {
           return res.status(403).json({ error: 'Forbidden: admin role required' });
         }
         return next();
@@ -759,7 +759,45 @@ function generateAdminPanelHtml(adminPath, registry) {
     html.dark { color-scheme: dark; }
     :root {
       --primary-color: ${safePrimaryColor};
+
+      /* Local stacking scale (inside .admin-scroll-isolate) */
+      --z-base: 0;
+      --z-sticky-cell: 10;
+      --z-sticky-header: 20;
+      --z-sticky-corner: 30;
+
+      /* Global shell & overlay stacking scale */
+      --z-sticky-bar: 100;
+      --z-topbar: 200;
+      --z-sidebar-backdrop: 290;
+      --z-sidebar: 300;
+      --z-bulk-bar: 350;
+      --z-dropdown: 400;
+      --z-drawer-backdrop: 490;
+      --z-drawer: 500;
+      --z-modal-backdrop: 600;
+      --z-modal: 610;
+      --z-picker-modal: 650;
+      --z-confirm-modal: 700;
+      --z-toast: 800;
+      --z-tooltip: 900;
     }
+    .admin-scroll-isolate { position: relative; isolation: isolate; }
+    .admin-sticky-thead { position: sticky; top: 0; z-index: var(--z-sticky-header); }
+    .z-admin-sticky-bar { z-index: var(--z-sticky-bar); }
+    .z-admin-topbar { z-index: var(--z-topbar); }
+    .z-admin-sidebar-backdrop { z-index: var(--z-sidebar-backdrop); }
+    .z-admin-sidebar { z-index: var(--z-sidebar); }
+    .z-admin-bulk-bar { z-index: var(--z-bulk-bar); }
+    .z-admin-dropdown { z-index: var(--z-dropdown); }
+    .z-admin-drawer-backdrop { z-index: var(--z-drawer-backdrop); }
+    .z-admin-drawer { z-index: var(--z-drawer); }
+    .z-admin-modal-backdrop { z-index: var(--z-modal-backdrop); }
+    .z-admin-modal { z-index: var(--z-modal); }
+    .z-admin-picker-modal { z-index: var(--z-picker-modal); }
+    .z-admin-confirm-modal { z-index: var(--z-confirm-modal); }
+    .z-admin-toast { z-index: var(--z-toast); }
+    .z-admin-tooltip { z-index: var(--z-tooltip); }
     .bg-primary { background-color: var(--primary-color); }
     .text-primary { color: var(--primary-color); }
     .border-primary { border-color: var(--primary-color); }
@@ -773,29 +811,31 @@ function generateAdminPanelHtml(adminPath, registry) {
       .admin-table-sticky-check {
         position: sticky;
         left: 0;
-        z-index: 5;
+        width: 48px;
+        min-width: 48px;
+        z-index: var(--z-sticky-cell);
         box-shadow: 4px 0 8px -4px rgba(0, 0, 0, 0.08);
       }
       th.admin-table-sticky-check {
-        z-index: 15;
+        z-index: var(--z-sticky-corner);
       }
       .admin-table-sticky-first {
         position: sticky;
-        left: 40px;
-        z-index: 5;
+        left: 48px;
+        z-index: var(--z-sticky-cell);
         box-shadow: 4px 0 8px -4px rgba(0, 0, 0, 0.08);
       }
       th.admin-table-sticky-first {
-        z-index: 15;
+        z-index: var(--z-sticky-corner);
       }
       .admin-table-sticky-actions {
         position: sticky;
         right: 0;
-        z-index: 5;
+        z-index: var(--z-sticky-cell);
         box-shadow: -4px 0 8px -4px rgba(0, 0, 0, 0.08);
       }
       th.admin-table-sticky-actions {
-        z-index: 15;
+        z-index: var(--z-sticky-corner);
       }
     }
   </style>

@@ -171,7 +171,7 @@ const BulkActionsBar = {
     
     if (selectedCount === 0) return null;
 
-    return m('div.fixed.bottom-0.left-0.right-0.bg-white dark:bg-slate-800.border-t.shadow-lg.p-4.z-50', [
+    return m('div.fixed.bottom-0.left-0.lg:left-64.right-0.bg-white dark:bg-slate-800.border-t.shadow-lg.p-4.z-admin-bulk-bar', [
       m('div.max-w-7xl.mx-auto.flex.items-center.justify-between', [
         m('div.flex.items-center.gap-4', [
           m('span.text-sm.font-medium.text-gray-700', 
@@ -208,7 +208,7 @@ const ConfirmModal = {
   view(vnode) {
     const { title, message, onConfirm, onCancel, confirmLabel = 'Confirm', confirmColor = 'red' } = vnode.attrs;
 
-    return m('div.fixed.inset-0.bg-black.bg-opacity-50.flex.items-center.justify-center.z-50', {
+    return m('div.fixed.inset-0.bg-black.bg-opacity-50.flex.items-center.justify-center.z-admin-confirm-modal', {
       onclick: (e) => {
         if (e.target === e.currentTarget) onCancel();
       },

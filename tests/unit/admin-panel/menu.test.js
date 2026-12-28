@@ -94,7 +94,7 @@ describe('Menu Component Generation', () => {
     });
 
     it('should include backdrop overlay for mobile', () => {
-      expect(code).toContain('bg-black.bg-opacity-50.z-30.lg:hidden');
+      expect(code).toContain('bg-black.bg-opacity-50.z-admin-sidebar-backdrop.lg:hidden');
     });
 
     it('should toggle sidebar visibility based on sidebarOpen state', () => {
@@ -133,9 +133,9 @@ describe('Menu Component Generation', () => {
     });
 
     it('should have fixed positioning with z-index layering', () => {
-      expect(code).toContain('.z-40.transition-transform');
-      expect(code).toContain('.z-30.lg:hidden');
-      expect(code).toContain('.z-20');
+      expect(code).toContain('.z-admin-sidebar.transition-transform');
+      expect(code).toContain('.z-admin-sidebar-backdrop.lg:hidden');
+      expect(code).toContain('.z-admin-topbar');
     });
   });
 

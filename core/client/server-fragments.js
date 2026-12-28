@@ -882,6 +882,18 @@ function createFragmentRefreshHandler(config) {
       if (!isGet && req.headers && req.headers['sec-fetch-site'] === 'cross-site') {
         throw new ForbiddenError('Cross-site fragment refresh requests are forbidden.');
       }
+      if (!isGet && req.headers && req.headers.origin) {
+        const expectedHost = (typeof req.get === 'function' ? req.get('host') : req.headers.host) || '';
+        let originHost = null;
+        try {
+          originHost = new URL(String(req.headers.origin)).host;
+        } catch {
+          originHost = null;
+        }
+        if (!originHost || !expectedHost || originHost.toLowerCase() !== String(expectedHost).toLowerCase()) {
+          throw new ForbiddenError('Cross-origin fragment refresh requests are forbidden.');
+        }
+      }
       const payload = isGet ? req.query || {} : req.body || {};
 
       const pagePath = payload.pagePath || payload.page || req.headers['x-webspresso-page'] || '/';
@@ -967,9 +979,21 @@ function createFragmentRefreshHandler(config) {
       }
 
       // 3. Build request context & `fsy` helper with request-scoped memoization
-      const fsy = typeof buildFsy === 'function' ? buildFsy(req) : {};
-      const ctx = typeof buildContext === 'function' ? buildContext(req, res, { fsy }) : { req, res, fsy };
+      const fsy = typeof buildFsy === 'function' ? buildFsy(req, entry) : {};
+      const ctx = typeof buildContext === 'function' ? buildContext(req, res, { fsy, entry }) : { req, res, fsy };
+      if (ctx && ctx.locale === undefined && fsy && fsy.locale !== undefined) {
+        ctx.locale = fsy.locale;
+      }
+      if (ctx && ctx.t === undefined && fsy && fsy.t !== undefined) {
+        ctx.t = fsy.t;
+      }
       ensureRequestMemo(req, ctx);
+
+      const fragmentBaseRenderCtx = {
+        fsy,
+        ...(ctx && ctx.locale !== undefined ? { locale: ctx.locale } : {}),
+        ...(ctx && ctx.t !== undefined ? { t: ctx.t } : {}),
+      };
 
       req.__isWebspressoFragmentRefresh = true;
       req.__refreshedFragmentIds = new Set(requestedFragments.map((it) => it.instanceId || `${it.name}:default`));
@@ -988,7 +1012,7 @@ function createFragmentRefreshHandler(config) {
         pagePath,
         nunjucksEnv,
         fsy,
-        getRenderCtx: () => ({ fsy }),
+        getRenderCtx: () => fragmentBaseRenderCtx,
       });
 
       const results = {};
@@ -1025,7 +1049,7 @@ function createFragmentRefreshHandler(config) {
             res,
             ctx,
             nunjucksEnv,
-            baseRenderCtx: { fsy },
+            baseRenderCtx: fragmentBaseRenderCtx,
             renderedInstanceIds,
           });
 
@@ -1059,6 +1083,33 @@ function createFragmentRefreshHandler(config) {
 
       const totalMs = Math.max(0, Date.now() - startTotal);
       res.setHeader('Cache-Control', 'no-store');
+      if (typeof res.setHeader === 'function') {
+        const existingVary = typeof res.getHeader === 'function' ? res.getHeader('Vary') : null;
+        const varyList = [];
+        if (Array.isArray(existingVary)) {
+          for (const v of existingVary) {
+            for (const part of String(v).split(',')) {
+              const trimmed = part.trim();
+              if (trimmed) varyList.push(trimmed);
+            }
+          }
+        } else if (typeof existingVary === 'string' && existingVary.trim()) {
+          for (const part of existingVary.split(',')) {
+            const trimmed = part.trim();
+            if (trimmed) varyList.push(trimmed);
+          }
+        }
+        const varySeen = new Set(varyList.map((h) => h.toLowerCase()));
+        if (!varySeen.has('*')) {
+          for (const needed of ['Accept-Language', 'X-Webspresso-Locale']) {
+            if (!varySeen.has(needed.toLowerCase())) {
+              varyList.push(needed);
+              varySeen.add(needed.toLowerCase());
+            }
+          }
+          res.setHeader('Vary', varyList.join(', '));
+        }
+      }
       const hasPartialErrors = Object.keys(fragmentErrors).length > 0;
       return res.status(200).json({
         ok: !hasPartialErrors,

@@ -828,6 +828,30 @@ function isColumnSortable(name, meta, model) {
   }
 
   /**
+   * Strip mass-assignment protected fields (model.hidden, tenant_id, deleted_at, PK, proto keys)
+   * from Admin CRUD create/update payloads.
+   */
+  function sanitizeAdminWritePayload(body, model) {
+    const forbidden = new Set(['__proto__', 'constructor', 'prototype', '_inlines', 'inlines', 'tenant_id', 'deleted_at']);
+    const pk = model?.primaryKey || 'id';
+    forbidden.add(pk);
+    if (model?.tenantField) forbidden.add(model.tenantField);
+    if (model?.softDeletes?.column) forbidden.add(model.softDeletes.column);
+    if (Array.isArray(model?.hidden)) {
+      for (const h of model.hidden) forbidden.add(h);
+    } else if (model?.hidden instanceof Set) {
+      for (const h of model.hidden) forbidden.add(h);
+    }
+    const clean = {};
+    if (!body || typeof body !== 'object') return clean;
+    for (const key of Object.keys(body)) {
+      if (forbidden.has(key)) continue;
+      clean[key] = body[key];
+    }
+    return clean;
+  }
+
+  /**
    * Create record
    */
   async function createRecordHandler(req, res) {
@@ -865,10 +889,8 @@ function isColumnSortable(name, meta, model) {
         }
       }
 
-      const payload = { ...req.body };
-      const inlinesData = payload._inlines || payload.inlines;
-      delete payload._inlines;
-      delete payload.inlines;
+      const payload = sanitizeAdminWritePayload(req.body, model);
+      const inlinesData = req.body?._inlines || req.body?.inlines;
 
       const repo = db.getRepository(model.name);
       const record = await repo.create(payload);
@@ -927,10 +949,8 @@ function isColumnSortable(name, meta, model) {
         }
       }
 
-      const payload = { ...req.body };
-      const inlinesData = payload._inlines || payload.inlines;
-      delete payload._inlines;
-      delete payload.inlines;
+      const payload = sanitizeAdminWritePayload(req.body, model);
+      const inlinesData = req.body?._inlines || req.body?.inlines;
 
       const repo = db.getRepository(model.name);
       const record = await repo.update(id, payload);
@@ -1206,7 +1226,11 @@ function isColumnSortable(name, meta, model) {
       const repo = db.getRepository(model.name);
       const result = await queryFn(repo);
 
-      res.json({ data: result });
+      const sanitized = (result && typeof result === 'object')
+        ? sanitizeForOutput(result, model)
+        : result;
+
+      res.json({ data: sanitized });
     } catch (error) {
       res.status(500).json({ error: error.message });
     }

@@ -991,11 +991,47 @@ function mountDevtool(runtime, options = {}) {
     `;
   }
 
+  function getI18nSnapshot() {
+    if (runtime && runtime.i18n && isFn(runtime.i18n.getSnapshot)) {
+      try {
+        return runtime.i18n.getSnapshot();
+      } catch (_e) {}
+    }
+    return {
+      locale: (runtime && runtime.locale) || 'en',
+      defaultLocale: 'en',
+      namespaces: [],
+      keyCount: 0,
+    };
+  }
+
+  function renderI18nTab(i18nSnap) {
+    const nsBadges = i18nSnap.namespaces && i18nSnap.namespaces.length > 0
+      ? i18nSnap.namespaces.map((ns) => `<span class="ws-badge ws-badge-info" style="margin-right:4px;">${escapeHtml(ns)}</span>`).join('')
+      : '<span style="color:#71717a;font-size:11px;">None hydrated (use fsy.clientI18n or definePage({ clientI18n }))</span>';
+
+    return `
+      <div class="ws-card" style="padding:12px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <strong style="font-size:13px;color:#fff;">🌍 Client i18n State</strong>
+          <span class="ws-badge ws-badge-success">${escapeHtml(i18nSnap.locale)}</span>
+        </div>
+        <div style="font-size:11px;color:#a1a1aa;margin-bottom:6px;">
+          Default Locale: <code>${escapeHtml(i18nSnap.defaultLocale)}</code> • Hydrated Keys: <strong>${Number(i18nSnap.keyCount || 0)}</strong>
+        </div>
+        <div style="font-size:11px;color:#a1a1aa;">
+          Namespaces: ${nsBadges}
+        </div>
+      </div>
+    `;
+  }
+
   function renderDrawer() {
     const controllers = getControllersSnapshot();
     const fragments = getFragmentsSnapshot();
     const network = getNetworkSnapshot();
     const storage = getStorageSnapshot();
+    const i18nSnap = getI18nSnapshot();
     const logs = (network && Array.isArray(network.logs)) ? network.logs : [];
 
     return `
@@ -1024,6 +1060,9 @@ function mountDevtool(runtime, options = {}) {
             <button class="ws-tab-btn ${activeTab === 'storage' ? 'active' : ''}" data-tab="storage">
               💾 Storage
             </button>
+            <button class="ws-tab-btn ${activeTab === 'i18n' ? 'active' : ''}" data-tab="i18n">
+              🌍 i18n (${escapeHtml(i18nSnap.locale)})
+            </button>
             <button class="ws-tab-btn ${activeTab === 'studio' ? 'active' : ''}" data-tab="studio">
               🛠️ Studio
             </button>
@@ -1049,7 +1088,9 @@ function mountDevtool(runtime, options = {}) {
                     ? renderLogsTab(logs)
                     : activeTab === 'storage'
                       ? renderStorageTab(storage)
-                      : renderStudioTab()
+                      : activeTab === 'i18n'
+                        ? renderI18nTab(i18nSnap)
+                        : renderStudioTab()
           }
         </div>
 
@@ -1361,6 +1402,7 @@ function mountDevtool(runtime, options = {}) {
         fragments: getFragmentsSnapshot(),
         network: getNetworkSnapshot(),
         storage: getStorageSnapshot(),
+        i18n: getI18nSnapshot(),
       };
     },
     getState(controllerName) {

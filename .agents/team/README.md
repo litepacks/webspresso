@@ -21,6 +21,8 @@ flowchart TD
 | **Product Lead** | [product-lead.md](./product-lead.md) | Owns triage, work breakdown, delegation, acceptance criteria, and final synthesis. |
 | **Dependency Security Engineer** | [dependency-security-engineer.md](./dependency-security-engineer.md) | Resolves `npm audit` and Dependabot vulnerabilities via safe upgrades and `overrides` without breaking peer/dependency boundaries. |
 | **AppSec Engineer** | [appsec-engineer.md](./appsec-engineer.md) | Fixes GitHub Code Scanning (CodeQL) alerts and runtime security issues across `core/`, `src/`, and `plugins/`. |
+| **Client Behavior & i18n Architect** | [client-i18n-architect.md](./client-i18n-architect.md) | Designs integration between `core/client` and the translation/i18n layer with minimal payload and SSR hydration safety. |
+| **Admin Panel UI & Layout Engineer** | [admin-ui-engineer.md](./admin-ui-engineer.md) | Audits and fixes Mithril.js Admin Panel layout, scroll, stacking contexts, and z-index scale contracts. |
 | **QA & Security Verifier** | [qa-security-verifier.md](./qa-security-verifier.md) | Runs `npm audit`, `npm run test:security`, `npm run check:types`, `npm run test:fast`, and targeted regression tests. |
 
 ## Delegation Protocol

@@ -53,7 +53,7 @@ describe('Webhook Sender Module', () => {
       capturedOptions = opts;
       return { status: 200, statusText: 'OK', text: async () => '' };
     });
-    await sendWebhook({ url: 'https://127.0.0.1:9/hook', event: 'x', payload: {} });
+    await sendWebhook({ url: 'https://127.0.0.1:9/hook', event: 'x', payload: {}, allowPrivateIps: true });
     expect(capturedOptions.redirect).toBe('manual');
   });
 

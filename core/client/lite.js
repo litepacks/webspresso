@@ -101,6 +101,8 @@ function getServerFragments() {
 function createLiteClientRuntime(options = {}) {
   const rootOption = options.root || options.document;
   const debug = NOOP_DEBUGGER;
+  const i18n = options.i18n || null;
+  const getLocale = options.getLocale || (i18n ? () => i18n.locale : undefined);
 
   const formsRegistry = new Map();
 
@@ -129,6 +131,7 @@ function createLiteClientRuntime(options = {}) {
     refetchInterval: options.refetchInterval,
     refetchIntervalInBackground: options.refetchIntervalInBackground,
     getCsrfToken: options.getCsrfToken || (() => discoverCsrfToken(rootOption)),
+    ...(getLocale ? { getLocale } : {}),
     onBeforePatch: (el) => {
       pruneDetachedForms(el);
     },
@@ -145,6 +148,7 @@ function createLiteClientRuntime(options = {}) {
     fetch: options.fetch,
     baseUrl: options.baseUrl || '',
     getCsrfToken: options.getCsrfToken || (() => discoverCsrfToken(rootOption)),
+    ...(getLocale ? { getLocale } : {}),
     onInvalidate: (tags, meta) => fragments.invalidate(tags, meta),
     onRefreshError: options.onRefreshError,
     debug,
@@ -162,6 +166,7 @@ function createLiteClientRuntime(options = {}) {
             root: rootOption,
             api,
             debug,
+            i18n,
             getRuntime: () => runtime,
             services: options.services,
           })
@@ -231,6 +236,16 @@ function createLiteClientRuntime(options = {}) {
     fragments,
     api,
     services,
+    ...(i18n
+      ? {
+          i18n,
+          t: i18n.t,
+          get locale() {
+            return i18n.locale;
+          },
+          setLocale: (nextLocale, setOpts) => i18n.setLocale(nextLocale, setOpts),
+        }
+      : {}),
     registerService: (name, def) => services.register(name, def),
     forms: {
       get: getFormHandle,

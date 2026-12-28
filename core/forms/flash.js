@@ -6,6 +6,33 @@
 
 const FLASH_SESSION_KEY = '__ws_flash';
 const FLASH_COOKIE_NAME = '__ws_flash';
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SANITIZE_DEPTH = 20;
+
+/**
+ * Recursively strip prototype-pollution keys (__proto__, constructor, prototype)
+ * from parsed flash payloads.
+ * @param {any} value
+ * @param {number} [depth=0]
+ * @returns {any}
+ */
+function sanitizeFlashValue(value, depth = 0) {
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return value;
+  }
+  if (depth >= MAX_SANITIZE_DEPTH) {
+    return null;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeFlashValue(item, depth + 1));
+  }
+  const clean = {};
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) continue;
+    clean[key] = sanitizeFlashValue(value[key], depth + 1);
+  }
+  return clean;
+}
 
 /**
  * Format and normalize errors into a standard `{ fieldName: string[] }` shape
@@ -82,7 +109,7 @@ function encodeFlashCookie(data) {
 }
 
 /**
- * Decode flash data from cookie
+ * Decode flash data from cookie (sanitized against prototype pollution)
  * @param {string} raw
  * @returns {Object|null}
  */
@@ -90,7 +117,11 @@ function decodeFlashCookie(raw) {
   if (!raw || typeof raw !== 'string') return null;
   try {
     const json = Buffer.from(raw, 'base64url').toString('utf8');
-    return JSON.parse(json);
+    const parsed = JSON.parse(json);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return sanitizeFlashValue(parsed);
   } catch {
     return null;
   }
@@ -131,10 +162,14 @@ function createFlashMiddleware(options = {}) {
       const shouldSign = options.signed !== undefined
         ? Boolean(options.signed)
         : Boolean(req.secret || options.secret);
+      const isSecure = options.secure !== undefined
+        ? Boolean(options.secure)
+        : Boolean(req.secure || process.env.NODE_ENV === 'production');
       const cookieOpts = {
         path: '/',
         httpOnly: true,
         sameSite: 'lax',
+        secure: isSecure,
         maxAge: 300000, // 5 minutes
       };
       if (shouldSign && (req.secret || options.secret)) {
@@ -185,8 +220,8 @@ function createFlashMiddleware(options = {}) {
   function withInput(customInput) {
     const req = this.req;
     const input = customInput || req.body || {};
-    // Exclude sensitive fields by default
-    const sanitized = { ...input };
+    // Exclude sensitive fields and prototype-pollution keys by default
+    const sanitized = sanitizeFlashValue(typeof input === 'object' && input !== null ? input : {});
     delete sanitized.password;
     delete sanitized.password_confirmation;
     delete sanitized.confirmPassword;
@@ -234,19 +269,29 @@ function createFlashMiddleware(options = {}) {
       ? Boolean(options.signed)
       : Boolean(req.secret || options.secret);
 
+    const isSecure = options.secure !== undefined
+      ? Boolean(options.secure)
+      : Boolean(req.secure || process.env.NODE_ENV === 'production');
+    const clearOpts = {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isSecure,
+    };
+
     if (req.session && req.session[FLASH_SESSION_KEY]) {
-      incomingFlash = req.session[FLASH_SESSION_KEY] || {};
+      incomingFlash = sanitizeFlashValue(req.session[FLASH_SESSION_KEY]) || {};
       // Delete from session for next request (consume)
       delete req.session[FLASH_SESSION_KEY];
     } else if (req.signedCookies && cookieName in req.signedCookies) {
       const signedVal = req.signedCookies[cookieName];
       incomingFlash = (signedVal && typeof signedVal === 'string') ? (decodeFlashCookie(signedVal) || {}) : {};
       // Clear cookie immediately
-      res.clearCookie(cookieName, { path: '/' });
+      res.clearCookie(cookieName, clearOpts);
     } else if (!shouldSign && req.cookies && req.cookies[cookieName]) {
       incomingFlash = decodeFlashCookie(req.cookies[cookieName]) || {};
       // Clear cookie immediately
-      res.clearCookie(cookieName, { path: '/' });
+      res.clearCookie(cookieName, clearOpts);
     }
 
     // Attach to request context for Nunjucks helpers; outgoing state is persisted for the NEXT request
@@ -267,6 +312,8 @@ function createFlashMiddleware(options = {}) {
 module.exports = {
   createFlashMiddleware,
   normalizeErrors,
+  decodeFlashCookie,
+  sanitizeFlashValue,
   FLASH_SESSION_KEY,
   FLASH_COOKIE_NAME,
 };

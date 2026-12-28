@@ -14,6 +14,7 @@
  * @param {Function} [config.render] - Component renderer (used for pure JS pages): (data, ctx) => string|Promise<string>
  * @param {string|boolean} [config.layout] - Layout override
  * @param {Object} [config.hooks] - Page lifecycle hooks
+ * @param {{ allow?: string[], keys?: string[] }} [config.clientI18n] - Opt-in positive allowlist of i18n namespaces/keys hydrated into `<script type="application/json" id="__webspresso_i18n__">`
  * @returns {Object}
  */
 function definePage(config = {}) {

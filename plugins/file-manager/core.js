@@ -4,6 +4,7 @@
  */
 
 const fs = require('fs/promises');
+const fsSync = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 const { randomBytes } = require('crypto');
@@ -159,9 +160,53 @@ function resolveSafePath(baseDir, relPath = '') {
 
   const targetPath = path.resolve(normalizedBase, cleanRel);
 
-  // Guarantee target is within baseDir
+  // Guarantee lexical target is within baseDir
   if (!targetPath.startsWith(normalizedBase + path.sep) && targetPath !== normalizedBase) {
     throw new SecurityError('Path traversal attempt detected', 403);
+  }
+
+  // Symlink escape protection: verify canonical realpath of target (or deepest existing ancestor)
+  // stays strictly inside the canonical realpath of baseDir.
+  let realBase;
+  try {
+    realBase = fsSync.realpathSync(normalizedBase);
+  } catch {
+    realBase = normalizedBase;
+  }
+
+  let probe = targetPath;
+  while (true) {
+    try {
+      const lstat = fsSync.lstatSync(probe);
+      let realProbe;
+      try {
+        realProbe = fsSync.realpathSync(probe);
+      } catch {
+        if (lstat.isSymbolicLink()) {
+          const linkTarget = fsSync.readlinkSync(probe);
+          const resolvedLink = path.resolve(path.dirname(probe), linkTarget);
+          if (!resolvedLink.startsWith(realBase + path.sep) && resolvedLink !== realBase) {
+            throw new SecurityError('Symlink escape attempt detected', 403);
+          }
+        }
+        break;
+      }
+      if (!realProbe.startsWith(realBase + path.sep) && realProbe !== realBase) {
+        throw new SecurityError('Symlink escape attempt detected', 403);
+      }
+      break;
+    } catch (err) {
+      if (err instanceof SecurityError) throw err;
+      if (err && err.code === 'ENOENT') {
+        const parent = path.dirname(probe);
+        if (parent === probe || (!parent.startsWith(normalizedBase + path.sep) && parent !== normalizedBase)) {
+          break;
+        }
+        probe = parent;
+        continue;
+      }
+      break;
+    }
   }
 
   return targetPath;

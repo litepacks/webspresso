@@ -20,6 +20,9 @@ const DANGEROUS_EXTENSIONS = new Set([
   'jsp', 'jspx', 'jsw', 'jsv', 'jspf',
   'asp', 'aspx', 'axd', 'asx', 'ashx', 'asmx',
   'cgi', 'pl', 'pm', 'py', 'pyc', 'pyo', 'rb',
+  // Browser-executed active script / Stored XSS extensions
+  'html', 'htm', 'xhtml', 'shtml', 'mhtml',
+  'js', 'mjs', 'cjs', 'jsx',
   // System & Config files
   'htaccess', 'htpasswd', 'ini', 'env', 'config', 'conf', 'passwd', 'shadow',
 ]);
@@ -30,7 +33,7 @@ const DANGEROUS_EXTENSIONS = new Set([
 const COMMON_SAFE_EXTENSIONS = new Set([
   'jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'avif', 'bmp', 'ico', 'tiff',
   'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf',
-  'txt', 'csv', 'md', 'json', 'xml', 'html', 'css', 'js', 'ts', 'jsx', 'tsx',
+  'txt', 'csv', 'md', 'json', 'xml', 'css',
   'sql', 'yaml', 'yml', 'zip', 'tar', 'gz', 'mp3', 'wav', 'mp4', 'mov', 'webm',
 ]);
 

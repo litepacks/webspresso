@@ -428,8 +428,8 @@ function generateQueueComponent(options = {}) {
         return m('div', { class: 'ws-queue-container', style: 'padding: 24px 0;' }, [
           // Toast Notification
           successToast ? m('div', {
-            class: 'ws-toast',
-            style: 'position: fixed; bottom: 24px; right: 24px; z-index: 9999; background: #0f172a; color: #f8fafc; padding: 12px 20px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.25); display: flex; align-items: center; gap: 10px; font-weight: 500; font-size: 14px; border: 1px solid #334155;'
+            class: 'ws-toast z-admin-toast',
+            style: 'position: fixed; bottom: 24px; right: 24px; background: #0f172a; color: #f8fafc; padding: 12px 20px; border-radius: 8px; box-shadow: 0 10px 25px rgba(0,0,0,0.25); display: flex; align-items: center; gap: 10px; font-weight: 500; font-size: 14px; border: 1px solid #334155;'
           }, [
             m('span', { style: 'color: #10b981; font-size: 18px;' }, '✓'),
             successToast
@@ -838,7 +838,8 @@ function generateQueueComponent(options = {}) {
 
           // Job Detail Modal (JSON payload & Error Stack Trace)
           showDetailModal && inspectingJob ? m('div', {
-            style: 'position: fixed; inset: 0; z-index: 10000; background: rgba(15, 23, 42, 0.6); display: flex; align-items: center; justify-content: center; padding: 20px;'
+            class: 'z-admin-modal',
+            style: 'position: fixed; inset: 0; background: rgba(15, 23, 42, 0.6); display: flex; align-items: center; justify-content: center; padding: 20px;'
           }, [
             m('div', {
               style: 'background: #ffffff; border-radius: 12px; width: 100%; max-width: 760px; max-height: 90vh; display: flex; flex-direction: column; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04); overflow: hidden;'
@@ -948,7 +949,8 @@ function generateQueueComponent(options = {}) {
 
           // Manual Job Dispatch Modal
           showDispatchModal ? m('div', {
-            style: 'position: fixed; inset: 0; z-index: 10000; background: rgba(15, 23, 42, 0.6); display: flex; align-items: center; justify-content: center; padding: 20px;'
+            class: 'z-admin-modal',
+            style: 'position: fixed; inset: 0; background: rgba(15, 23, 42, 0.6); display: flex; align-items: center; justify-content: center; padding: 20px;'
           }, [
             m('div', {
               style: 'background: #ffffff; border-radius: 12px; width: 100%; max-width: 640px; max-height: 90vh; display: flex; flex-direction: column; box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1); overflow: hidden;'

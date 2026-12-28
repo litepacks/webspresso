@@ -42,6 +42,12 @@ const {
   resolvePendingSsrFragments,
   createFragmentRefreshHandler,
 } = require('../core/client/server-fragments');
+const {
+  isValidBcp47Locale,
+  selectClientTranslations,
+  renderClientI18nScript,
+  injectClientI18nIntoHtml,
+} = require('../core/client/i18n-server');
 
 const CLIENT_FILE_RE = /\.(?:client\.(?:js|ts|mjs|cjs|jsx|tsx)|d\.ts)$/i;
 
@@ -915,6 +921,41 @@ function getPluralRules(locale) {
 const KEY_PARTS_CACHE = new Map();
 
 const FORBIDDEN_I18N_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const INTERPOLATION_RE = /\{\{\s*([^}\s]+)\s*\}\}/g;
+const hasOwn = Object.prototype.hasOwnProperty;
+
+/**
+ * Append `Accept-Language` and `X-Webspresso-Locale` to the response `Vary` header
+ * without duplicating existing entries or overwriting `Vary: *`.
+ * @param {Object} res
+ */
+function appendLocaleVaryHeader(res) {
+  if (!res || res.headersSent || typeof res.setHeader !== 'function') return;
+  const existing = typeof res.getHeader === 'function' ? res.getHeader('Vary') : null;
+  const currentList = [];
+  if (Array.isArray(existing)) {
+    for (const item of existing) {
+      for (const part of String(item).split(',')) {
+        const trimmed = part.trim();
+        if (trimmed) currentList.push(trimmed);
+      }
+    }
+  } else if (typeof existing === 'string' && existing.trim()) {
+    for (const part of existing.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) currentList.push(trimmed);
+    }
+  }
+  const seen = new Set(currentList.map((h) => h.toLowerCase()));
+  if (seen.has('*')) return;
+  for (const needed of ['Accept-Language', 'X-Webspresso-Locale']) {
+    if (!seen.has(needed.toLowerCase())) {
+      currentList.push(needed);
+      seen.add(needed.toLowerCase());
+    }
+  }
+  res.setHeader('Vary', currentList.join(', '));
+}
 
 function resolveTranslationValue(dict, key) {
   if (!dict || typeof dict !== 'object' || typeof key !== 'string') return undefined;
@@ -976,18 +1017,24 @@ function createTranslator(translations = {}, options = EMPTY_OBJECT) {
 
       if (count !== undefined && !Number.isNaN(count)) {
         const countStr = String(count);
-        if (typeof value[countStr] === 'string') {
+        if (!FORBIDDEN_I18N_KEYS.has(countStr) && hasOwn.call(value, countStr) && typeof value[countStr] === 'string') {
           value = value[countStr];
-        } else if (count === 0 && typeof value.zero === 'string') {
+        } else if (count === 0 && hasOwn.call(value, 'zero') && typeof value.zero === 'string') {
           value = value.zero;
         } else {
           const category = getPluralRules(locale).select(count);
-          if (typeof value[category] === 'string') {
+          if (!FORBIDDEN_I18N_KEYS.has(category) && hasOwn.call(value, category) && typeof value[category] === 'string') {
             value = value[category];
-          } else if (typeof value.other === 'string') {
+          } else if (hasOwn.call(value, 'other') && typeof value.other === 'string') {
             value = value.other;
           } else {
-            const firstString = Object.values(value).find((v) => typeof v === 'string');
+            let firstString;
+            for (const k of Object.keys(value)) {
+              if (!FORBIDDEN_I18N_KEYS.has(k) && typeof value[k] === 'string') {
+                firstString = value[k];
+                break;
+              }
+            }
             value = firstString !== undefined ? firstString : key;
           }
         }
@@ -1002,17 +1049,14 @@ function createTranslator(translations = {}, options = EMPTY_OBJECT) {
       return value;
     }
 
-    // Replace params like {{name}} in the translation (skip if no placeholders in template)
-    if (value.includes('{{') && interpolationParams && interpolationParams !== EMPTY_OBJECT && Object.keys(interpolationParams).length > 0) {
-      for (const [paramKey, paramValue] of Object.entries(interpolationParams)) {
-        let regex = lruGet(paramRegexCache, paramKey);
-        if (regex === undefined) {
-          const escaped = escapeRegExp(paramKey);
-          regex = new RegExp(`{{\\s*${escaped}\\s*}}`, 'g');
-          lruSet(paramRegexCache, paramKey, regex, MAX_PARAM_REGEX_CACHE);
-        }
-        value = value.replace(regex, () => String(paramValue));
-      }
+    // Single-pass static-regex interpolation prevents second-order template injection
+    // and prototype-key lookup (e.g. `{ user: '{{secret}}', secret: 'INTERNAL' }`).
+    if (value.includes('{{') && interpolationParams && interpolationParams !== EMPTY_OBJECT) {
+      value = value.replace(INTERPOLATION_RE, (match, paramKey) => {
+        if (FORBIDDEN_I18N_KEYS.has(paramKey)) return match;
+        if (!hasOwn.call(interpolationParams, paramKey)) return match;
+        return String(interpolationParams[paramKey]);
+      });
     }
 
     return value;
@@ -1021,6 +1065,8 @@ function createTranslator(translations = {}, options = EMPTY_OBJECT) {
   // Attach metadata & native formatting helpers to `t`
   t.locale = locale;
   t.translations = translations;
+  t.fallbackTranslations = fallbackTranslations;
+  t.fallbackLocale = opts.fallbackLocale || 'en';
 
   t.number = function formatNumber(num, numOpts) {
     if (num === null || num === undefined || Number.isNaN(Number(num))) return '';
@@ -1068,17 +1114,36 @@ function createTranslator(translations = {}, options = EMPTY_OBJECT) {
     if (!forms || typeof forms !== 'object') return '';
     const num = Number(count);
     const countStr = String(num);
-    let template = forms[countStr];
+    let template = (!FORBIDDEN_I18N_KEYS.has(countStr) && hasOwn.call(forms, countStr) && typeof forms[countStr] === 'string')
+      ? forms[countStr]
+      : undefined;
     if (typeof template !== 'string') {
-      if (num === 0 && typeof forms.zero === 'string') {
+      if (num === 0 && hasOwn.call(forms, 'zero') && typeof forms.zero === 'string') {
         template = forms.zero;
       } else {
         const category = getPluralRules(locale).select(num);
-        template = forms[category] || forms.other || Object.values(forms)[0] || '';
+        if (!FORBIDDEN_I18N_KEYS.has(category) && hasOwn.call(forms, category) && typeof forms[category] === 'string') {
+          template = forms[category];
+        } else if (hasOwn.call(forms, 'other') && typeof forms.other === 'string') {
+          template = forms.other;
+        } else {
+          let firstForm = '';
+          for (const k of Object.keys(forms)) {
+            if (!FORBIDDEN_I18N_KEYS.has(k) && typeof forms[k] === 'string') {
+              firstForm = forms[k];
+              break;
+            }
+          }
+          template = firstForm;
+        }
       }
     }
-    const allParams = { count: num, ...params };
-    return template.replace(/{{\s*(\w+)\s*}}/g, (_, k) => String(allParams[k] ?? ''));
+    const allParams = Object.assign(Object.create(null), { count: num }, params && typeof params === 'object' ? params : EMPTY_OBJECT);
+    return template.replace(INTERPOLATION_RE, (match, k) => {
+      if (FORBIDDEN_I18N_KEYS.has(k)) return match;
+      if (!hasOwn.call(allParams, k)) return '';
+      return String(allParams[k] ?? '');
+    });
   };
 
   t.has = function hasKey(key) {
@@ -1188,7 +1253,7 @@ function runHooks(globalHooks, routeHooks, hookName, ctx, ...extra) {
  * @returns {string} Locale code
  */
 function detectLocale(req, supported = parseSupportedLocaleSet(), def = getDefaultLocale(supported)) {
-  if (req.query && req.query.lang != null && req.query.lang !== '') {
+  if (req && req.query && req.query.lang != null && req.query.lang !== '') {
     const q = normalizeLocaleCandidate(String(req.query.lang));
     const hit = pickMatchingLocale(q, supported);
     if (hit) {
@@ -1196,9 +1261,25 @@ function detectLocale(req, supported = parseSupportedLocaleSet(), def = getDefau
     }
   }
 
-  const acceptLanguage = typeof req.get === 'function'
-    ? req.get('Accept-Language')
-    : (req.headers && (req.headers['accept-language'] || req.headers['Accept-Language']));
+  // Strict BCP-47 validation for explicit client locale header (`X-Webspresso-Locale`)
+  const explicitLocaleHeader = req
+    ? (typeof req.get === 'function'
+        ? req.get('X-Webspresso-Locale')
+        : (req.headers && (req.headers['x-webspresso-locale'] || req.headers['X-Webspresso-Locale'])))
+    : null;
+  if (explicitLocaleHeader && isValidBcp47Locale(String(explicitLocaleHeader))) {
+    const normalized = normalizeLocaleCandidate(String(explicitLocaleHeader));
+    const hit = pickMatchingLocale(normalized, supported);
+    if (hit) {
+      return hit;
+    }
+  }
+
+  const acceptLanguage = req
+    ? (typeof req.get === 'function'
+        ? req.get('Accept-Language')
+        : (req.headers && (req.headers['accept-language'] || req.headers['Accept-Language'])))
+    : null;
   if (acceptLanguage) {
     const candidates = String(acceptLanguage)
       .split(',')
@@ -1564,6 +1645,7 @@ function mountPages(app, options) {
                 isDev,
               });
               // Same envelope as other framework errors (status/error/message/code) plus issues
+              appendLocaleVaryHeader(res);
               return res.status(400).json({
                 status: 400,
                 error: 'Validation Error',
@@ -1580,6 +1662,7 @@ function mountPages(app, options) {
             routeDir: route.routeDir || (route.fullPath ? path.dirname(route.fullPath) : ''),
             isDev,
           });
+          appendLocaleVaryHeader(res);
 
           const apiCtx = Object.assign((err) => next(err), {
             req,
@@ -1659,6 +1742,7 @@ function mountPages(app, options) {
           const supported = parseSupportedLocaleSet();
           const defaultLocale = getDefaultLocale(supported);
           const locale = detectLocale(req, supported, defaultLocale);
+          appendLocaleVaryHeader(res);
           
           // Load translations (primary + fallback)
           let t;
@@ -1714,7 +1798,7 @@ function mountPages(app, options) {
           const pageMw = preResolvedPageMw || EMPTY_ARRAY;
         
         // Create context with plugin helpers merged
-        const baseHelpers = createHelpers({ req, res, locale, t });
+        const baseHelpers = createHelpers({ req, res, locale, t, defaultLocale });
         const pluginStaticHelpers = pluginManager ? pluginManager.getHelpers() : EMPTY_OBJECT;
         let pluginDynamicHelpers = null;
         if (pluginManager) {
@@ -1939,6 +2023,20 @@ function mountPages(app, options) {
 
         html = await resolvePendingSsrFragments(html, req);
 
+        if (config?.clientI18n && typeof config.clientI18n === 'object') {
+          const clientMessages = selectClientTranslations(
+            t.translations,
+            t.fallbackTranslations,
+            config.clientI18n
+          );
+          const i18nScriptTag = renderClientI18nScript({
+            locale,
+            defaultLocale,
+            messages: clientMessages,
+          });
+          html = injectClientI18nIntoHtml(html, i18nScriptTag);
+        }
+
         if (pluginManager) {
           const contentApi = pluginManager.getPluginAPI('content');
           if (contentApi?.maybeInjectInlineEdit) {
@@ -1992,6 +2090,7 @@ function mountPages(app, options) {
   app.__ssrPageEntries = ssrRoutes.map((r) => ({
     routePath: r.routePath,
     file: r.file,
+    routeDir: r.routeDir,
     getPageMod: () => (r.hasCompanionConfig ? loadRouteConfig(r.configPath, isDev) : null),
     cascadingMiddlewares: loadCascadingMiddlewares(absolutePagesDir, r.file, middlewares, isDev),
   }));
@@ -2004,22 +2103,35 @@ function mountPages(app, options) {
         ...(app.__discoveredPageEntries || []),
       ],
       nunjucksEnv: nunjucks,
-      buildFsy: (req) => {
+      buildFsy: (req, entry) => {
         const supported = parseSupportedLocaleSet();
         const defaultLocale = getDefaultLocale(supported);
         const locale = detectLocale(req, supported, defaultLocale);
-        const translations = loadI18n(absolutePagesDir, '', locale, isDev);
-        const t = createTranslator(translations, { locale, fallbackLocale: defaultLocale });
-        const baseHelpers = createHelpers({ req, res: req.res, locale, t });
+        const routeDir = entry?.routeDir
+          || (entry?.file ? path.dirname(path.isAbsolute(entry.file) ? entry.file : path.resolve(absolutePagesDir, entry.file)) : '');
+        const translations = loadI18n(absolutePagesDir, routeDir, locale, isDev);
+        const fallbackTranslations = (locale !== defaultLocale)
+          ? loadI18n(absolutePagesDir, routeDir, defaultLocale, isDev)
+          : EMPTY_OBJECT;
+        const t = createTranslator(translations, {
+          locale,
+          fallbackTranslations,
+          fallbackLocale: defaultLocale,
+        });
+        const baseHelpers = createHelpers({ req, res: req.res, locale, t, defaultLocale });
         const pluginStaticHelpers = pluginManager ? pluginManager.getHelpers() : EMPTY_OBJECT;
         return { ...baseHelpers, ...pluginStaticHelpers };
       },
       buildContext: (req, res, { fsy }) => {
+        const locale = (fsy && fsy.locale) || detectLocale(req);
+        const t = (fsy && fsy.t) || createTranslator(EMPTY_OBJECT, { locale });
         const ctx = {
           req,
           res,
           db,
           fsy,
+          locale,
+          t,
           params: req.params || {},
           query: req.query || {},
           user: req.user,
@@ -2118,6 +2230,8 @@ module.exports = {
   loadI18n,
   createTranslator,
   detectLocale,
+  appendLocaleVaryHeader,
+  isValidBcp47Locale,
   resolveMiddlewares,
   routeRegistrationMeta,
   compareRouteRegistrationOrder,

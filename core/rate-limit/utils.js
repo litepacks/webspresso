@@ -39,21 +39,53 @@ function parseWindow(window) {
 }
 
 /**
- * Extract client IP address from incoming request with reverse proxy support
+ * Parse an X-Forwarded-For header (string or string[]) into a flat array of trimmed non-empty IPs.
+ * @param {string|string[]} forwardedFor
+ * @returns {string[]}
+ */
+function parseForwardedForList(forwardedFor) {
+  if (!forwardedFor) return [];
+  const rawList = Array.isArray(forwardedFor) ? forwardedFor : [forwardedFor];
+  const ips = [];
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue;
+    for (const part of item.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) ips.push(trimmed);
+    }
+  }
+  return ips;
+}
+
+/**
+ * Extract client IP address from incoming request with safe reverse proxy support.
+ * Respects `options.trustProxy` and Express `req.app.get('trust proxy')`.
+ *
  * @param {Object} req
+ * @param {Object} [options]
+ * @param {boolean|number|string|string[]|Function} [options.trustProxy]
  * @returns {string} client IP
  */
 function extractClientIp(req, options = {}) {
   if (!req) return '127.0.0.1';
 
-  // 1. Direct req.ip (populated by Express if trust proxy is enabled)
+  // 1. Direct req.ip (populated by Express according to app.get('trust proxy'))
   if (req.ip && typeof req.ip === 'string') {
-    return req.ip;
+    const trimmed = req.ip.trim();
+    if (trimmed) return trimmed;
   }
 
-  const trustProxy = options.trustProxy !== undefined ? options.trustProxy === true : true;
+  const hasApp = Boolean(req.app && typeof req.app.get === 'function');
+  const trustProxySetting = (options && options.trustProxy !== undefined)
+    ? options.trustProxy
+    : (hasApp ? req.app.get('trust proxy') : true);
 
-  if (trustProxy) {
+  const isTrustedNumber = typeof trustProxySetting === 'number'
+    && Number.isFinite(trustProxySetting)
+    && trustProxySetting > 0;
+  const isTrustedBool = trustProxySetting === true;
+
+  if (isTrustedBool || isTrustedNumber) {
     const headers = req.headers || (req.header ? {
       'cf-connecting-ip': req.header('cf-connecting-ip'),
       'x-forwarded-for': req.header('x-forwarded-for'),
@@ -62,30 +94,34 @@ function extractClientIp(req, options = {}) {
       'true-client-ip': req.header('true-client-ip'),
     } : {});
 
-    // 2. Cloudflare Connecting IP
+    // 2. Cloudflare Connecting IP (only when proxy is trusted)
     const cfIp = headers['cf-connecting-ip'];
-    if (cfIp && typeof cfIp === 'string') {
+    if (cfIp && typeof cfIp === 'string' && cfIp.trim()) {
       return cfIp.trim();
     }
 
     // 3. Fastly / Akamai / True-Client-IP
     const fastlyIp = headers['fastly-client-ip'] || headers['true-client-ip'];
-    if (fastlyIp && typeof fastlyIp === 'string') {
+    if (fastlyIp && typeof fastlyIp === 'string' && fastlyIp.trim()) {
       return fastlyIp.trim();
     }
 
-    // 4. Standard X-Forwarded-For (take the first client IP in chain)
+    // 4. Standard X-Forwarded-For:
+    //    - Numeric hop count: right-to-left hop counting (prevents leftmost header spoofing)
+    //    - Boolean true: leftmost IP
     const forwardedFor = headers['x-forwarded-for'];
-    if (forwardedFor && typeof forwardedFor === 'string') {
-      const parts = forwardedFor.split(',');
-      if (parts.length > 0 && parts[0].trim()) {
-        return parts[0].trim();
+    const ips = parseForwardedForList(forwardedFor);
+    if (ips.length > 0) {
+      if (isTrustedNumber) {
+        const idx = Math.max(0, ips.length - Math.floor(trustProxySetting));
+        return ips[idx];
       }
+      return ips[0];
     }
 
     // 5. X-Real-IP
     const realIp = headers['x-real-ip'];
-    if (realIp && typeof realIp === 'string') {
+    if (realIp && typeof realIp === 'string' && realIp.trim()) {
       return realIp.trim();
     }
   }

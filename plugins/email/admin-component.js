@@ -243,7 +243,7 @@ function generateEmailComponent(options = {}) {
       var log = activeLog;
       var isFailed = log.status === 'failed';
 
-      return m('div.fixed.inset-0.z-50.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-xs', {
+      return m('div.fixed.inset-0.z-admin-modal.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-xs', {
         onclick: function(e) { if (e.target === e.currentTarget) activeLog = null; },
       }, [
         m('div.bg-white.dark:bg-slate-900.border.border-gray-200.dark:border-slate-800.rounded-2xl.shadow-2xl.w-full.max-w-2xl.max-h-[90vh].flex.flex-col.overflow-hidden', [
@@ -345,7 +345,7 @@ function generateEmailComponent(options = {}) {
     function renderQuickSendModal() {
       if (!quickSendOpen) return null;
 
-      return m('div.fixed.inset-0.z-50.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-xs', {
+      return m('div.fixed.inset-0.z-admin-modal.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-xs', {
         onclick: function(e) { if (e.target === e.currentTarget) quickSendOpen = false; },
       }, [
         m('div.bg-white.dark:bg-slate-900.border.border-gray-200.dark:border-slate-800.rounded-2xl.shadow-2xl.w-full.max-w-md.p-6.space-y-4', [
@@ -408,7 +408,7 @@ function generateEmailComponent(options = {}) {
 
         return m('div.p-6.space-y-6.max-w-7xl.mx-auto', [
           // Floating Toast
-          toast && m('div.fixed.bottom-6.right-6.z-50.flex.items-center.gap-2.px-4.py-3.rounded-xl.shadow-xl.text-sm.font-semibold.text-white.animate-fade-in.' + (toast.type === 'error' ? 'bg-rose-600' : 'bg-emerald-600'), [
+          toast && m('div.fixed.bottom-6.right-6.z-admin-toast.flex.items-center.gap-2.px-4.py-3.rounded-xl.shadow-xl.text-sm.font-semibold.text-white.animate-fade-in.' + (toast.type === 'error' ? 'bg-rose-600' : 'bg-emerald-600'), [
             m('span', toast.type === 'error' ? '⚠️' : '✅'),
             m('span', toast.message)
           ]),

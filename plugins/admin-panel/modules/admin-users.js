@@ -695,7 +695,7 @@ const AdminUsersPage = {
         ]),
 
         // Modal for Add / Edit Administrator
-        s.modalOpen && m('div.fixed.inset-0.z-50.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-sm', [
+        s.modalOpen && m('div.fixed.inset-0.z-admin-modal.flex.items-center.justify-center.p-4.bg-black/50.backdrop-blur-sm', [
           m('div.bg-white.dark:bg-slate-800.rounded-2xl.border.border-gray-200.dark:border-slate-700.shadow-2xl.max-w-lg.w-full.overflow-hidden.animate-fade-in', [
             // Modal Header
             m('div.flex.items-center.justify-between.px-6.py-4.border-b.border-gray-100.dark:border-slate-700', [

@@ -369,7 +369,7 @@ var AdminUI = {
       };
       var sCls = sizeMap[size] || sizeMap.md;
 
-      return m('div.fixed.inset-0.z-50.flex.items-center.justify-center.p-4.overflow-y-auto', [
+      return m('div.fixed.inset-0.z-admin-modal.flex.items-center.justify-center.p-4.overflow-y-auto', [
         m('div.fixed.inset-0.bg-black/50.backdrop-blur-sm.transition-opacity', {
           onclick: function() { if (attrs.onClose) attrs.onClose(); }
         }),
@@ -499,10 +499,10 @@ AdminToast.info = function(message, options) { return toastState.add('info', mes
 AdminToast.remove = function(id) { return toastState.remove(id); };
 AdminToast.clear = function() { return toastState.clear(); };
 
-var ToastContainer = {
+var ToastContainer = (typeof window !== 'undefined' && window.ToastContainer) ? window.ToastContainer : {
   view: function() {
     if (!toastState.items || toastState.items.length === 0) return null;
-    return m('div.fixed.top-4.right-4.z-50.flex.flex-col.gap-2.5.max-w-sm.w-full.pointer-events-none.px-4.sm:px-0',
+    return m('div.fixed.top-4.right-4.z-admin-toast.flex.flex-col.gap-2.5.max-w-sm.w-full.pointer-events-none.px-4.sm:px-0',
       toastState.items.map(function(t) {
         var typeConfig = {
           success: {
@@ -594,13 +594,13 @@ var AdminConfirm = function(options) {
   return confirmState.open(options);
 };
 
-var ConfirmModalContainer = {
+var ConfirmModalContainer = (typeof window !== 'undefined' && window.ConfirmModalContainer) ? window.ConfirmModalContainer : {
   view: function() {
     if (!confirmState.current) return null;
     var cur = confirmState.current;
     var isDanger = cur.danger || cur.confirmColor === 'red';
 
-    return m('div.fixed.inset-0.z-50.flex.items-center.justify-center.p-4', [
+    return m('div.fixed.inset-0.z-admin-confirm-modal.flex.items-center.justify-center.p-4', [
       m('div.fixed.inset-0.bg-black/50.backdrop-blur-sm', {
         onclick: function() { confirmState.close(false); }
       }),

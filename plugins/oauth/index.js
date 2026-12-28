@@ -300,7 +300,11 @@ function oauthPlugin(options = {}) {
           if (eqIdx === -1) continue;
           const k = part.slice(0, eqIdx).trim();
           if (k === name) {
-            return decodeURIComponent(part.slice(eqIdx + 1).trim());
+            try {
+              return decodeURIComponent(part.slice(eqIdx + 1).trim());
+            } catch {
+              return null;
+            }
           }
         }
         return null;
@@ -325,6 +329,10 @@ function oauthPlugin(options = {}) {
             _nonce: csrfNonce,
             ...extraState,
           };
+
+          if (req.session) {
+            req.session[OAUTH_NONCE_COOKIE] = csrfNonce;
+          }
 
           if (typeof res.cookie === 'function') {
             const isSecure = Boolean(req.secure || process.env.NODE_ENV === 'production');
@@ -389,13 +397,32 @@ function oauthPlugin(options = {}) {
             redirectUri,
           });
 
-          // Verify browser-bound CSRF nonce when state was created by initiation route
-          if (result.state && result.state._nonce) {
-            const cookieNonce = readCookieValue(req, OAUTH_NONCE_COOKIE);
-            if (typeof res.clearCookie === 'function') {
-              res.clearCookie(OAUTH_NONCE_COOKIE, { path: cleanPrefix });
-            }
-            if (!cookieNonce || !safeCompare(String(cookieNonce), String(result.state._nonce))) {
+          // Verify browser-bound CSRF nonce (fail-closed)
+          // Note: OAuthClient.handleCallback() returns state payload in `result.stateData`
+          const stateObj = (result && (result.stateData || result.state)) || {};
+          const expectedNonce = typeof stateObj._nonce === 'string' && stateObj._nonce.length > 0
+            ? stateObj._nonce
+            : null;
+          const cookieNonce = readCookieValue(req, OAUTH_NONCE_COOKIE);
+          const sessionNonce = (req.session && typeof req.session[OAUTH_NONCE_COOKIE] === 'string')
+            ? req.session[OAUTH_NONCE_COOKIE]
+            : null;
+          const boundNonce = cookieNonce || sessionNonce;
+
+          if (typeof res.clearCookie === 'function' && (cookieNonce || expectedNonce)) {
+            res.clearCookie(OAUTH_NONCE_COOKIE, {
+              path: cleanPrefix,
+              httpOnly: true,
+              sameSite: 'lax',
+              secure: Boolean(req.secure || process.env.NODE_ENV === 'production'),
+            });
+          }
+          if (req.session && OAUTH_NONCE_COOKIE in req.session) {
+            delete req.session[OAUTH_NONCE_COOKIE];
+          }
+
+          if (expectedNonce || boundNonce) {
+            if (!expectedNonce || !boundNonce || !safeCompare(String(boundNonce), String(expectedNonce))) {
               throw new OAuthError('OAuth CSRF state mismatch', 'CSRF_MISMATCH');
             }
           }
