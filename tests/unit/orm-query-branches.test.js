@@ -31,8 +31,10 @@ describe('ORM Ambient Transactions & Query Builder Branch Coverage', () => {
         expect(ctx.trx).toBe(mockTrx);
         expect(ctx.getScopeContext()).toBeDefined();
 
-        ctx.forTenant('tenant_abc');
-        expect(ctx.getScopeContext().tenantId).toBe('tenant_abc');
+        const scoped = ctx.forTenant('tenant_abc');
+        expect(scoped).not.toBe(ctx);
+        expect(scoped.getScopeContext().tenantId).toBe('tenant_abc');
+        expect(ctx.getScopeContext().tenantId).toBeUndefined();
       });
 
       // Test runTransaction with ambient transaction

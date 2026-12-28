@@ -23,6 +23,8 @@ flowchart TD
 | **AppSec Engineer** | [appsec-engineer.md](./appsec-engineer.md) | Fixes GitHub Code Scanning (CodeQL) alerts and runtime security issues across `core/`, `src/`, and `plugins/`. |
 | **Client Behavior & i18n Architect** | [client-i18n-architect.md](./client-i18n-architect.md) | Designs integration between `core/client` and the translation/i18n layer with minimal payload and SSR hydration safety. |
 | **Admin Panel UI & Layout Engineer** | [admin-ui-engineer.md](./admin-ui-engineer.md) | Audits and fixes Mithril.js Admin Panel layout, scroll, stacking contexts, and z-index scale contracts. |
+| **ORM Core & DX Architect** | [orm-architect.md](./orm-architect.md) | Designs `core/orm/` ergonomics, `zdb` schema/migrations, relations, transactions, and TypeScript inference. |
+| **ORM Performance & Scale Engineer** | [orm-perf-engineer.md](./orm-perf-engineer.md) | Audits `core/orm/` query performance, N+1/eager loading, caching, pooling, and batch/streaming throughput. |
 | **QA & Security Verifier** | [qa-security-verifier.md](./qa-security-verifier.md) | Runs `npm audit`, `npm run test:security`, `npm run check:types`, `npm run test:fast`, and targeted regression tests. |
 
 ## Delegation Protocol

@@ -49,6 +49,8 @@ class ModelEventsClass {
   constructor() {
     /** @type {Map<string, Set<Function>>} */
     this.listeners = new Map();
+    /** @type {Map<string, readonly Function[]>} */
+    this._resolvedCache = new Map();
     this.maxListeners = DEFAULT_MAX_LISTENERS;
   }
 
@@ -90,6 +92,7 @@ class ModelEventsClass {
 
     const set = this.listeners.get(event);
     set.add(callback);
+    this._resolvedCache.clear();
 
     // Memory leak detection & warning
     if (this.maxListeners > 0 && set.size > this.maxListeners) {
@@ -153,6 +156,9 @@ class ModelEventsClass {
       if (listeners.size === 0) {
         this.listeners.delete(event);
       }
+      if (removed) {
+        this._resolvedCache.clear();
+      }
       return removed;
     }
     return false;
@@ -168,21 +174,27 @@ class ModelEventsClass {
     } else {
       this.listeners.clear();
     }
+    this._resolvedCache.clear();
   }
 
   /**
    * Get all listeners matching an event (including wildcards)
    * @param {string} model - Model name
    * @param {string} hook - Hook name (e.g., 'beforeCreate')
-   * @returns {Function[]} Array of matching listeners
+   * @returns {readonly Function[]} Array of matching listeners
    */
   getMatchingListeners(model, hook) {
     if (this.listeners.size === 0) {
       return EMPTY_ARRAY;
     }
 
-    const listeners = [];
     const specificEvent = `${model}.${hook}`;
+    const cached = this._resolvedCache.get(specificEvent);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const listeners = [];
     const wildcardModel = `*.${hook}`;
     const wildcardHook = `${model}.*`;
     const wildcardAll = '*.*';
@@ -211,7 +223,12 @@ class ModelEventsClass {
       listeners.push(...waList);
     }
 
-    return listeners.length > 0 ? listeners : EMPTY_ARRAY;
+    const resolved = listeners.length > 0 ? Object.freeze(listeners) : EMPTY_ARRAY;
+    if (this._resolvedCache.size >= 1024) {
+      this._resolvedCache.clear();
+    }
+    this._resolvedCache.set(specificEvent, resolved);
+    return resolved;
   }
 
   /**
@@ -222,13 +239,7 @@ class ModelEventsClass {
    */
   hasListeners(model, hook) {
     if (this.listeners.size === 0) return false;
-    const l = this.listeners;
-    return (
-      l.has(`${model}.${hook}`) ||
-      l.has(`*.${hook}`) ||
-      l.has(`${model}.*`) ||
-      l.has('*.*')
-    );
+    return this.getMatchingListeners(model, hook).length > 0;
   }
 
   /**

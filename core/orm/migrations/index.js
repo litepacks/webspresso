@@ -5,6 +5,11 @@
  */
 
 const { generateMigrationTimestamp } = require('../utils');
+const {
+  DEFAULT_STALE_LOCK_THRESHOLD_MS,
+  inspectMigrationLock,
+  freeStaleMigrationLock,
+} = require('../migrate-cloud');
 
 /**
  * Create a migration manager
@@ -148,6 +153,65 @@ function createMigrationManager(knex, config = {}) {
      */
     async down(name) {
       await knex.migrate.down({ ...migrationConfig, name });
+    },
+
+    /**
+     * Safely release a stale migration lock.
+     * Refuses to break fresh/active or unverifiable locks unless `{ force: true }` is passed.
+     * @param {Object} [options={}]
+     * @param {boolean} [options.force=false] - Forcefully release even a fresh/active lock
+     * @param {number} [options.staleLockThresholdMs=600000] - Minimum lock age (ms) to consider a lease stale
+     * @returns {Promise<{ unlocked: boolean, reason: string, ageMs?: number }>}
+     */
+    async unlock(options = {}) {
+      const {
+        force = false,
+        staleLockThresholdMs = DEFAULT_STALE_LOCK_THRESHOLD_MS,
+      } = options;
+
+      if (force) {
+        await freeStaleMigrationLock(knex, migrationConfig);
+        return { unlocked: true, reason: 'forced' };
+      }
+
+      const inspection = await inspectMigrationLock(knex, migrationConfig, {
+        force: false,
+        staleLockThresholdMs,
+      });
+
+      if (!inspection.locked) {
+        return { unlocked: false, reason: inspection.reason };
+      }
+
+      if (inspection.stale) {
+        await freeStaleMigrationLock(knex, migrationConfig);
+        return {
+          unlocked: true,
+          reason: inspection.reason,
+          ...(inspection.ageMs !== undefined ? { ageMs: inspection.ageMs } : {}),
+        };
+      }
+
+      if (inspection.reason === 'lease_fresh') {
+        throw new Error(
+          `Migration lock "${inspection.lockTable}" is still fresh ` +
+          `(age ${inspection.ageMs}ms <= threshold ${staleLockThresholdMs}ms). ` +
+          'Pass { force: true } to break an active lock.'
+        );
+      }
+
+      if (inspection.reason === 'advisory_lock_held') {
+        throw new Error(
+          `Migration lock "${inspection.lockTable}" is actively held by another process (DB advisory lock busy). ` +
+          'Pass { force: true } to break an active lock.'
+        );
+      }
+
+      throw new Error(
+        `Migration lock "${inspection.lockTable}" age cannot be verified ` +
+        '(no lease timestamp or DB advisory lock available). ' +
+        'Pass { force: true } to force unlock.'
+      );
     },
 
     /**

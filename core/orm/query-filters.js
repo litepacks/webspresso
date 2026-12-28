@@ -278,12 +278,15 @@ function buildFilteredQuery(repoOrQuery, filters, options = {}) {
     return query;
   }
 
-  const model = options.model || (repoOrQuery && repoOrQuery.model);
+  const model = options.model !== undefined
+    ? options.model
+    : ((repoOrQuery && repoOrQuery.model) || (query && query.model));
+  const hasModelRef = model !== undefined;
   const columns = model?.columns;
 
   for (const [column, filter] of Object.entries(filters)) {
     if (!filter) continue;
-    if (columns && typeof columns.has === 'function' && !columns.has(column)) {
+    if (hasModelRef && !isPublicColumn(model, column)) {
       continue;
     }
 
@@ -322,12 +325,17 @@ function buildFilteredQuery(repoOrQuery, filters, options = {}) {
  * @returns {{ query: Object, countQuery: Object }} Mutated query instances
  */
 /**
- * Whether an untrusted query-string key may filter on this column.
- * Hidden columns are excluded: filtering on them (e.g. ?passwordHash[like]=a%)
- * would leak their values through result counts even though responses omit them.
+ * Whether an untrusted query-string key or filter key may reference this column.
+ * Fail-closed: rejects when `model.columns` is absent/empty, when the column is not
+ * declared on the model, or when the column is listed in `model.hidden`.
+ * Hidden columns are excluded because filtering/searching/sorting on them
+ * (e.g. ?passwordHash[like]=a%) would leak their values through result counts
+ * or ordering even though responses omit them.
  */
 function isPublicColumn(model, column) {
-  if (!model || !model.columns || typeof model.columns.has !== 'function') return true;
+  if (!column || typeof column !== 'string') return false;
+  if (!model || !model.columns || typeof model.columns.has !== 'function') return false;
+  if (typeof model.columns.size === 'number' && model.columns.size === 0) return false;
   if (!model.columns.has(column)) return false;
   return !(Array.isArray(model.hidden) && model.hidden.includes(column));
 }
@@ -345,12 +353,12 @@ function applyColumnFilters(query, countQuery, model, reqOrQuery) {
     return { query: q, countQuery: c };
   }
 
-  const hasColumns = model && model.columns && typeof model.columns.has === 'function';
+  const hasColumns = model && model.columns && typeof model.columns.get === 'function';
 
   // 1. Process dedicated filter object: ?filter[col]=... or ?filter[col][op]=... or ?filter={ col: { op, value } }
   if (rawQuery.filter && typeof rawQuery.filter === 'object') {
     for (const [col, colFilter] of Object.entries(rawQuery.filter)) {
-      if (hasColumns && !isPublicColumn(model, col)) continue;
+      if (!isPublicColumn(model, col)) continue;
       const meta = hasColumns ? model.columns.get(col) : null;
 
       if (colFilter && typeof colFilter === 'object' && !Array.isArray(colFilter)) {
@@ -378,7 +386,7 @@ function applyColumnFilters(query, countQuery, model, reqOrQuery) {
     if (RESERVED_QUERY_KEYS.has(key) || key === 'filter') {
       continue;
     }
-    if (hasColumns && !isPublicColumn(model, key)) {
+    if (!isPublicColumn(model, key)) {
       continue;
     }
     const meta = hasColumns ? model.columns.get(key) : null;

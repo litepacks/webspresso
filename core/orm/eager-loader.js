@@ -7,6 +7,7 @@
 const { resolveRelationModel, getRelationKeys } = require('./model');
 const { applyScopes, createScopeContext } = require('./scopes');
 const { getJsonColumns, deserializeJsonFields } = require('./json-fields');
+const { applyHiddenSerialization } = require('./hidden');
 
 const RELATION_TREE_CACHE_LIMIT = 512;
 const relationTreeCache = new Map();
@@ -261,6 +262,8 @@ async function loadRelations(records, relationNames, model, knex, scopeContext) 
       )
     );
   }
+
+  applyHiddenSerialization(model, records);
 
   return records;
 }

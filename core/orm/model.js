@@ -18,6 +18,95 @@ const zdb = z ? createSchemaHelpers(z) : null;
 const modelRegistry = new Map();
 
 /**
+ * Monotonic version incremented whenever models are registered or unregistered.
+ * Used by core/orm/hidden.js to invalidate cached relation-graph hidden plans.
+ * @type {number}
+ */
+let registryVersion = 0;
+
+/**
+ * Get the current model registry version
+ * @returns {number}
+ */
+function getRegistryVersion() {
+  return registryVersion;
+}
+
+/**
+ * Bump registry version and clear per-model cached hidden plans
+ */
+function bumpRegistryVersion() {
+  registryVersion += 1;
+  for (const model of modelRegistry.values()) {
+    if (model && model._hiddenPlan) {
+      model._hiddenPlan = null;
+    }
+  }
+}
+
+/**
+ * Validate and normalize model-level `indexes` declarations.
+ * Accepts:
+ *  - `'col'`
+ *  - `['col1', 'col2']`
+ *  - `{ columns: ['col1', 'col2'] | 'col', unique?: boolean, name?: string }`
+ *
+ * @param {Array} indexes - Raw indexes configuration
+ * @param {string} modelName - Model name for error messages
+ * @returns {Array<{ columns: string[], unique: boolean, name: string | null }>}
+ */
+function normalizeModelIndexes(indexes, modelName) {
+  if (indexes === undefined || indexes === null) {
+    return [];
+  }
+  if (!Array.isArray(indexes)) {
+    throw new Error(`Model "${modelName}" indexes must be an array`);
+  }
+
+  return indexes.map((entry, idx) => {
+    let columns;
+    let unique = false;
+    let name = null;
+
+    if (typeof entry === 'string') {
+      columns = [entry];
+    } else if (Array.isArray(entry)) {
+      columns = entry;
+    } else if (entry && typeof entry === 'object') {
+      columns = typeof entry.columns === 'string' ? [entry.columns] : entry.columns;
+      unique = Boolean(entry.unique);
+      if (entry.name !== undefined && entry.name !== null) {
+        if (typeof entry.name !== 'string' || entry.name.trim().length === 0) {
+          throw new Error(`Index #${idx} in model "${modelName}" must have a non-empty string name`);
+        }
+        name = entry.name;
+      }
+    } else {
+      throw new Error(
+        `Invalid index definition at position ${idx} in model "${modelName}". ` +
+        'Expected a column name, array of column names, or { columns, unique?, name? } object.'
+      );
+    }
+
+    if (
+      !Array.isArray(columns) ||
+      columns.length === 0 ||
+      columns.some((c) => typeof c !== 'string' || c.trim().length === 0)
+    ) {
+      throw new Error(
+        `Index #${idx} in model "${modelName}" must specify a non-empty array of column name strings`
+      );
+    }
+
+    return {
+      columns: [...columns],
+      unique,
+      name,
+    };
+  });
+}
+
+/**
  * Define a new model
  * @param {import('./types').ModelOptions} options - Model configuration
  * @returns {import('./types').ModelDefinition}
@@ -30,6 +119,7 @@ function defineModel(options) {
     primaryKey = 'id',
     relations = {},
     scopes = {},
+    indexes: indexesOpt,
     admin = {},
     rest = {},
     hooks = {},
@@ -186,6 +276,10 @@ function defineModel(options) {
     throw new Error(`Model "${name}" is already defined`);
   }
 
+  // Validate and normalize model-level composite/single indexes
+  const rawIndexes = indexesOpt !== undefined ? indexesOpt : nestedOptions.indexes;
+  const normalizedIndexes = normalizeModelIndexes(rawIndexes, name);
+
   // Extract column metadata from schema
   const columns = extractColumnsFromSchema(normalizedSchema);
 
@@ -309,6 +403,7 @@ function defineModel(options) {
       ...nestedOptions,
     },
     columns,
+    indexes: normalizedIndexes,
     admin: {
       enabled: admin.enabled === true, // Explicit boolean check
       label: admin.label || name,
@@ -359,6 +454,9 @@ function defineModel(options) {
 
   // Register model
   modelRegistry.set(name, model);
+
+  // Invalidate cached hidden-field graph plans (new model may resolve lazy relations)
+  bumpRegistryVersion();
 
   // Register model-level hooks with ModelEvents
   registerModelHooks(name, hooks);
@@ -454,6 +552,7 @@ function hasModel(name) {
  * Clear the model registry (useful for testing)
  */
 function clearRegistry() {
+  bumpRegistryVersion();
   for (const unsubs of modelHookUnsubs.values()) {
     for (const unsub of unsubs) {
       try { unsub(); } catch (_) {}
@@ -477,7 +576,11 @@ function unregisterModel(name) {
     }
     modelHookUnsubs.delete(modelName);
   }
-  return modelRegistry.delete(modelName);
+  const removed = modelRegistry.delete(modelName);
+  if (removed) {
+    bumpRegistryVersion();
+  }
+  return removed;
 }
 
 /**
@@ -564,6 +667,7 @@ module.exports = {
   resolveRelationModel,
   getRelationKeys,
   isCascadeEnabled,
+  getRegistryVersion,
   // Export registry for testing
   _registry: modelRegistry,
 };

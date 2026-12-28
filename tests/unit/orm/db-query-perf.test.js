@@ -60,8 +60,8 @@ describe('db.query() Direct QueryBuilder Instantiation & Allocations', () => {
     expect(qb.model.name).toBe('QueryUser');
   });
 
-  it('db.query(modelName) executes queries and returns matching rows', async () => {
-    const users = await db.query('QueryUser').orderBy('name', 'asc').get();
+  it('db.query(modelName) executes queries and returns matching rows with explicit withoutTenant()', async () => {
+    const users = await db.query('QueryUser').withoutTenant().orderBy('name', 'asc').get();
     expect(users).toHaveLength(3);
     expect(users.map((u) => u.name)).toEqual(['Alice', 'Bob', 'Charlie']);
   });
@@ -81,7 +81,7 @@ describe('db.query() Direct QueryBuilder Instantiation & Allocations', () => {
   it('trxContext.query works inside db.transaction', async () => {
     await db.transaction(async (trxCtx) => {
       expect(typeof trxCtx.query).toBe('function');
-      const qb = trxCtx.query('QueryUser');
+      const qb = trxCtx.query('QueryUser').withoutTenant();
       expect(qb).toBeInstanceOf(QueryBuilder);
 
       const users = await qb.where('role', 'admin').get();

@@ -5,6 +5,7 @@
  */
 
 const { ensureArray } = require('./utils');
+const { isPublicColumn } = require('./query-filters');
 
 /**
  * Detect database dialect from Knex instance
@@ -35,27 +36,68 @@ function tokenizeSearchTerm(term) {
 }
 
 /**
- * Normalize and validate search columns for a model
+ * Normalize and validate search columns for a model.
+ * Enforces fail-closed `isPublicColumn()` so hidden or undeclared columns
+ * cannot be searched (preventing blind search-oracle exfiltration of secrets).
  * @param {Object} model
  * @param {string|string[]} [columns]
  * @returns {string[]}
  */
 function normalizeSearchColumns(model, columns) {
+  let candidates;
   if (columns != null && (Array.isArray(columns) ? columns.length > 0 : Boolean(columns))) {
-    return ensureArray(columns);
+    candidates = ensureArray(columns);
+  } else if (Array.isArray(model?.searchable) && model.searchable.length > 0) {
+    candidates = model.searchable;
+  } else if (Array.isArray(model?.admin?.searchFields) && model.admin.searchFields.length > 0) {
+    candidates = model.admin.searchFields;
+  } else {
+    throw new Error(
+      `No searchable columns specified for model "${model?.name || 'Unknown'}". Pass columns to .search(term, columns) or define searchable: [...] on the model.`
+    );
   }
 
-  // Fallback to model searchable fields if configured
-  if (Array.isArray(model?.searchable) && model.searchable.length > 0) {
-    return model.searchable;
-  }
-  if (Array.isArray(model?.admin?.searchFields) && model.admin.searchFields.length > 0) {
-    return model.admin.searchFields;
+  const hiddenSet = new Set(Array.isArray(model?.hidden) ? model.hidden : []);
+  const hasColumnsProp = Boolean(model && Object.prototype.hasOwnProperty.call(model, 'columns'));
+  const declaredSearchable = new Set([
+    ...(Array.isArray(model?.searchable) ? model.searchable : []),
+    ...(Array.isArray(model?.admin?.searchFields) ? model.admin.searchFields : []),
+  ]);
+
+  const safeColumns = [];
+  for (const col of candidates) {
+    if (typeof col !== 'string' || !col.trim()) {
+      throw new Error(
+        `Invalid search column for model "${model?.name || 'Unknown'}": column name must be a non-empty string.`
+      );
+    }
+    const clean = col.trim();
+    if (hiddenSet.has(clean)) {
+      throw new Error(
+        `Column "${clean}" is not searchable on model "${model?.name || 'Unknown'}" (hidden column).`
+      );
+    }
+    if (hasColumnsProp) {
+      if (!isPublicColumn(model, clean)) {
+        throw new Error(
+          `Column "${clean}" is not searchable on model "${model?.name || 'Unknown'}" (non-public or undeclared column).`
+        );
+      }
+    } else if (!declaredSearchable.has(clean)) {
+      throw new Error(
+        `Column "${clean}" is not searchable on model "${model?.name || 'Unknown'}" (model has no column metadata).`
+      );
+    }
+    safeColumns.push(clean);
   }
 
-  throw new Error(
-    `No searchable columns specified for model "${model?.name || 'Unknown'}". Pass columns to .search(term, columns) or define searchable: [...] on the model.`
-  );
+  if (safeColumns.length === 0) {
+    throw new Error(
+      `No public searchable columns specified for model "${model?.name || 'Unknown'}".`
+    );
+  }
+
+  return safeColumns;
 }
 
 /**

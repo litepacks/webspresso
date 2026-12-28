@@ -5,22 +5,25 @@ const { createTransactionContext, runTransaction } = require('../../core/orm/tra
 
 describe('core/orm/transaction', () => {
   describe('createTransactionContext', () => {
-    it('exposes trx and scope helpers', () => {
+    it('exposes trx and immutable scope helpers', () => {
       const trx = { tag: 'trx' };
       const ctx = createTransactionContext(trx);
       expect(ctx.trx).toBe(trx);
       expect(typeof ctx.createRepository).toBe('function');
-      expect(ctx.forTenant('tenant-1')).toBe(ctx);
-      expect(ctx.getScopeContext().tenantId).toBe('tenant-1');
+      const scoped = ctx.forTenant('tenant-1');
+      expect(scoped).not.toBe(ctx);
+      expect(scoped.getScopeContext().tenantId).toBe('tenant-1');
+      expect(ctx.getScopeContext().tenantId).toBeUndefined();
     });
 
-    it('uses provided scopeContext when passed', () => {
+    it('uses provided scopeContext when passed without mutating original', () => {
       const trx = {};
       const scope = { tenantId: 'preset' };
       const ctx = createTransactionContext(trx, scope);
       expect(ctx.getScopeContext().tenantId).toBe('preset');
-      ctx.forTenant('other');
-      expect(ctx.getScopeContext().tenantId).toBe('other');
+      const other = ctx.forTenant('other');
+      expect(other.getScopeContext().tenantId).toBe('other');
+      expect(ctx.getScopeContext().tenantId).toBe('preset');
     });
   });
 

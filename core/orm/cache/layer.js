@@ -3,7 +3,47 @@
  * @module core/orm/cache/layer
  */
 
-const { hashKey, serializeWheres } = require('./fingerprint');
+const { hashKey, serializeWheres, isSimpleScopeContext } = require('./fingerprint');
+const { resolveRelationModel } = require('../model');
+const { parseRelationTree } = require('../eager-loader');
+const { hasAmbientTransaction, onTransactionCommit } = require('../transaction');
+
+/**
+ * Check if an include specification contains any callback/function or unsupported nested constraint object
+ * @param {*} entry
+ * @returns {boolean}
+ */
+function hasUnsupportedIncludeConstraint(entry) {
+  if (entry === null || entry === undefined) return false;
+  if (typeof entry === 'function') return true;
+  if (typeof entry === 'string') return false;
+  if (Array.isArray(entry)) {
+    for (let i = 0; i < entry.length; i++) {
+      if (hasUnsupportedIncludeConstraint(entry[i])) return true;
+    }
+    return false;
+  }
+  if (entry instanceof Map) {
+    for (const val of entry.values()) {
+      if (hasUnsupportedIncludeConstraint(val)) return true;
+    }
+    return false;
+  }
+  if (typeof entry === 'object') {
+    for (const val of Object.values(entry)) {
+      if (typeof val === 'function') return true;
+      if (val === true || val === null || val === undefined || typeof val === 'string') continue;
+      if (Array.isArray(val)) {
+        if (hasUnsupportedIncludeConstraint(val)) return true;
+        continue;
+      }
+      // Nested plain object / constraint object (e.g. { posts: { limit: 5 } }) -> fail closed
+      return true;
+    }
+    return false;
+  }
+  return true;
+}
 
 /**
  * @param {*} knex
@@ -43,12 +83,15 @@ class OrmCacheLayer {
     this.provider = provider;
     this.providerKind = options.providerKind || 'memory';
     this.defaultStrategy = options.defaultStrategy || 'auto';
+    /** @type {Map<string, { promise: Promise<*>, tags: string[], invalidated: boolean }>} */
+    this.inFlight = new Map();
     this.metrics = {
       hits: 0,
       misses: 0,
       sets: 0,
       invalidations: 0,
       bypassed: 0,
+      coalesced: 0,
     };
   }
 
@@ -66,51 +109,116 @@ class OrmCacheLayer {
   }
 
   /**
-   * Resolve eager-loaded related ModelDefinitions from relation paths (e.g. ['author', 'author.company'])
+   * Inspect eager-loaded relation specifications and resolve all target ModelDefinitions.
+   * Fail-closed: marks `unresolved: true` on callback/constraint includes, unknown relations,
+   * or models that cannot be resolved via `resolveRelationModel`.
+   *
    * @param {import('../model').ModelDefinition} model
-   * @param {Array<string|Object>} [includes]
-   * @returns {Array<import('../model').ModelDefinition>}
+   * @param {Array<string|Object>|string|Object} [includes]
+   * @returns {{ models: Array<import('../model').ModelDefinition>, unresolved: boolean }}
    */
-  _resolveIncludedModels(model, includes) {
-    if (!model || !Array.isArray(includes) || includes.length === 0) return [];
+  _inspectIncludes(model, includes) {
+    if (!includes) return { models: [], unresolved: false };
+    if (Array.isArray(includes) && includes.length === 0) return { models: [], unresolved: false };
+    if (!model) return { models: [], unresolved: true };
+
+    if (hasUnsupportedIncludeConstraint(includes)) {
+      return { models: [], unresolved: true };
+    }
+
+    const list = Array.isArray(includes) ? includes : [includes];
+    const normalized = [];
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i];
+      if (entry === null || entry === undefined) continue;
+      if (
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        !(entry instanceof Map) &&
+        (typeof entry.name === 'string' || typeof entry.relation === 'string') &&
+        Object.keys(entry).every((k) => k === 'name' || k === 'relation')
+      ) {
+        normalized.push(entry.name || entry.relation);
+      } else {
+        normalized.push(entry);
+      }
+    }
+
+    if (normalized.length === 0) {
+      return { models: [], unresolved: false };
+    }
+
+    const tree = parseRelationTree(normalized);
+    if (tree.size === 0) {
+      return { models: [], unresolved: true };
+    }
+
     const seen = new Set();
     const out = [];
-    for (const entry of includes) {
-      const pathStr = typeof entry === 'string' ? entry : (entry?.name || entry?.relation || '');
-      if (!pathStr) continue;
-      let cur = model;
-      for (const seg of String(pathStr).split('.')) {
-        const rel = cur?.relations?.[seg];
-        if (!rel) break;
+    let unresolved = false;
+
+    const walk = (curModel, relTree) => {
+      for (const [rawSeg, nested] of relTree.entries()) {
+        const seg = String(rawSeg).split(':')[0].trim();
+        const rel = curModel?.relations?.[seg];
+        if (!rel) {
+          unresolved = true;
+          continue;
+        }
         let target = null;
         try {
-          target = typeof rel.model === 'function' ? rel.model() : rel.model;
+          target = resolveRelationModel(rel);
         } catch {
           target = null;
         }
-        if (!target || typeof target !== 'object' || !target.name) break;
+        if (!target || typeof target !== 'object' || !target.name) {
+          unresolved = true;
+          continue;
+        }
         if (!seen.has(target.name)) {
           seen.add(target.name);
           out.push(target);
         }
-        cur = target;
+        if (nested && nested.length > 0) {
+          const subTree = parseRelationTree(nested);
+          if (subTree.size === 0) {
+            unresolved = true;
+          } else {
+            walk(target, subTree);
+          }
+        }
       }
-    }
-    return out;
+    };
+
+    walk(model, tree);
+    return { models: out, unresolved };
+  }
+
+  /**
+   * Resolve eager-loaded related ModelDefinitions from relation paths (e.g. ['author', 'author.company'])
+   * @param {import('../model').ModelDefinition} model
+   * @param {Array<string|Object>|string|Object} [includes]
+   * @returns {Array<import('../model').ModelDefinition>}
+   */
+  _resolveIncludedModels(model, includes) {
+    return this._inspectIncludes(model, includes).models;
   }
 
   /**
    * @param {import('../model').ModelDefinition} model
    * @param {*} knex
-   * @param {Array<string|Object>} [includes]
+   * @param {Array<string|Object>|string|Object} [includes]
    */
   shouldBypassRead(model, knex, includes) {
     if (!this.provider) return true;
     if (!this.strategyFor(model)) return true;
     if (model && model.rls) return true;
     if (isTransactionKnex(knex)) return true;
-    if (includes && includes.length > 0) {
-      const related = this._resolveIncludedModels(model, includes);
+    if (includes && (!Array.isArray(includes) || includes.length > 0)) {
+      const { models: related, unresolved } = this._inspectIncludes(model, includes);
+      if (unresolved) {
+        return true;
+      }
       if (related.some((m) => Boolean(m.rls))) {
         return true;
       }
@@ -124,11 +232,12 @@ class OrmCacheLayer {
     this.metrics.sets = 0;
     this.metrics.invalidations = 0;
     this.metrics.bypassed = 0;
+    this.metrics.coalesced = 0;
   }
 
   getMetrics() {
     const { entries, tags } = this.provider.getSizeStats();
-    const { hits, misses, sets, invalidations, bypassed } = this.metrics;
+    const { hits, misses, sets, invalidations, bypassed, coalesced } = this.metrics;
     const lookups = hits + misses;
     const hitRate = lookups > 0 ? hits / lookups : null;
     return {
@@ -137,6 +246,7 @@ class OrmCacheLayer {
       sets,
       invalidations,
       bypassed,
+      coalesced,
       hitRate,
       approxKeys: entries,
       approxTags: tags,
@@ -148,21 +258,36 @@ class OrmCacheLayer {
   invalidateTags(tags) {
     const uniq = [...new Set(tags.filter(Boolean))];
     if (uniq.length === 0) return;
+    if (this.inFlight.size > 0) {
+      const tagSet = new Set(uniq);
+      for (const entry of this.inFlight.values()) {
+        if (!entry.invalidated && entry.tags.some((t) => tagSet.has(t))) {
+          entry.invalidated = true;
+        }
+      }
+    }
     this.provider.invalidateTags(uniq);
     this.metrics.invalidations += 1;
   }
 
   purge() {
+    if (this.inFlight.size > 0) {
+      for (const entry of this.inFlight.values()) {
+        entry.invalidated = true;
+      }
+    }
     this.provider.clear();
   }
 
   /**
    * @param {import('../model').ModelDefinition} model
+   * @param {*} knex
    * @param {import('../types').ScopeContext} scopeContext
    * @param {string} fingerprintKey
    * @param {string[]} tags
    * @param {() => Promise<*>} executor
    * @param {(*)=>boolean} [shouldCache]
+   * @param {Array<string|Object>|string|Object|null} [includes]
    */
   async wrapRead(model, knex, scopeContext, fingerprintKey, tags, executor, shouldCache = () => true, includes = null) {
     if (this.shouldBypassRead(model, knex, includes)) {
@@ -176,25 +301,56 @@ class OrmCacheLayer {
       return cloneForCache(cached);
     }
 
-    this.metrics.misses += 1;
-    const result = await executor();
-
-    if (shouldCache(result)) {
-      this.provider.set(fingerprintKey, cloneForCache(result), { tags });
-      this.metrics.sets += 1;
+    const existing = this.inFlight.get(fingerprintKey);
+    if (existing) {
+      this.metrics.coalesced += 1;
+      const sharedResult = await existing.promise;
+      return cloneForCache(sharedResult);
     }
 
-    return result;
+    this.metrics.misses += 1;
+    const entry = {
+      tags: Array.isArray(tags) ? tags : [],
+      invalidated: false,
+      promise: null,
+    };
+
+    entry.promise = (async () => {
+      try {
+        const result = await executor();
+        if (!entry.invalidated && shouldCache(result)) {
+          this.provider.set(fingerprintKey, cloneForCache(result), { tags });
+          this.metrics.sets += 1;
+        }
+        return result;
+      } finally {
+        if (this.inFlight.get(fingerprintKey) === entry) {
+          this.inFlight.delete(fingerprintKey);
+        }
+      }
+    })();
+
+    this.inFlight.set(fingerprintKey, entry);
+    const result = await entry.promise;
+    return cloneForCache(result);
   }
 
   /**
    * Deferred invalidation after Knex transaction commit
-   * @param {*} ctxTrx - createEventContext trx
+   * Routes through ambient onTransactionCommit when inside a transaction.
+   * @param {*} ctxTrx - createEventContext trx or Knex handle
    * @param {string[]} tags
    */
   scheduleInvalidate(ctxTrx, tags) {
     const uniq = [...new Set(tags.filter(Boolean))];
     if (uniq.length === 0) return;
+
+    if (hasAmbientTransaction(ctxTrx || null)) {
+      onTransactionCommit(() => {
+        this.invalidateTags(uniq);
+      }, ctxTrx || null);
+      return;
+    }
 
     if (!ctxTrx) {
       this.invalidateTags(uniq);
@@ -302,6 +458,22 @@ class OrmCacheLayer {
    * @param {string[]} [withs]
    */
   findByIdFingerprint(model, scopeContext, id, select = [], withs = []) {
+    if (
+      (!select || select.length === 0) &&
+      (!withs || withs.length === 0) &&
+      isSimpleScopeContext(scopeContext)
+    ) {
+      const ctx = scopeContext || {};
+      const tPart = ctx.tenantId === undefined
+        ? 'u'
+        : (ctx.tenantId === null ? 'n' : `v:${String(ctx.tenantId)}`);
+      const flags =
+        (ctx.withTrashed ? 1 : 0) |
+        (ctx.onlyTrashed ? 2 : 0) |
+        (ctx.rlsDisabled ? 4 : 0) |
+        (ctx.tenantDisabled ? 8 : 0);
+      return `pk|${model.name}|${model.table}|${model.primaryKey}|${tPart}|${flags}|${String(id)}`;
+    }
     return hashKey(model, scopeContext, {
       op: 'findById',
       id: String(id),

@@ -9,6 +9,7 @@ const {
   createScopeContext,
   applyUpdateModifiers,
   getSoftDeleteData,
+  checkUpdateRls,
 } = require('./scopes');
 const { loadRelations } = require('./eager-loader');
 const { resolveRelationModel, getRelationKeys } = require('./model');
@@ -22,6 +23,86 @@ const {
 const { getAmbientTransaction } = require('./transaction');
 const { validateQueryComplexity } = require('./complexity');
 const { buildSearchClause } = require('./search');
+const { isPublicColumn } = require('./query-filters');
+
+/**
+ * Strip surrounding SQL identifier quotes (`"`, `` ` ``, `[...]`) from a token
+ * @param {string} token
+ * @returns {string}
+ */
+function stripIdentifierQuotes(token) {
+  const s = String(token || '').trim();
+  if (
+    (s.startsWith('"') && s.endsWith('"')) ||
+    (s.startsWith('`') && s.endsWith('`')) ||
+    (s.startsWith('[') && s.endsWith(']'))
+  ) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+/**
+ * Parse a column specification string into its base column name and optional alias.
+ * Supports plain names, table-qualified names, quoted identifiers, `AS` aliases,
+ * and implicit space aliases. Returns null for wildcards or complex SQL expressions.
+ *
+ * @param {string} spec
+ * @returns {{ column: string, alias: string|null }|null}
+ */
+function parseColumnSpec(spec) {
+  if (typeof spec !== 'string') return null;
+  const trimmed = spec.trim();
+  if (!trimmed || trimmed === '*' || trimmed.endsWith('.*')) return null;
+
+  const match = trimmed.match(
+    /^(?:(?:["`\[][\w$]+["`\]]|[\w$]+)\s*\.\s*)?(?:["`\[]([\w$]+)["`\]]|([\w$]+))(?:\s+(?:as\s+)?(?:["`\[]([\w$]+)["`\]]|([\w$]+)))?$/i
+  );
+  if (!match) return null;
+
+  const column = match[1] || match[2];
+  const alias = match[3] || match[4] || null;
+  return { column, alias };
+}
+
+/**
+ * Reject aliased selections of hidden or non-public columns (which would rename a
+ * column past `toJSON()` hidden-column omission).
+ *
+ * @param {import('./types').ModelDefinition} model
+ * @param {*} spec
+ */
+function assertSafeSelectSpec(model, spec) {
+  if (typeof spec === 'string') {
+    const parsed = parseColumnSpec(spec);
+    if (parsed && parsed.alias && !isPublicColumn(model, parsed.column)) {
+      throw new Error(
+        `Cannot select hidden or non-public column "${parsed.column}" as "${parsed.alias}" on model "${model?.name || 'Unknown'}"`
+      );
+    }
+    return;
+  }
+
+  if (
+    spec &&
+    typeof spec === 'object' &&
+    typeof spec.toSQL !== 'function' &&
+    typeof spec.toKnex !== 'function' &&
+    !Array.isArray(spec)
+  ) {
+    for (const [alias, expr] of Object.entries(spec)) {
+      if (typeof expr === 'string') {
+        const parsed = parseColumnSpec(expr);
+        const col = parsed ? parsed.column : stripIdentifierQuotes(expr.split('.').pop());
+        if (!isPublicColumn(model, col)) {
+          throw new Error(
+            `Cannot select hidden or non-public column "${col}" as "${alias}" on model "${model?.name || 'Unknown'}"`
+          );
+        }
+      }
+    }
+  }
+}
 
 /**
  * Create a new query builder
@@ -78,7 +159,11 @@ class QueryBuilder {
    * @returns {this}
    */
   select(...columns) {
-    this.state.selects.push(...columns.flat());
+    const flat = columns.flat();
+    for (let i = 0; i < flat.length; i++) {
+      assertSafeSelectSpec(this.model, flat[i]);
+    }
+    this.state.selects.push(...flat);
     return this;
   }
 
@@ -708,6 +793,15 @@ class QueryBuilder {
   }
 
   /**
+   * Explicitly disable multi-tenant scope on this query
+   * @returns {this}
+   */
+  withoutTenant() {
+    this.scopeContext.tenantDisabled = true;
+    return this;
+  }
+
+  /**
    * Apply custom scope context
    * @param {Object} customContext
    * @returns {this}
@@ -734,13 +828,13 @@ class QueryBuilder {
   getActiveKnex() {
     if (this.knex && (this.knex.isTransaction || typeof this.knex.commit === 'function')) {
       if (typeof this.knex.isCompleted === 'function' && this.knex.isCompleted()) {
-        const ambientTrx = getAmbientTransaction();
+        const ambientTrx = getAmbientTransaction(this.knex);
         if (ambientTrx) return ambientTrx;
         return this.knex;
       }
       return this.knex;
     }
-    const ambientTrx = getAmbientTransaction();
+    const ambientTrx = getAmbientTransaction(this.knex);
     if (ambientTrx) {
       return ambientTrx;
     }
@@ -1396,6 +1490,11 @@ class QueryBuilder {
    */
   async cursorPaginate(options = {}) {
     const cursorColumn = options.cursorColumn || this.model.primaryKey || 'id';
+    if (!isPublicColumn(this.model, cursorColumn)) {
+      throw new Error(
+        `Invalid cursorColumn "${cursorColumn}" for model "${this.model?.name || 'Unknown'}": column must be a public model column`
+      );
+    }
     const direction = String(options.direction || 'asc').toLowerCase() === 'desc' ? 'desc' : 'asc';
     const validated = validateQueryComplexity(this.model, { perPage: options.limit ?? 15 });
     const pageLimit = validated.perPage;
@@ -1473,14 +1572,20 @@ class QueryBuilder {
    * @returns {Promise<Array<any>>}
    */
   async pluck(column) {
-    if (Array.isArray(this.model.hidden) && this.model.hidden.includes(column)) {
-      const rows = await this.clone().select(this.model.primaryKey || 'id').list();
-      return rows.map(() => undefined);
+    const parsed = parseColumnSpec(column);
+    const baseColumn = parsed ? parsed.column : null;
+    if (!baseColumn || !isPublicColumn(this.model, baseColumn)) {
+      if (baseColumn && Array.isArray(this.model?.hidden) && this.model.hidden.includes(baseColumn)) {
+        const rows = await this.clone().select(this.model.primaryKey || 'id').list();
+        return rows.map(() => undefined);
+      }
+      return [];
     }
     const colQb = this.clone();
     colQb.state.selects = [column];
     const rows = await colQb.list();
-    return rows.map((r) => (r ? r[column] : undefined));
+    const outKey = parsed.alias || baseColumn;
+    return rows.map((r) => (r ? r[outKey] : undefined));
   }
 
   /**
@@ -1489,13 +1594,16 @@ class QueryBuilder {
    * @returns {Promise<any>}
    */
   async value(column) {
-    if (Array.isArray(this.model.hidden) && this.model.hidden.includes(column)) {
+    const parsed = parseColumnSpec(column);
+    const baseColumn = parsed ? parsed.column : null;
+    if (!baseColumn || !isPublicColumn(this.model, baseColumn)) {
       return null;
     }
     const colQb = this.clone();
     colQb.state.selects = [column];
     const row = await colQb.first();
-    return row && row[column] !== undefined ? row[column] : null;
+    const outKey = parsed.alias || baseColumn;
+    return row && row[outKey] !== undefined ? row[outKey] : null;
   }
 
   /**
@@ -1509,6 +1617,17 @@ class QueryBuilder {
     if (!Number.isFinite(delta)) {
       throw new Error('increment(column, amount) requires a finite numeric amount');
     }
+    const isOwnershipCol =
+      (this.model.scopes && this.model.scopes.tenant === column) ||
+      (this.model.rls && typeof this.model.rls === 'object' && (
+        this.model.rls.userColumn === column ||
+        this.model.rls.tenantColumn === column
+      ));
+    checkUpdateRls(
+      { [column]: isOwnershipCol ? Symbol('increment') : delta },
+      this.scopeContext,
+      this.model
+    );
     let query = this.toKnex({ action: 'update' }).increment(column, delta);
     const modified = applyUpdateModifiers({}, this.model);
     if (Object.keys(modified).length > 0) {
@@ -1532,6 +1651,17 @@ class QueryBuilder {
     if (!Number.isFinite(delta)) {
       throw new Error('decrement(column, amount) requires a finite numeric amount');
     }
+    const isOwnershipCol =
+      (this.model.scopes && this.model.scopes.tenant === column) ||
+      (this.model.rls && typeof this.model.rls === 'object' && (
+        this.model.rls.userColumn === column ||
+        this.model.rls.tenantColumn === column
+      ));
+    checkUpdateRls(
+      { [column]: isOwnershipCol ? Symbol('decrement') : -delta },
+      this.scopeContext,
+      this.model
+    );
     let query = this.toKnex({ action: 'update' }).decrement(column, delta);
     const modified = applyUpdateModifiers({}, this.model);
     if (Object.keys(modified).length > 0) {
@@ -1550,7 +1680,6 @@ class QueryBuilder {
    * @returns {Promise<number>} Number of updated records
    */
   async update(data) {
-    const { checkUpdateRls } = require('./scopes');
     checkUpdateRls(data, this.scopeContext, this.model);
     const modified = applyUpdateModifiers(data, this.model);
     const serialized = serializeJsonFields(modified, this.jsonColumns);

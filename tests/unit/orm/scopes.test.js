@@ -112,13 +112,25 @@ describe('Scopes', () => {
       expect(qb.getCalls()).toContainEqual({ method: 'where', col: 'tenant_id', val: 123 });
     });
 
-    it('should do nothing without tenantId', () => {
-      const qb = createMockQueryBuilder();
+    it('should fail closed (1 = 0) without tenantId unless tenantDisabled is true', () => {
+      const rawCalls = [];
+      const qb = {
+        where: (...args) => { rawCalls.push({ method: 'where', args }); return qb; },
+        whereRaw: (sql) => { rawCalls.push({ method: 'whereRaw', sql }); return qb; },
+      };
       const context = createScopeContext();
-      
+
       applyTenantScope(qb, context, modelWithTenant);
-      
-      expect(qb.getCalls()).toHaveLength(0);
+
+      expect(rawCalls).toContainEqual({ method: 'whereRaw', sql: '1 = 0' });
+
+      const optedOutCalls = [];
+      const qbOptOut = {
+        where: (...args) => { optedOutCalls.push({ method: 'where', args }); return qbOptOut; },
+        whereRaw: (sql) => { optedOutCalls.push({ method: 'whereRaw', sql }); return qbOptOut; },
+      };
+      applyTenantScope(qbOptOut, { ...createScopeContext(), tenantDisabled: true }, modelWithTenant);
+      expect(optedOutCalls).toHaveLength(0);
     });
 
     it('should do nothing for model without tenant scope', () => {

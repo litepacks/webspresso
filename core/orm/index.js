@@ -20,6 +20,8 @@ const { createOrmCacheFromConfig, unregisterOrmCacheListeners } = require('./cac
 const {
   ambientTransactionStorage,
   runWithAmbientTransaction,
+  onTransactionCommit,
+  onTransactionRollback,
   getAmbientTransaction,
   hasAmbientTransaction,
   createTransactionContext,
@@ -153,17 +155,37 @@ function createDatabase(config) {
   }
 }
 
-  // Optional slow query observability hook
+  // Optional slow query observability hook (bounded to prevent memory leaks from abandoned queries)
   const slowThresholdMs =
     typeof config.slowQueryThresholdMs === 'number' && config.slowQueryThresholdMs > 0
       ? config.slowQueryThresholdMs
       : 0;
   const onSlowQuery = typeof config.onSlowQuery === 'function' ? config.onSlowQuery : null;
+  let queryStartTimes = null;
   if ((slowThresholdMs > 0 || onSlowQuery) && knexInstance && typeof knexInstance.on === 'function') {
-    const queryStartTimes = new Map();
+    const maxTrackedQueries =
+      typeof config.maxTrackedQueries === 'number' && config.maxTrackedQueries > 0
+        ? config.maxTrackedQueries
+        : 2048;
+    const queryStartTtlMs =
+      typeof config.queryStartTtlMs === 'number' && config.queryStartTtlMs > 0
+        ? config.queryStartTtlMs
+        : 300000;
+    queryStartTimes = new Map();
     knexInstance.on('query', (q) => {
       if (q && q.__knexQueryUid) {
-        queryStartTimes.set(q.__knexQueryUid, Date.now());
+        const now = Date.now();
+        if (queryStartTimes.size >= maxTrackedQueries) {
+          const cutoff = now - queryStartTtlMs;
+          for (const [uid, ts] of queryStartTimes) {
+            if (ts < cutoff || queryStartTimes.size >= maxTrackedQueries) {
+              queryStartTimes.delete(uid);
+            } else {
+              break;
+            }
+          }
+        }
+        queryStartTimes.set(q.__knexQueryUid, now);
       }
     });
     const recordEnd = (q) => {
@@ -451,13 +473,27 @@ function createDatabase(config) {
         },
       };
     },
+    withoutTenant() {
+      return {
+        getRepository(modelName, customContext = {}) {
+          return getRepository(modelName, { ...customContext, tenantDisabled: true });
+        },
+        createRepository(model, customContext = {}) {
+          return createRepositoryFromModel(model, { ...customContext, tenantDisabled: true });
+        },
+        query(modelName, customContext = {}) {
+          return query(modelName, { ...customContext, tenantDisabled: true });
+        },
+      };
+    },
     transaction,
     runInTransaction: transaction,
-    getAmbientTransaction,
-    hasActiveTransaction: hasAmbientTransaction,
+    getAmbientTransaction: () => getAmbientTransaction(knexInstance),
+    hasActiveTransaction: () => hasAmbientTransaction(knexInstance),
     createSeeder: createSeederInstance,
     cache: ormCachePublicApi,
     destroy: () => {
+      if (queryStartTimes) queryStartTimes.clear();
       if (ormCacheLayer) unregisterOrmCacheListeners(ormCacheLayer);
       return knexInstance.destroy();
     },
@@ -481,6 +517,8 @@ module.exports = {
   // Ambient transaction management
   ambientTransactionStorage,
   runWithAmbientTransaction,
+  onTransactionCommit,
+  onTransactionRollback,
   getAmbientTransaction,
   hasAmbientTransaction,
   createTransactionContext,

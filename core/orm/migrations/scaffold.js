@@ -4,7 +4,85 @@
  * @module core/orm/migrations/scaffold
  */
 
-const { getColumnMeta } = require('../schema-helpers');
+const { getColumnMeta, validateFkAction } = require('../schema-helpers');
+
+/**
+ * Safely serialize any string as a JavaScript single-quoted string literal
+ * @param {*} str
+ * @returns {string}
+ */
+function toJsSingleQuotedString(str) {
+  return `'${String(str)
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029')}'`;
+}
+
+/**
+ * Sanitize text interpolated into a JS block comment so it cannot terminate the comment
+ * @param {*} str
+ * @returns {string}
+ */
+function sanitizeCommentText(str) {
+  return String(str)
+    .replace(/\*\//g, '* /')
+    .replace(/[\r\n\u2028\u2029]+/g, ' ');
+}
+
+/**
+ * Build a Knex foreign key statement for a column with references metadata
+ * @param {string} columnName
+ * @param {import('../types').ColumnMeta} meta
+ * @returns {string|null}
+ */
+function buildForeignKeyLine(columnName, meta) {
+  if (!meta || !meta.references) return null;
+  let fk =
+    `table.foreign(${toJsSingleQuotedString(columnName)})` +
+    `.references(${toJsSingleQuotedString(meta.referenceColumn || 'id')})` +
+    `.inTable(${toJsSingleQuotedString(meta.references)})`;
+
+  if (meta.onDelete) {
+    const action = validateFkAction(meta.onDelete, 'onDelete');
+    fk += `.onDelete(${toJsSingleQuotedString(action)})`;
+  }
+  if (meta.onUpdate) {
+    const action = validateFkAction(meta.onUpdate, 'onUpdate');
+    fk += `.onUpdate(${toJsSingleQuotedString(action)})`;
+  }
+  return `${fk};`;
+}
+
+/**
+ * Build a Knex index or unique constraint statement from a normalized model index descriptor
+ * @param {{ columns: string[], unique?: boolean, name?: string|null }} idx
+ * @returns {string}
+ */
+function generateIndexLine(idx) {
+  const colsList = idx.columns.map((c) => toJsSingleQuotedString(c)).join(', ');
+  const method = idx.unique ? 'unique' : 'index';
+  if (idx.name) {
+    return `table.${method}([${colsList}], ${toJsSingleQuotedString(idx.name)});`;
+  }
+  return `table.${method}([${colsList}]);`;
+}
+
+/**
+ * Build a Knex dropIndex or dropUnique statement for migration rollback
+ * @param {{ columns: string[], unique?: boolean, name?: string|null }} idx
+ * @returns {string}
+ */
+function generateDropIndexLine(idx) {
+  const colsList = idx.columns.map((c) => toJsSingleQuotedString(c)).join(', ');
+  const method = idx.unique ? 'dropUnique' : 'dropIndex';
+  if (idx.name) {
+    return `table.${method}([${colsList}], ${toJsSingleQuotedString(idx.name)});`;
+  }
+  return `table.${method}([${colsList}]);`;
+}
 
 /**
  * Generate migration code from a model definition
@@ -12,29 +90,47 @@ const { getColumnMeta } = require('../schema-helpers');
  * @returns {string} Migration file content
  */
 function scaffoldMigration(model) {
-  const { table, columns, scopes } = model;
-  
+  const { table, columns, indexes = [] } = model;
+  const tableLiteral = toJsSingleQuotedString(table);
+  const safeTableComment = sanitizeCommentText(table);
+
   const columnLines = [];
   const indexLines = [];
+  const indexLineSet = new Set();
   const foreignKeyLines = [];
 
   // Process each column
   for (const [columnName, meta] of columns.entries()) {
     const { line, indexLine, fkLine } = generateColumnLine(columnName, meta);
     columnLines.push(line);
-    if (indexLine) indexLines.push(indexLine);
+    if (indexLine && !indexLineSet.has(indexLine)) {
+      indexLineSet.add(indexLine);
+      indexLines.push(indexLine);
+    }
     if (fkLine) foreignKeyLines.push(fkLine);
+  }
+
+  // Process model-level composite / explicit indexes
+  if (Array.isArray(indexes)) {
+    for (const idx of indexes) {
+      if (!idx || !Array.isArray(idx.columns) || idx.columns.length === 0) continue;
+      const line = generateIndexLine(idx);
+      if (!indexLineSet.has(line)) {
+        indexLineSet.add(line);
+        indexLines.push(line);
+      }
+    }
   }
 
   // Generate the migration content
   const lines = [
     '/**',
-    ` * Migration: Create ${table} table`,
+    ` * Migration: Create ${safeTableComment} table`,
     ' * Auto-generated from model schema',
     ' */',
     '',
     'exports.up = function(knex) {',
-    `  return knex.schema.createTable('${table}', (table) => {`,
+    `  return knex.schema.createTable(${tableLiteral}, (table) => {`,
   ];
 
   // Add column definitions
@@ -64,7 +160,7 @@ function scaffoldMigration(model) {
   lines.push('};');
   lines.push('');
   lines.push('exports.down = function(knex) {');
-  lines.push(`  return knex.schema.dropTableIfExists('${table}');`);
+  lines.push(`  return knex.schema.dropTableIfExists(${tableLiteral});`);
   lines.push('};');
   lines.push('');
 
@@ -79,117 +175,116 @@ function scaffoldMigration(model) {
  */
 function generateColumnLine(columnName, meta) {
   const parts = [];
+  const colLiteral = toJsSingleQuotedString(columnName);
   let indexLine = null;
-  let fkLine = null;
+  const fkLine = buildForeignKeyLine(columnName, meta);
 
   // Determine column type and method
   switch (meta.type) {
     case 'bigint':
       if (meta.primary && meta.autoIncrement) {
-        parts.push(`table.bigIncrements('${columnName}')`);
+        parts.push(`table.bigIncrements(${colLiteral})`);
       } else if (meta.references) {
-        parts.push(`table.bigInteger('${columnName}').unsigned()`);
-        fkLine = `table.foreign('${columnName}').references('${meta.referenceColumn || 'id'}').inTable('${meta.references}');`;
+        parts.push(`table.bigInteger(${colLiteral}).unsigned()`);
       } else {
-        parts.push(`table.bigInteger('${columnName}')`);
+        parts.push(`table.bigInteger(${colLiteral})`);
       }
       break;
 
     case 'integer':
       if (meta.primary && meta.autoIncrement) {
-        parts.push(`table.increments('${columnName}')`);
+        parts.push(`table.increments(${colLiteral})`);
       } else {
-        parts.push(`table.integer('${columnName}')`);
+        parts.push(`table.integer(${colLiteral})`);
       }
       break;
 
-    case 'string':
-      const maxLength = meta.maxLength || 255;
-      parts.push(`table.string('${columnName}', ${maxLength})`);
+    case 'string': {
+      const maxLength = Number.isFinite(Number(meta.maxLength)) && Number(meta.maxLength) > 0
+        ? Number(meta.maxLength)
+        : 255;
+      parts.push(`table.string(${colLiteral}, ${maxLength})`);
       break;
+    }
 
     case 'text':
-      parts.push(`table.text('${columnName}')`);
+      parts.push(`table.text(${colLiteral})`);
       break;
 
     case 'file': {
-      const fileLen = meta.maxLength || 2048;
-      parts.push(`table.string('${columnName}', ${fileLen})`);
+      const fileLen = Number.isFinite(Number(meta.maxLength)) && Number(meta.maxLength) > 0
+        ? Number(meta.maxLength)
+        : 2048;
+      parts.push(`table.string(${colLiteral}, ${fileLen})`);
       break;
     }
 
     case 'float':
-      parts.push(`table.float('${columnName}')`);
+      parts.push(`table.float(${colLiteral})`);
       break;
 
-    case 'decimal':
-      const precision = meta.precision || 10;
-      const scale = meta.scale || 2;
-      parts.push(`table.decimal('${columnName}', ${precision}, ${scale})`);
+    case 'decimal': {
+      const precision = Number.isFinite(Number(meta.precision)) && Number(meta.precision) > 0
+        ? Number(meta.precision)
+        : 10;
+      const scale = Number.isFinite(Number(meta.scale)) && Number(meta.scale) >= 0
+        ? Number(meta.scale)
+        : 2;
+      parts.push(`table.decimal(${colLiteral}, ${precision}, ${scale})`);
       break;
+    }
 
     case 'boolean':
-      parts.push(`table.boolean('${columnName}')`);
+      parts.push(`table.boolean(${colLiteral})`);
       break;
 
     case 'date':
-      parts.push(`table.date('${columnName}')`);
+      parts.push(`table.date(${colLiteral})`);
       break;
 
     case 'datetime':
-      parts.push(`table.datetime('${columnName}')`);
+      parts.push(`table.datetime(${colLiteral})`);
       break;
 
     case 'timestamp':
-      parts.push(`table.timestamp('${columnName}')`);
+      parts.push(`table.timestamp(${colLiteral})`);
       break;
 
     case 'json':
-      parts.push(`table.json('${columnName}')`);
+      parts.push(`table.json(${colLiteral})`);
       break;
 
     case 'array':
       // Array is stored as JSON in database
-      parts.push(`table.json('${columnName}')`);
+      parts.push(`table.json(${colLiteral})`);
       break;
 
     case 'files':
       // Multiple files are stored as JSON in database
-      parts.push(`table.json('${columnName}')`);
+      parts.push(`table.json(${colLiteral})`);
       break;
 
-    case 'enum':
+    case 'enum': {
       const enumValues = meta.enumValues || [];
-      const valuesStr = enumValues.map(v => toJsSingleQuotedString(v)).join(', ');
-      parts.push(`table.enum('${columnName}', [${valuesStr}])`);
+      const valuesStr = enumValues.map((v) => toJsSingleQuotedString(v)).join(', ');
+      parts.push(`table.enum(${colLiteral}, [${valuesStr}])`);
       break;
+    }
 
     case 'uuid':
-      if (meta.primary) {
-        parts.push(`table.uuid('${columnName}')`);
-      } else if (meta.references) {
-        parts.push(`table.uuid('${columnName}')`);
-        fkLine = `table.foreign('${columnName}').references('${meta.referenceColumn || 'id'}').inTable('${meta.references}');`;
-      } else {
-        parts.push(`table.uuid('${columnName}')`);
-      }
+      parts.push(`table.uuid(${colLiteral})`);
       break;
 
     case 'nanoid': {
-      const nanoLen = meta.maxLength || 21;
-      if (meta.primary) {
-        parts.push(`table.string('${columnName}', ${nanoLen})`);
-      } else if (meta.references) {
-        parts.push(`table.string('${columnName}', ${nanoLen})`);
-        fkLine = `table.foreign('${columnName}').references('${meta.referenceColumn || 'id'}').inTable('${meta.references}');`;
-      } else {
-        parts.push(`table.string('${columnName}', ${nanoLen})`);
-      }
+      const nanoLen = Number.isFinite(Number(meta.maxLength)) && Number(meta.maxLength) > 0
+        ? Number(meta.maxLength)
+        : 21;
+      parts.push(`table.string(${colLiteral}, ${nanoLen})`);
       break;
     }
 
     default:
-      parts.push(`table.string('${columnName}')`);
+      parts.push(`table.string(${colLiteral})`);
   }
 
   // Add constraints
@@ -226,7 +321,7 @@ function generateColumnLine(columnName, meta) {
 
   // Generate index line if needed
   if (meta.index && !meta.unique && !meta.primary) {
-    indexLine = `table.index(['${columnName}']);`;
+    indexLine = `table.index([${colLiteral}]);`;
   }
 
   return {
@@ -236,49 +331,67 @@ function generateColumnLine(columnName, meta) {
   };
 }
 
-function toJsSingleQuotedString(str) {
-  return `'${String(str)
-    .replace(/\\/g, '\\\\')
-    .replace(/'/g, "\\'")
-    .replace(/\r/g, '\\r')
-    .replace(/\n/g, '\\n')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029')}'`;
-}
-
 /**
- * Generate migration code for adding/dropping columns on existing table
+ * Generate migration code for adding/dropping/altering columns and indexes on an existing table
  * @param {string} tableName - Table name
  * @param {Map<string, import('../types').ColumnMeta>} columns - Columns to add
  * @param {string[]} [removedColumns=[]] - Column names to drop
+ * @param {Object} [options={}]
+ * @param {Map<string, import('../types').ColumnMeta>} [options.alteredColumns] - Existing columns to alter
+ * @param {Array<{ columns: string[], unique?: boolean, name?: string|null }>} [options.addedIndexes] - Model indexes to add
  * @returns {string} Migration file content
  */
-function scaffoldAlterMigration(tableName, columns, removedColumns = []) {
+function scaffoldAlterMigration(tableName, columns, removedColumns = [], options = {}) {
+  const tableLiteral = toJsSingleQuotedString(tableName);
+  const safeTableComment = sanitizeCommentText(tableName);
+  const alteredColumns = options.alteredColumns instanceof Map ? options.alteredColumns : new Map();
+  const addedIndexes = Array.isArray(options.addedIndexes) ? options.addedIndexes : [];
+
   const columnLines = [];
   const indexLines = [];
+  const indexLineSet = new Set();
   const foreignKeyLines = [];
   const dropLines = [];
 
   for (const [columnName, meta] of columns.entries()) {
     const { line, indexLine, fkLine } = generateColumnLine(columnName, meta);
     columnLines.push(line);
-    if (indexLine) indexLines.push(indexLine);
+    if (indexLine && !indexLineSet.has(indexLine)) {
+      indexLineSet.add(indexLine);
+      indexLines.push(indexLine);
+    }
     if (fkLine) foreignKeyLines.push(fkLine);
-    dropLines.push(`table.dropColumn('${columnName}');`);
+    dropLines.push(`table.dropColumn(${toJsSingleQuotedString(columnName)});`);
+  }
+
+  for (const [columnName, meta] of alteredColumns.entries()) {
+    const { line } = generateColumnLine(columnName, meta);
+    const alterLine = line.endsWith(';') ? `${line.slice(0, -1)}.alter();` : `${line}.alter();`;
+    columnLines.push(alterLine);
   }
 
   for (const removedCol of removedColumns) {
-    columnLines.push(`table.dropColumn('${removedCol}');`);
+    columnLines.push(`table.dropColumn(${toJsSingleQuotedString(removedCol)});`);
+  }
+
+  for (const idx of addedIndexes) {
+    if (!idx || !Array.isArray(idx.columns) || idx.columns.length === 0) continue;
+    const idxLine = generateIndexLine(idx);
+    if (!indexLineSet.has(idxLine)) {
+      indexLineSet.add(idxLine);
+      indexLines.push(idxLine);
+      dropLines.push(generateDropIndexLine(idx));
+    }
   }
 
   const lines = [
     '/**',
-    ` * Migration: Alter ${tableName} table`,
+    ` * Migration: Alter ${safeTableComment} table`,
     ' * Auto-generated',
     ' */',
     '',
     'exports.up = function(knex) {',
-    `  return knex.schema.alterTable('${tableName}', (table) => {`,
+    `  return knex.schema.alterTable(${tableLiteral}, (table) => {`,
   ];
 
   for (const line of columnLines) {
@@ -303,7 +416,11 @@ function scaffoldAlterMigration(tableName, columns, removedColumns = []) {
   lines.push('};');
   lines.push('');
   lines.push('exports.down = function(knex) {');
-  lines.push(`  return knex.schema.alterTable('${tableName}', (table) => {`);
+  lines.push(`  return knex.schema.alterTable(${tableLiteral}, (table) => {`);
+
+  if (alteredColumns.size > 0) {
+    lines.push('    // Note: Revert altered column definitions manually if needed.');
+  }
 
   for (const line of dropLines) {
     lines.push(`    ${line}`);
@@ -322,12 +439,14 @@ function scaffoldAlterMigration(tableName, columns, removedColumns = []) {
  * @returns {string} Migration file content
  */
 function scaffoldDropMigration(tableName) {
+  const tableLiteral = toJsSingleQuotedString(tableName);
+  const safeTableComment = sanitizeCommentText(tableName);
   return `/**
- * Migration: Drop ${tableName} table
+ * Migration: Drop ${safeTableComment} table
  */
 
 exports.up = function(knex) {
-  return knex.schema.dropTableIfExists('${tableName}');
+  return knex.schema.dropTableIfExists(${tableLiteral});
 };
 
 exports.down = function(knex) {
@@ -353,6 +472,8 @@ module.exports = {
   scaffoldAlterMigration,
   scaffoldDropMigration,
   generateColumnLine,
+  generateIndexLine,
+  generateDropIndexLine,
   generateMigrationName,
+  toJsSingleQuotedString,
 };
-

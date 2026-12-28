@@ -16,11 +16,14 @@ const {
   getSoftDeleteColumn,
   createScopeContext,
   applyScopes,
+  applyTenantScope,
   applyRlsScope,
   applyInsertRls,
   checkUpdateRls,
+  isRlsBypassed,
 } = require('./scopes');
 const { ensureArray } = require('./utils');
+const { generateNanoid } = require('./utils/nanoid');
 const { ModelEvents, createEventContext, Hooks, HookCancellationError } = require('./events');
 const { getJsonColumns, serializeJsonFields, deserializeJsonFields } = require('./json-fields');
 const { normalizeDbError, OptimisticLockError, UniqueConstraintError } = require('./errors');
@@ -121,6 +124,223 @@ function isConstraintDbError(err) {
   return /UNIQUE constraint|FOREIGN KEY constraint|NOT NULL constraint|CHECK constraint|duplicate key value|Duplicate entry/i.test(msg);
 }
 
+// Cache dialect RETURNING support per Knex client: 'full' | 'pk' | 'none'
+const clientReturningSupport = new WeakMap();
+
+function getReturningClientKey(activeKnex) {
+  if (!activeKnex || (typeof activeKnex !== 'object' && typeof activeKnex !== 'function')) {
+    return null;
+  }
+  const client = activeKnex.client;
+  if (client && (typeof client === 'object' || typeof client === 'function')) {
+    return client;
+  }
+  return activeKnex;
+}
+
+function getCachedReturningMode(activeKnex) {
+  const key = getReturningClientKey(activeKnex);
+  if (!key) return null;
+  const cached = clientReturningSupport.get(key);
+  if (cached) return cached;
+  const dialect = String(activeKnex.client?.config?.client || activeKnex.client?.dialect || '').toLowerCase();
+  if (dialect === 'mysql' || dialect === 'mysql2') {
+    clientReturningSupport.set(key, 'none');
+    return 'none';
+  }
+  return null;
+}
+
+function setCachedReturningMode(activeKnex, mode) {
+  const key = getReturningClientKey(activeKnex);
+  if (key) {
+    clientReturningSupport.set(key, mode);
+  }
+}
+
+/**
+ * Execute an INSERT query using cached dialect RETURNING support
+ */
+async function executeInsertWithReturning(activeKnex, table, payload, pk, modelName) {
+  const mode = getCachedReturningMode(activeKnex);
+
+  if (mode === 'none') {
+    try {
+      return await activeKnex(table).insert(payload);
+    } catch (err) {
+      throw normalizeDbError(err, modelName);
+    }
+  }
+
+  if (mode === 'pk') {
+    try {
+      return await activeKnex(table).insert(payload).returning(pk);
+    } catch (err) {
+      if (isConstraintDbError(err)) throw normalizeDbError(err, modelName);
+      try {
+        const res = await activeKnex(table).insert(payload);
+        setCachedReturningMode(activeKnex, 'none');
+        return res;
+      } catch (finalErr) {
+        throw normalizeDbError(finalErr, modelName);
+      }
+    }
+  }
+
+  // mode === 'full' or unknown
+  try {
+    const res = await activeKnex(table).insert(payload).returning('*');
+    if (!mode) setCachedReturningMode(activeKnex, 'full');
+    return res;
+  } catch (insertErr) {
+    if (isConstraintDbError(insertErr)) {
+      throw normalizeDbError(insertErr, modelName);
+    }
+    try {
+      const res = await activeKnex(table).insert(payload).returning(pk);
+      setCachedReturningMode(activeKnex, 'pk');
+      return res;
+    } catch (fallbackErr) {
+      if (isConstraintDbError(fallbackErr)) {
+        throw normalizeDbError(fallbackErr, modelName);
+      }
+      try {
+        const res = await activeKnex(table).insert(payload);
+        setCachedReturningMode(activeKnex, 'none');
+        return res;
+      } catch (finalErr) {
+        throw normalizeDbError(finalErr, modelName);
+      }
+    }
+  }
+}
+
+/**
+ * Execute an UPDATE query using cached dialect RETURNING support
+ */
+async function executeUpdateWithReturning(activeKnex, buildUpdateQuery, modelName) {
+  const mode = getCachedReturningMode(activeKnex);
+
+  if (mode === 'none' || mode === 'pk') {
+    try {
+      return await buildUpdateQuery();
+    } catch (err) {
+      throw normalizeDbError(err, modelName);
+    }
+  }
+
+  try {
+    const res = await buildUpdateQuery().returning('*');
+    if (!mode) setCachedReturningMode(activeKnex, 'full');
+    return res;
+  } catch (updErr) {
+    if (isConstraintDbError(updErr)) {
+      throw normalizeDbError(updErr, modelName);
+    }
+    try {
+      const res = await buildUpdateQuery();
+      setCachedReturningMode(activeKnex, 'none');
+      return res;
+    } catch (finalErr) {
+      throw normalizeDbError(finalErr, modelName);
+    }
+  }
+}
+
+/**
+ * Apply insert modifiers (timestamps, tenant, nanoid PK) in-place on a freshly owned object
+ */
+function applyInsertModifiersInPlace(data, scopeContext, model) {
+  if (model.scopes.timestamps) {
+    const now = new Date();
+    const createdCol = model._createdCol || ((model.columns && model.columns.has('createdAt')) ? 'createdAt' : 'created_at');
+    const updatedCol = model._updatedCol || ((model.columns && model.columns.has('updatedAt')) ? 'updatedAt' : 'updated_at');
+    if (data[createdCol] === undefined) {
+      data[createdCol] = data.createdAt || data.created_at || now;
+    }
+    if (data[updatedCol] === undefined) {
+      data[updatedCol] = data.updatedAt || data.updated_at || now;
+    }
+  }
+
+  const tenantColumn = model.scopes.tenant;
+  if (tenantColumn && scopeContext.tenantId !== undefined) {
+    data[tenantColumn] = scopeContext.tenantId;
+  }
+
+  const pk = model.primaryKey;
+  const pkMeta = model.columns && model.columns.get(pk);
+  if (pkMeta && pkMeta.type === 'nanoid') {
+    const val = data[pk];
+    if (val === undefined || val === null || val === '') {
+      data[pk] = generateNanoid(pkMeta.maxLength || 21);
+    }
+  }
+
+  return data;
+}
+
+/**
+ * Serialize JSON columns in-place on a freshly owned object
+ */
+function serializeJsonFieldsInPlace(data, jsonColumns) {
+  const cols = jsonColumns._array || Array.from(jsonColumns);
+  for (let i = 0; i < cols.length; i++) {
+    const col = cols[i];
+    if (col in data) {
+      const val = data[col];
+      if (val !== null && val !== undefined && typeof val !== 'string') {
+        data[col] = JSON.stringify(val);
+      }
+    }
+  }
+  return data;
+}
+
+/**
+ * Check whether any non-cache user listener is registered for (modelName, hook)
+ */
+function hasNonCacheListeners(modelName, hook) {
+  const listeners = ModelEvents.getMatchingListeners(modelName, hook);
+  for (let i = 0; i < listeners.length; i++) {
+    if (!listeners[i]._isOrmCacheListener) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Check whether a model defines at least one cascading hasMany/hasOne relation for the given mode
+ */
+function hasCascadeRelations(targetModel, mode) {
+  const rels = targetModel && targetModel.relations;
+  if (!rels) return false;
+  for (const rel of Object.values(rels)) {
+    if (rel && (rel.type === 'hasMany' || rel.type === 'hasOne') && isCascadeEnabled(rel, mode)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Collect the minimal set of columns required for BFS cascade traversal when no user AFTER_* hooks exist
+ */
+function getMinimalCascadeSelectCols(targetModel, mode, extraCol = null) {
+  const cols = new Set([targetModel.primaryKey]);
+  if (extraCol) cols.add(extraCol);
+  const rels = targetModel.relations;
+  if (rels) {
+    for (const rel of Object.values(rels)) {
+      if (rel && (rel.type === 'hasMany' || rel.type === 'hasOne') && isCascadeEnabled(rel, mode)) {
+        cols.add(rel.localKey || targetModel.primaryKey);
+      }
+    }
+  }
+  return Array.from(cols);
+}
+
 /**
  * Create a repository for a model
  * @param {import('./types').ModelDefinition} model - Model definition
@@ -141,13 +361,13 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
   function getActiveKnex() {
     if (knex && (knex.isTransaction || typeof knex.commit === 'function')) {
       if (typeof knex.isCompleted === 'function' && knex.isCompleted()) {
-        const ambientTrx = getAmbientTransaction();
+        const ambientTrx = getAmbientTransaction(knex);
         if (ambientTrx) return ambientTrx;
         return knex;
       }
       return knex;
     }
-    const ambientTrx = getAmbientTransaction();
+    const ambientTrx = getAmbientTransaction(knex);
     if (ambientTrx) {
       return ambientTrx;
     }
@@ -408,36 +628,55 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    * @returns {Promise<Object>}
    */
   async function create(data) {
-    const ctx = createEventContext(model.name, 'create', getHookTrx());
-    let workingData = { ...data };
+    const hasBeforeVal = ModelEvents.hasListeners(model.name, Hooks.BEFORE_VALIDATION);
+    const hasAfterVal = ModelEvents.hasListeners(model.name, Hooks.AFTER_VALIDATION);
+    const hasBeforeSave = ModelEvents.hasListeners(model.name, Hooks.BEFORE_SAVE);
+    const hasBeforeCreate = ModelEvents.hasListeners(model.name, Hooks.BEFORE_CREATE);
+    const hasAfterCreate = ModelEvents.hasListeners(model.name, Hooks.AFTER_CREATE);
+    const hasAfterSave = ModelEvents.hasListeners(model.name, Hooks.AFTER_SAVE);
+    const anyHook = hasBeforeVal || hasAfterVal || hasBeforeSave || hasBeforeCreate || hasAfterCreate || hasAfterSave;
 
-    // Emit beforeValidation
-    await ModelEvents.emitAsync(model.name, Hooks.BEFORE_VALIDATION, workingData, ctx);
-    if (ctx.isCancelled) {
-      throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_VALIDATION);
+    const ctx = anyHook ? createEventContext(model.name, 'create', getHookTrx()) : null;
+
+    let inputForValidation = data;
+    if (hasBeforeVal) {
+      // Single clone only when BEFORE_VALIDATION listeners can mutate working data
+      inputForValidation = { ...data };
+      await ModelEvents.emitAsync(model.name, Hooks.BEFORE_VALIDATION, inputForValidation, ctx);
+      if (ctx.isCancelled) {
+        throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_VALIDATION);
+      }
     }
 
-    // Validate with Zod schema (only auto-managed fields like timestamps/id are optional)
-    const validated = getInsertSchema(model).parse(workingData);
+    // Validate with Zod schema (returns a fresh owned object)
+    const validated = getInsertSchema(model).parse(inputForValidation);
 
     // Emit afterValidation
-    ModelEvents.emit(model.name, Hooks.AFTER_VALIDATION, validated, ctx);
+    if (hasAfterVal) {
+      ModelEvents.emit(model.name, Hooks.AFTER_VALIDATION, validated, ctx);
+    }
 
     // Emit beforeSave (common for create and update)
-    await ModelEvents.emitAsync(model.name, Hooks.BEFORE_SAVE, validated, ctx);
-    if (ctx.isCancelled) {
-      throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_SAVE);
+    if (hasBeforeSave) {
+      await ModelEvents.emitAsync(model.name, Hooks.BEFORE_SAVE, validated, ctx);
+      if (ctx.isCancelled) {
+        throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_SAVE);
+      }
     }
 
     // Emit beforeCreate
-    await ModelEvents.emitAsync(model.name, Hooks.BEFORE_CREATE, validated, ctx);
-    if (ctx.isCancelled) {
-      throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_CREATE);
+    if (hasBeforeCreate) {
+      await ModelEvents.emitAsync(model.name, Hooks.BEFORE_CREATE, validated, ctx);
+      if (ctx.isCancelled) {
+        throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_CREATE);
+      }
     }
 
-    // Apply insert modifiers (timestamps, tenant)
-    let insertData = applyInsertModifiers(validated, scopeContext, model);
-    insertData = await applyInsertRls(insertData, scopeContext, model);
+    // Apply insert modifiers (timestamps, tenant, nanoid) in-place on the owned validated object
+    let insertData = applyInsertModifiersInPlace(validated, scopeContext, model);
+    if (model.rls) {
+      insertData = await applyInsertRls(insertData, scopeContext, model);
+    }
 
     if (model.optimisticLock) {
       const versionCol = model._versionCol || 'version';
@@ -446,42 +685,29 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       }
     }
 
-    // Serialize JSON fields
+    // Serialize JSON fields in-place
     if (hasJson) {
-      insertData = serializeJsonFields(insertData, jsonColumns);
+      serializeJsonFieldsInPlace(insertData, jsonColumns);
     }
 
-    // Insert and return the record
+    // Insert and return the record using cached dialect RETURNING support
+    const activeKnex = getActiveKnex();
+    const insertedResult = await executeInsertWithReturning(
+      activeKnex,
+      model.table,
+      insertData,
+      model.primaryKey,
+      model.name
+    );
+
     let record = null;
-    let insertedResult = null;
-
-    try {
-      insertedResult = await getActiveKnex()(model.table).insert(insertData).returning('*');
-    } catch (insertErr) {
-      if (isConstraintDbError(insertErr)) {
-        throw normalizeDbError(insertErr, model.name);
-      }
-      try {
-        insertedResult = await getActiveKnex()(model.table).insert(insertData).returning(model.primaryKey);
-      } catch (fallbackErr) {
-        if (isConstraintDbError(fallbackErr)) {
-          throw normalizeDbError(fallbackErr, model.name);
-        }
-        try {
-          insertedResult = await getActiveKnex()(model.table).insert(insertData);
-        } catch (finalErr) {
-          throw normalizeDbError(finalErr, model.name);
-        }
-      }
-    }
-
     const firstRow = Array.isArray(insertedResult) ? insertedResult[0] : insertedResult;
     const hasFullRow = firstRow &&
       typeof firstRow === 'object' &&
       (model.columns ? Object.keys(firstRow).length >= Math.min(model.columns.size, 2) : Object.keys(firstRow).length > 1);
 
     if (hasFullRow) {
-      record = { ...firstRow };
+      record = firstRow;
       if (hasJson) {
         deserializeJsonFields(record, jsonColumns);
       }
@@ -490,15 +716,14 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       record = await findById(insertedId, {}, false);
     }
 
-    // Emit afterCreate
-    ModelEvents.emit(model.name, Hooks.AFTER_CREATE, record, ctx);
+    // Emit afterCreate (cache invalidation listener handles smart/auto & commit-deferred invalidation)
+    if (hasAfterCreate) {
+      ModelEvents.emit(model.name, Hooks.AFTER_CREATE, record, ctx);
+    }
 
     // Emit afterSave
-    ModelEvents.emit(model.name, Hooks.AFTER_SAVE, record, ctx);
-
-    // Invalidate cache
-    if (cacheLayer) {
-      cacheLayer.invalidateModelAll(model);
+    if (hasAfterSave) {
+      ModelEvents.emit(model.name, Hooks.AFTER_SAVE, record, ctx);
     }
 
     return record;
@@ -507,6 +732,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
   /**
    * Create multiple records in chunked batches with SQL variable limit protection
    * and atomic transaction rollback guarantees.
+   * Stream-processes chunk by chunk to keep peak memory bounded.
    *
    * @param {Object[]} dataArray - Array of records to create
    * @param {Object} [options] - Batch options
@@ -534,108 +760,136 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       const activeKnex = trxInstance || getActiveKnex();
       const hookTrx = (activeKnex && (activeKnex.isTransaction || typeof activeKnex.commit === 'function')) ? activeKnex : null;
 
-      // 1. Prepare, validate and serialize all rows
-      const preparedRows = [];
-      const eventContexts = [];
+      const hasBeforeVal = hooks && ModelEvents.hasListeners(model.name, Hooks.BEFORE_VALIDATION);
+      const hasAfterVal = hooks && ModelEvents.hasListeners(model.name, Hooks.AFTER_VALIDATION);
+      const hasBeforeSave = hooks && ModelEvents.hasListeners(model.name, Hooks.BEFORE_SAVE);
+      const hasBeforeCreate = hooks && ModelEvents.hasListeners(model.name, Hooks.BEFORE_CREATE);
+      const hasAfterCreate = hooks && ModelEvents.hasListeners(model.name, Hooks.AFTER_CREATE);
+      const hasAfterSave = hooks && ModelEvents.hasListeners(model.name, Hooks.AFTER_SAVE);
+      const anyHook = hasBeforeVal || hasAfterVal || hasBeforeSave || hasBeforeCreate || hasAfterCreate || hasAfterSave;
 
-      for (let i = 0; i < dataArray.length; i++) {
-        const item = dataArray[i];
-        let workingData = { ...item };
-        const ctx = hooks ? createEventContext(model.name, 'create', hookTrx) : null;
-        if (ctx) eventContexts.push(ctx);
+      const insertSchema = validate ? getInsertSchema(model) : null;
+      const estimatedCols = Math.max(
+        Object.keys(dataArray[0] || {}).length + 3,
+        model.columns ? model.columns.size : 1
+      );
+      const safeChunk = calculateSafeChunkSize(activeKnex, estimatedCols, userChunkSize);
 
-        if (hooks) {
-          await ModelEvents.emitAsync(model.name, Hooks.BEFORE_VALIDATION, workingData, ctx);
-          if (ctx.isCancelled) {
-            throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_VALIDATION);
-          }
-        }
+      const allCreated = returning ? [] : null;
+      const fallbackRows = returning ? [] : null;
+      let emittedAfterCreateCount = 0;
 
-        let validatedData = workingData;
-        if (validate) {
-          validatedData = getInsertSchema(model).parse(workingData);
-        }
+      // Stream-process chunk by chunk
+      for (let offset = 0; offset < dataArray.length; offset += safeChunk) {
+        const end = Math.min(offset + safeChunk, dataArray.length);
+        const chunkLen = end - offset;
+        const chunkPrepared = new Array(chunkLen);
+        const chunkContexts = anyHook ? new Array(chunkLen) : null;
 
-        if (hooks) {
-          ModelEvents.emit(model.name, Hooks.AFTER_VALIDATION, validatedData, ctx);
-          await ModelEvents.emitAsync(model.name, Hooks.BEFORE_SAVE, validatedData, ctx);
-          if (ctx.isCancelled) {
-            throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_SAVE);
-          }
-          await ModelEvents.emitAsync(model.name, Hooks.BEFORE_CREATE, validatedData, ctx);
-          if (ctx.isCancelled) {
-            throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_CREATE);
-          }
-        }
+        for (let j = 0; j < chunkLen; j++) {
+          const item = dataArray[offset + j];
+          const ctx = anyHook ? createEventContext(model.name, 'create', hookTrx) : null;
+          if (chunkContexts) chunkContexts[j] = ctx;
 
-        let insertData = applyInsertModifiers(validatedData, scopeContext, model);
-        insertData = await applyInsertRls(insertData, scopeContext, model);
-        if (hasJson) {
-          insertData = serializeJsonFields(insertData, jsonColumns);
-        }
+          let workingData = hasBeforeVal || !validate ? { ...item } : item;
 
-        preparedRows.push(insertData);
-      }
-
-      // 2. Determine safe chunk size based on column count and dialect
-      const sampleCols = Object.keys(preparedRows[0] || {}).length;
-      const safeChunk = calculateSafeChunkSize(activeKnex, sampleCols, userChunkSize);
-      const chunks = chunkArray(preparedRows, safeChunk);
-
-      const allCreated = [];
-
-      // 3. Insert chunk by chunk
-      for (const chunk of chunks) {
-        let insertedResult = [];
-        try {
-          insertedResult = await activeKnex(model.table).insert(chunk).returning('*');
-        } catch (insertErr) {
-          if (isConstraintDbError(insertErr)) throw normalizeDbError(insertErr, model.name);
-          try {
-            const ids = await activeKnex(model.table).insert(chunk).returning(model.primaryKey);
-            insertedResult = ids.map((id) => (typeof id === 'object' && id !== null ? id : { [model.primaryKey]: id }));
-          } catch (fallbackErr) {
-            if (isConstraintDbError(fallbackErr)) throw normalizeDbError(fallbackErr, model.name);
-            try {
-              insertedResult = await activeKnex(model.table).insert(chunk);
-            } catch (finalErr) {
-              throw normalizeDbError(finalErr, model.name);
+          if (hasBeforeVal) {
+            await ModelEvents.emitAsync(model.name, Hooks.BEFORE_VALIDATION, workingData, ctx);
+            if (ctx.isCancelled) {
+              throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_VALIDATION);
             }
           }
+
+          const validatedData = validate ? insertSchema.parse(workingData) : workingData;
+
+          if (hasAfterVal) {
+            ModelEvents.emit(model.name, Hooks.AFTER_VALIDATION, validatedData, ctx);
+          }
+          if (hasBeforeSave) {
+            await ModelEvents.emitAsync(model.name, Hooks.BEFORE_SAVE, validatedData, ctx);
+            if (ctx.isCancelled) {
+              throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_SAVE);
+            }
+          }
+          if (hasBeforeCreate) {
+            await ModelEvents.emitAsync(model.name, Hooks.BEFORE_CREATE, validatedData, ctx);
+            if (ctx.isCancelled) {
+              throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_CREATE);
+            }
+          }
+
+          let insertData = applyInsertModifiersInPlace(validatedData, scopeContext, model);
+          if (model.rls) {
+            insertData = await applyInsertRls(insertData, scopeContext, model);
+          }
+          if (hasJson) {
+            serializeJsonFieldsInPlace(insertData, jsonColumns);
+          }
+
+          chunkPrepared[j] = insertData;
         }
 
-        if (returning && Array.isArray(insertedResult)) {
-          for (let r of insertedResult) {
+        const insertedResult = await executeInsertWithReturning(
+          activeKnex,
+          model.table,
+          chunkPrepared,
+          model.primaryKey,
+          model.name
+        );
+
+        let chunkCreated = [];
+        if (Array.isArray(insertedResult) && insertedResult.length > 0) {
+          for (let k = 0; k < insertedResult.length; k++) {
+            let r = insertedResult[k];
+            if (r !== null && typeof r !== 'object') {
+              r = { [model.primaryKey]: r };
+            }
             if (hasJson && r && typeof r === 'object') {
-              r = deserializeJsonFields(r, jsonColumns);
+              deserializeJsonFields(r, jsonColumns);
             }
-            allCreated.push(r);
+            chunkCreated.push(r);
+            if (returning) {
+              allCreated.push(r);
+            }
+          }
+        } else if (returning) {
+          for (let j = 0; j < chunkPrepared.length; j++) {
+            fallbackRows.push(chunkPrepared[j]);
+          }
+        }
+
+        if (hasAfterCreate || hasAfterSave) {
+          for (let k = 0; k < chunkCreated.length; k++) {
+            const rec = chunkCreated[k];
+            const ctx = chunkContexts[k];
+            if (ctx) {
+              if (hasAfterCreate) {
+                ModelEvents.emit(model.name, Hooks.AFTER_CREATE, rec, ctx);
+                emittedAfterCreateCount += 1;
+              }
+              if (hasAfterSave) {
+                ModelEvents.emit(model.name, Hooks.AFTER_SAVE, rec, ctx);
+              }
+            }
           }
         }
       }
 
-      // 4. Invalidate cache
-      if (cacheLayer) {
-        cacheLayer.invalidateModelAll(model);
-      }
-
-      // 5. Emit afterCreate and afterSave hooks
-      if (hooks) {
-        for (let i = 0; i < allCreated.length; i++) {
-          const rec = allCreated[i];
-          const ctx = eventContexts[i];
-          if (ctx) {
-            ModelEvents.emit(model.name, Hooks.AFTER_CREATE, rec, ctx);
-            ModelEvents.emit(model.name, Hooks.AFTER_SAVE, rec, ctx);
-          }
+      // If AFTER_CREATE did not fire (e.g. hooks: false or driver without RETURNING), schedule commit-deferred invalidation
+      if (cacheLayer && emittedAfterCreateCount === 0) {
+        const strat = cacheLayer.strategyFor(model);
+        if (strat) {
+          const tags = cacheLayer.tagsForMutation(model, strat, 'create', null);
+          cacheLayer.scheduleInvalidate(hookTrx, tags);
         }
       }
 
-      return allCreated.length > 0 ? allCreated : preparedRows;
+      if (!returning) return [];
+      return allCreated.length > 0 ? allCreated : fallbackRows;
     };
 
-    if (transaction && !hasAmbientTransaction()) {
-      return runTransaction(knex, (trxCtx) => executeBatch(trxCtx.trx), scopeContext);
+    if (transaction && !hasAmbientTransaction(knex)) {
+      return runTransaction(knex, (trxCtx) => executeBatch(trxCtx.trx), scopeContext, cacheLayer);
     }
 
     return executeBatch(getActiveKnex());
@@ -695,119 +949,155 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       const activeKnex = trxInstance || getActiveKnex();
       const hookTrx = (activeKnex && (activeKnex.isTransaction || typeof activeKnex.commit === 'function')) ? activeKnex : null;
 
-      const preparedRows = [];
-      const eventContexts = [];
-
-      for (let i = 0; i < dataArray.length; i++) {
-        const item = dataArray[i];
-        let workingData = { ...item };
-        const ctx = hooks ? createEventContext(model.name, 'upsert', hookTrx) : null;
-        if (ctx) eventContexts.push(ctx);
-
-        if (hooks) {
-          await ModelEvents.emitAsync(model.name, Hooks.BEFORE_VALIDATION, workingData, ctx);
-          if (ctx.isCancelled) {
-            throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_VALIDATION);
-          }
-        }
-
-        let validatedData = workingData;
-        if (validate) {
-          validatedData = getInsertSchema(model).parse(workingData);
-        }
-
-        if (hooks) {
-          ModelEvents.emit(model.name, Hooks.AFTER_VALIDATION, validatedData, ctx);
-          await ModelEvents.emitAsync(model.name, Hooks.BEFORE_SAVE, validatedData, ctx);
-          if (ctx.isCancelled) {
-            throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_SAVE);
-          }
-        }
-
-        let insertData = applyInsertModifiers(validatedData, scopeContext, model);
-        insertData = applyUpdateModifiers(insertData, model);
-        insertData = await applyInsertRls(insertData, scopeContext, model);
-        await checkUpdateRls(insertData, scopeContext, model);
-
-        if (hasJson) {
-          insertData = serializeJsonFields(insertData, jsonColumns);
-        }
-
-        preparedRows.push(insertData);
-      }
+      const hasBeforeVal = hooks && ModelEvents.hasListeners(model.name, Hooks.BEFORE_VALIDATION);
+      const hasAfterVal = hooks && ModelEvents.hasListeners(model.name, Hooks.AFTER_VALIDATION);
+      const hasBeforeSave = hooks && ModelEvents.hasListeners(model.name, Hooks.BEFORE_SAVE);
+      const anyHook = hasBeforeVal || hasAfterVal || hasBeforeSave;
 
       const immutableOwnershipCols = new Set();
-      if (!scopeContext?.rlsDisabled && model.rls && typeof model.rls === 'object') {
+      const rlsActiveForUpdate = Boolean(model.rls) && !isRlsBypassed(model, scopeContext, 'update');
+      const tenantScopeActive = Boolean(model.scopes?.tenant) && !scopeContext?.tenantDisabled;
+      const softDeleteActive = Boolean(model.scopes?.softDelete) && !scopeContext?.withTrashed;
+
+      if (rlsActiveForUpdate && typeof model.rls === 'object') {
         if (model.rls.userColumn) immutableOwnershipCols.add(model.rls.userColumn);
         if (model.rls.tenantColumn) immutableOwnershipCols.add(model.rls.tenantColumn);
       }
-      if (model.scopes?.tenant && scopeContext?.tenantId !== undefined) {
+      if (tenantScopeActive) {
         immutableOwnershipCols.add(model.scopes.tenant);
       }
 
+      const needsConflictCheck =
+        targetCols.length > 0 && (rlsActiveForUpdate || tenantScopeActive || softDeleteActive);
+
+      const applyTargetFilter = (qb, rows) => {
+        if (targetCols.length === 1) {
+          const col = targetCols[0];
+          return qb.whereIn(col, rows.map((r) => r[col]));
+        }
+        return qb.where(function () {
+          for (const row of rows) {
+            this.orWhere(function () {
+              for (const c of targetCols) {
+                this.where(c, row[c]);
+              }
+            });
+          }
+        });
+      };
+
+      const insertSchema = validate ? getInsertSchema(model) : null;
+      const estimatedCols = Math.max(
+        Object.keys(dataArray[0] || {}).length + 3,
+        model.columns ? model.columns.size : 1
+      );
+      const safeChunk = calculateSafeChunkSize(activeKnex, estimatedCols, userChunkSize);
+
       let mergeCols = customUpdateCols;
-      if (!mergeCols) {
-        const sampleKeys = Object.keys(preparedRows[0] || {});
-        mergeCols = sampleKeys.filter(
-          (k) => !targetCols.includes(k) && k !== 'created_at' && k !== 'createdAt' && !immutableOwnershipCols.has(k)
-        );
-      } else if (Array.isArray(mergeCols) && immutableOwnershipCols.size > 0) {
+      if (Array.isArray(mergeCols) && immutableOwnershipCols.size > 0) {
         mergeCols = mergeCols.filter((k) => !immutableOwnershipCols.has(k));
+      } else if (mergeCols && typeof mergeCols === 'object' && immutableOwnershipCols.size > 0) {
+        const sanitizedMerge = {};
+        for (const [k, v] of Object.entries(mergeCols)) {
+          if (!immutableOwnershipCols.has(k)) {
+            sanitizedMerge[k] = v;
+          }
+        }
+        mergeCols = sanitizedMerge;
       }
 
-      const sampleCols = Object.keys(preparedRows[0] || {}).length;
-      const safeChunk = calculateSafeChunkSize(activeKnex, sampleCols, userChunkSize);
-      const chunks = chunkArray(preparedRows, safeChunk);
+      const allResults = returning ? [] : null;
+      const fallbackRows = returning ? [] : null;
+      const updatedCol = model.scopes.timestamps
+        ? (model._updatedCol || ((model.columns && model.columns.has('updatedAt')) ? 'updatedAt' : 'updated_at'))
+        : null;
 
-      const allResults = [];
+      // Stream-process chunk by chunk
+      for (let offset = 0; offset < dataArray.length; offset += safeChunk) {
+        const end = Math.min(offset + safeChunk, dataArray.length);
+        const chunkLen = end - offset;
+        const chunkPrepared = new Array(chunkLen);
 
-      // Prevent cross-user / cross-tenant conflict overwrite & data leak via .returning('*')
-      if (immutableOwnershipCols.size > 0 && targetCols.length > 0) {
-        const ownershipCols = Array.from(immutableOwnershipCols);
-        for (const chunk of chunks) {
-          const existingQuery = activeKnex(model.table).select([...targetCols, ...ownershipCols]);
-          existingQuery.where(function () {
-            for (const row of chunk) {
-              const hasAllTargets = targetCols.every((c) => row[c] !== undefined && row[c] !== null);
-              if (!hasAllTargets) continue;
-              this.orWhere(function () {
-                for (const c of targetCols) {
-                  this.where(c, row[c]);
-                }
-              });
+        for (let j = 0; j < chunkLen; j++) {
+          const item = dataArray[offset + j];
+          const ctx = anyHook ? createEventContext(model.name, 'upsert', hookTrx) : null;
+          let workingData = hasBeforeVal || !validate ? { ...item } : item;
+
+          if (hasBeforeVal) {
+            await ModelEvents.emitAsync(model.name, Hooks.BEFORE_VALIDATION, workingData, ctx);
+            if (ctx.isCancelled) {
+              throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_VALIDATION);
             }
-          });
-          const existingRows = await existingQuery;
-          if (existingRows.length > 0) {
-            const incomingByKey = new Map();
-            for (const row of chunk) {
-              const k = targetCols.map((c) => String(row[c])).join('\u0000');
-              incomingByKey.set(k, row);
+          }
+
+          const validatedData = validate ? insertSchema.parse(workingData) : workingData;
+
+          if (hasAfterVal) {
+            ModelEvents.emit(model.name, Hooks.AFTER_VALIDATION, validatedData, ctx);
+          }
+          if (hasBeforeSave) {
+            await ModelEvents.emitAsync(model.name, Hooks.BEFORE_SAVE, validatedData, ctx);
+            if (ctx.isCancelled) {
+              throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_SAVE);
             }
-            for (const existingRow of existingRows) {
-              const k = targetCols.map((c) => String(existingRow[c])).join('\u0000');
-              const incomingRow = incomingByKey.get(k);
-              if (!incomingRow) continue;
-              for (const col of ownershipCols) {
-                if (
-                  existingRow[col] !== undefined &&
-                  existingRow[col] !== null &&
-                  String(existingRow[col]) !== String(incomingRow[col])
-                ) {
+          }
+
+          let insertData = applyInsertModifiersInPlace(validatedData, scopeContext, model);
+          if (updatedCol) {
+            insertData[updatedCol] = new Date();
+          }
+          if (model.rls) {
+            insertData = await applyInsertRls(insertData, scopeContext, model);
+          }
+          await checkUpdateRls(insertData, scopeContext, model);
+
+          if (hasJson) {
+            serializeJsonFieldsInPlace(insertData, jsonColumns);
+          }
+
+          chunkPrepared[j] = insertData;
+        }
+
+        if (!mergeCols) {
+          const sampleKeys = Object.keys(chunkPrepared[0] || {});
+          mergeCols = sampleKeys.filter(
+            (k) => !targetCols.includes(k) && k !== 'created_at' && k !== 'createdAt' && !immutableOwnershipCols.has(k)
+          );
+        }
+
+        // Prevent cross-user / cross-tenant / RLS-forbidden / soft-deleted conflict overwrite & data leak via .returning('*')
+        if (needsConflictCheck) {
+          const rowsWithTargets = chunkPrepared.filter((row) =>
+            targetCols.every((c) => row[c] !== undefined && row[c] !== null)
+          );
+          if (rowsWithTargets.length > 0) {
+            const existingRows = await applyTargetFilter(
+              activeKnex(model.table).select(targetCols),
+              rowsWithTargets
+            );
+            if (existingRows.length > 0) {
+              const allowedRows = await applyTargetFilter(
+                applyScopes(activeKnex(model.table), scopeContext, model, 'update').select(targetCols),
+                rowsWithTargets
+              );
+              const allowedKeys = new Set(
+                allowedRows.map((row) => targetCols.map((c) => String(row[c])).join('\u0000'))
+              );
+
+              for (const existingRow of existingRows) {
+                const k = targetCols.map((c) => String(existingRow[c])).join('\u0000');
+                if (!allowedKeys.has(k)) {
                   const { ForbiddenError } = require('../errors');
                   throw new ForbiddenError(
-                    `Cannot upsert conflicting ${model.name} owned by another user or tenant`
+                    `Cannot upsert conflicting ${model.name} owned by another user or tenant or blocked by policy`
                   );
                 }
               }
             }
           }
         }
-      }
 
-      for (const chunk of chunks) {
-        let query = activeKnex(model.table).insert(chunk).onConflict(target);
-
+        let query = activeKnex(model.table).insert(chunkPrepared).onConflict(target);
         if (Array.isArray(mergeCols) || typeof mergeCols === 'object') {
           query = query.merge(mergeCols);
         } else {
@@ -815,36 +1105,55 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
         }
 
         let res = [];
-        try {
-          res = await query.returning('*');
-        } catch (upsertErr) {
-          if (isConstraintDbError(upsertErr)) throw normalizeDbError(upsertErr, model.name);
+        const returningMode = getCachedReturningMode(activeKnex);
+        if (returningMode === 'none') {
           try {
             res = await query;
           } catch (finalErr) {
             throw normalizeDbError(finalErr, model.name);
           }
+        } else {
+          try {
+            res = await query.returning('*');
+            if (!returningMode) setCachedReturningMode(activeKnex, 'full');
+          } catch (upsertErr) {
+            if (isConstraintDbError(upsertErr)) throw normalizeDbError(upsertErr, model.name);
+            try {
+              res = await query;
+              setCachedReturningMode(activeKnex, 'none');
+            } catch (finalErr) {
+              throw normalizeDbError(finalErr, model.name);
+            }
+          }
         }
 
-        if (returning && Array.isArray(res)) {
-          for (let r of res) {
-            if (hasJson && r && typeof r === 'object') {
-              r = deserializeJsonFields(r, jsonColumns);
+        if (returning) {
+          if (Array.isArray(res) && res.length > 0) {
+            for (let k = 0; k < res.length; k++) {
+              const r = res[k];
+              if (hasJson && r && typeof r === 'object') {
+                deserializeJsonFields(r, jsonColumns);
+              }
+              allResults.push(r);
             }
-            allResults.push(r);
+          } else {
+            for (let j = 0; j < chunkPrepared.length; j++) {
+              fallbackRows.push(chunkPrepared[j]);
+            }
           }
         }
       }
 
-      if (cacheLayer) {
-        cacheLayer.invalidateModelAll(model);
+      if (cacheLayer && cacheLayer.strategyFor(model)) {
+        cacheLayer.scheduleInvalidate(hookTrx, [`model:${model.name}`, `table:${model.table}`]);
       }
 
-      return allResults.length > 0 ? allResults : preparedRows;
+      if (!returning) return [];
+      return allResults.length > 0 ? allResults : fallbackRows;
     };
 
-    if (transaction && !hasAmbientTransaction()) {
-      return runTransaction(knex, (trxCtx) => executeUpsertBatch(trxCtx.trx), scopeContext);
+    if (transaction && !hasAmbientTransaction(knex)) {
+      return runTransaction(knex, (trxCtx) => executeUpsertBatch(trxCtx.trx), scopeContext, cacheLayer);
     }
 
     return executeUpsertBatch(getActiveKnex());
@@ -916,9 +1225,9 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       updateData = serializeJsonFields(updateData, jsonColumns);
     }
 
-    // Update the record
+    // Update the record using cached dialect RETURNING support
     let record = null;
-    let updateResult = null;
+    const activeKnex = getActiveKnex();
 
     const buildUpdateQuery = () => {
       let q = baseQuery('update', updateData).where(model.primaryKey, id);
@@ -928,18 +1237,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       return q.update(updateData);
     };
 
-    try {
-      updateResult = await buildUpdateQuery().returning('*');
-    } catch (updErr) {
-      if (isConstraintDbError(updErr)) {
-        throw normalizeDbError(updErr, model.name);
-      }
-      try {
-        updateResult = await buildUpdateQuery();
-      } catch (finalErr) {
-        throw normalizeDbError(finalErr, model.name);
-      }
-    }
+    const updateResult = await executeUpdateWithReturning(activeKnex, buildUpdateQuery, model.name);
 
     if (Array.isArray(updateResult)) {
       if (updateResult.length === 0) {
@@ -1016,258 +1314,344 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     }
 
     const updated = await qb.update(updateData);
-    if (cacheLayer && updated > 0) {
-      cacheLayer.invalidateModelAll(model);
+    if (cacheLayer && updated > 0 && cacheLayer.strategyFor(model)) {
+      cacheLayer.scheduleInvalidate(getHookTrx(), [`model:${model.name}`, `table:${model.table}`]);
     }
     return updated;
   }
 
   /**
-   * Cascade soft-delete child records for cascading relations
-   * @param {import('./types').ModelDefinition} currentModel
-   * @param {Object} record
+   * Cascade soft-delete child records using level-by-level BFS whereIn batching.
+   * Selects only PK/keys when no user AFTER_DELETE listeners exist, and re-applies
+   * tenant/RLS scopes on every BFS read and write.
+   *
+   * @param {import('./types').ModelDefinition} rootModel
+   * @param {Object} rootRecord
    * @param {Date} deletedAt
    * @param {Object} [options={}]
-   * @param {Set<string>} [visited=new Set()]
    */
-  async function cascadeSoftDelete(currentModel, record, deletedAt, options = {}, visited = new Set()) {
-    const pkVal = record[currentModel.primaryKey];
-    if (pkVal === undefined || pkVal === null) return;
-    const visitKey = `${currentModel.name}:${pkVal}`;
-    if (visited.has(visitKey)) return;
-    visited.add(visitKey);
+  async function cascadeSoftDelete(rootModel, rootRecord, deletedAt, options = {}) {
+    const rootPk = rootRecord[rootModel.primaryKey];
+    if (rootPk === undefined || rootPk === null) return;
 
+    const visited = new Set([`${rootModel.name}:${rootPk}`]);
+    const queue = [{ model: rootModel, records: [rootRecord] }];
     const activeKnex = getActiveKnex();
+    const hookTrx = getHookTrx();
+    const invalidatedModels = new Set();
 
-    for (const [relationName, relation] of Object.entries(currentModel.relations || {})) {
-      if (!['hasMany', 'hasOne'].includes(relation.type)) continue;
-      if (!isCascadeEnabled(relation, 'delete')) continue;
+    while (queue.length > 0) {
+      const { model: currentModel, records: parentRecords } = queue.shift();
 
-      let relatedModel;
-      try {
-        relatedModel = resolveRelationModel(relation);
-      } catch {
-        continue;
-      }
-      if (!relatedModel || !relatedModel.scopes.softDelete) continue;
+      for (const relation of Object.values(currentModel.relations || {})) {
+        if (!['hasMany', 'hasOne'].includes(relation.type)) continue;
+        if (!isCascadeEnabled(relation, 'delete')) continue;
 
-      const localKey = relation.localKey || currentModel.primaryKey;
-      const foreignKey = relation.foreignKey;
-      const parentVal = record[localKey];
-      if (parentVal === undefined || parentVal === null) continue;
-
-      const deletedCol = getSoftDeleteColumn(relatedModel);
-      let childQuery = activeKnex(relatedModel.table)
-        .where(foreignKey, parentVal)
-        .whereNull(deletedCol);
-
-      if (scopeContext && scopeContext.tenantId !== undefined && relatedModel.scopes.tenant) {
-        childQuery = childQuery.where(relatedModel.scopes.tenant, scopeContext.tenantId);
-      }
-      childQuery = applyRlsScope(childQuery, scopeContext, relatedModel, 'delete');
-
-      const children = await childQuery.select('*');
-      if (!children || children.length === 0) continue;
-
-      const childIds = children.map(c => c[relatedModel.primaryKey]);
-      const idChunks = chunkArray(childIds, calculateSafeChunkSize(activeKnex, 1));
-      const softDelPayload = getSoftDeleteData(deletedAt, relatedModel);
-      for (const idChunk of idChunks) {
-        await activeKnex(relatedModel.table)
-          .whereIn(relatedModel.primaryKey, idChunk)
-          .update(softDelPayload);
-      }
-
-      if (cacheLayer) {
-        cacheLayer.invalidateModelAll(relatedModel);
-      }
-
-      const hasDeeper = Object.values(relatedModel.relations || {}).some(
-        r => ['hasMany', 'hasOne'].includes(r.type) && isCascadeEnabled(r, 'delete')
-      );
-      if (hasDeeper) {
-        for (const child of children) {
-          await cascadeSoftDelete(relatedModel, child, deletedAt, options, visited);
+        let relatedModel;
+        try {
+          relatedModel = resolveRelationModel(relation);
+        } catch {
+          continue;
         }
-      }
+        if (!relatedModel || !relatedModel.scopes.softDelete) continue;
 
-      if (ModelEvents.hasListeners(relatedModel.name, Hooks.AFTER_DELETE)) {
-        for (const child of children) {
-          const childCtx = createEventContext(relatedModel.name, 'delete', getHookTrx());
-          ModelEvents.emit(relatedModel.name, Hooks.AFTER_DELETE, child, childCtx);
+        const localKey = relation.localKey || currentModel.primaryKey;
+        const foreignKey = relation.foreignKey;
+        const parentValsSet = new Set();
+        for (let i = 0; i < parentRecords.length; i++) {
+          const v = parentRecords[i][localKey];
+          if (v !== undefined && v !== null) parentValsSet.add(v);
+        }
+        if (parentValsSet.size === 0) continue;
+
+        const parentVals = Array.from(parentValsSet);
+        const deletedCol = getSoftDeleteColumn(relatedModel);
+        const needsFullRows = hasNonCacheListeners(relatedModel.name, Hooks.AFTER_DELETE);
+        const selectCols = needsFullRows
+          ? ['*']
+          : getMinimalCascadeSelectCols(relatedModel, 'delete');
+
+        const parentChunks = chunkArray(parentVals, calculateSafeChunkSize(activeKnex, 1));
+        const unvisitedChildren = [];
+        for (const parentChunk of parentChunks) {
+          let childQuery = activeKnex(relatedModel.table)
+            .whereIn(foreignKey, parentChunk)
+            .whereNull(deletedCol);
+          childQuery = applyTenantScope(childQuery, scopeContext, relatedModel);
+          childQuery = applyRlsScope(childQuery, scopeContext, relatedModel, 'delete');
+
+          const rows = await childQuery.select(selectCols);
+          for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            const childPk = row[relatedModel.primaryKey];
+            if (childPk === undefined || childPk === null) continue;
+            const visitKey = `${relatedModel.name}:${childPk}`;
+            if (visited.has(visitKey)) continue;
+            visited.add(visitKey);
+            unvisitedChildren.push(row);
+          }
+        }
+
+        if (unvisitedChildren.length === 0) continue;
+
+        const childIds = unvisitedChildren.map((c) => c[relatedModel.primaryKey]);
+        const idChunks = chunkArray(childIds, calculateSafeChunkSize(activeKnex, 1));
+        const softDelPayload = getSoftDeleteData(deletedAt, relatedModel);
+        for (const idChunk of idChunks) {
+          let updateQb = activeKnex(relatedModel.table)
+            .whereIn(relatedModel.primaryKey, idChunk)
+            .whereNull(deletedCol);
+          updateQb = applyTenantScope(updateQb, scopeContext, relatedModel);
+          updateQb = applyRlsScope(updateQb, scopeContext, relatedModel, 'delete');
+          await updateQb.update(softDelPayload);
+        }
+
+        if (needsFullRows) {
+          for (let i = 0; i < unvisitedChildren.length; i++) {
+            const childCtx = createEventContext(relatedModel.name, 'delete', hookTrx);
+            ModelEvents.emit(relatedModel.name, Hooks.AFTER_DELETE, unvisitedChildren[i], childCtx);
+          }
+        } else if (cacheLayer && !invalidatedModels.has(relatedModel.name) && cacheLayer.strategyFor(relatedModel)) {
+          invalidatedModels.add(relatedModel.name);
+          cacheLayer.scheduleInvalidate(hookTrx, [`model:${relatedModel.name}`, `table:${relatedModel.table}`]);
+        }
+
+        if (hasCascadeRelations(relatedModel, 'delete')) {
+          queue.push({ model: relatedModel, records: unvisitedChildren });
         }
       }
     }
   }
 
   /**
-   * Cascade hard-delete child records for cascading relations
-   * @param {import('./types').ModelDefinition} currentModel
-   * @param {Object} record
+   * Cascade hard-delete child records using BFS discovery (top-down whereIn batching)
+   * followed by bottom-up deletion (leaves first) to satisfy FK constraints.
+   * Selects only PK/keys when no user AFTER_DELETE listeners exist, and re-applies
+   * tenant/RLS scopes on every BFS read and write.
+   *
+   * @param {import('./types').ModelDefinition} rootModel
+   * @param {Object} rootRecord
    * @param {Object} [options={}]
-   * @param {Set<string>} [visited=new Set()]
    */
-  async function cascadeHardDelete(currentModel, record, options = {}, visited = new Set()) {
-    const pkVal = record[currentModel.primaryKey];
-    if (pkVal === undefined || pkVal === null) return;
-    const visitKey = `${currentModel.name}:${pkVal}`;
-    if (visited.has(visitKey)) return;
-    visited.add(visitKey);
+  async function cascadeHardDelete(rootModel, rootRecord, options = {}) {
+    const rootPk = rootRecord[rootModel.primaryKey];
+    if (rootPk === undefined || rootPk === null) return;
 
+    const visited = new Set([`${rootModel.name}:${rootPk}`]);
+    const queue = [{ model: rootModel, records: [rootRecord] }];
+    const levelsToDelete = [];
     const activeKnex = getActiveKnex();
+    const hookTrx = getHookTrx();
 
-    for (const [relationName, relation] of Object.entries(currentModel.relations || {})) {
-      if (!['hasMany', 'hasOne'].includes(relation.type)) continue;
-      if (!isCascadeEnabled(relation, 'delete')) continue;
+    // Phase 1: BFS top-down discovery
+    while (queue.length > 0) {
+      const { model: currentModel, records: parentRecords } = queue.shift();
 
-      let relatedModel;
-      try {
-        relatedModel = resolveRelationModel(relation);
-      } catch {
-        continue;
-      }
-      if (!relatedModel) continue;
+      for (const relation of Object.values(currentModel.relations || {})) {
+        if (!['hasMany', 'hasOne'].includes(relation.type)) continue;
+        if (!isCascadeEnabled(relation, 'delete')) continue;
 
-      const localKey = relation.localKey || currentModel.primaryKey;
-      const foreignKey = relation.foreignKey;
-      const parentVal = record[localKey];
-      if (parentVal === undefined || parentVal === null) continue;
+        let relatedModel;
+        try {
+          relatedModel = resolveRelationModel(relation);
+        } catch {
+          continue;
+        }
+        if (!relatedModel) continue;
 
-      let childQuery = activeKnex(relatedModel.table)
-        .where(foreignKey, parentVal);
+        const localKey = relation.localKey || currentModel.primaryKey;
+        const foreignKey = relation.foreignKey;
+        const parentValsSet = new Set();
+        for (let i = 0; i < parentRecords.length; i++) {
+          const v = parentRecords[i][localKey];
+          if (v !== undefined && v !== null) parentValsSet.add(v);
+        }
+        if (parentValsSet.size === 0) continue;
 
-      if (scopeContext && scopeContext.tenantId !== undefined && relatedModel.scopes.tenant) {
-        childQuery = childQuery.where(relatedModel.scopes.tenant, scopeContext.tenantId);
-      }
-      childQuery = applyRlsScope(childQuery, scopeContext, relatedModel, 'delete');
+        const parentVals = Array.from(parentValsSet);
+        const needsFullRows = hasNonCacheListeners(relatedModel.name, Hooks.AFTER_DELETE);
+        const selectCols = needsFullRows
+          ? ['*']
+          : getMinimalCascadeSelectCols(relatedModel, 'delete');
 
-      const children = await childQuery.select('*');
-      if (!children || children.length === 0) continue;
+        const parentChunks = chunkArray(parentVals, calculateSafeChunkSize(activeKnex, 1));
+        const unvisitedChildren = [];
+        for (const parentChunk of parentChunks) {
+          let childQuery = activeKnex(relatedModel.table)
+            .whereIn(foreignKey, parentChunk);
+          childQuery = applyTenantScope(childQuery, scopeContext, relatedModel);
+          childQuery = applyRlsScope(childQuery, scopeContext, relatedModel, 'delete');
 
-      // Delete deeper relations first to avoid FK constraint violations
-      const hasDeeper = Object.values(relatedModel.relations || {}).some(
-        r => ['hasMany', 'hasOne'].includes(r.type) && isCascadeEnabled(r, 'delete')
-      );
-      if (hasDeeper) {
-        for (const child of children) {
-          await cascadeHardDelete(relatedModel, child, options, visited);
+          const rows = await childQuery.select(selectCols);
+          for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            const childPk = row[relatedModel.primaryKey];
+            if (childPk === undefined || childPk === null) continue;
+            const visitKey = `${relatedModel.name}:${childPk}`;
+            if (visited.has(visitKey)) continue;
+            visited.add(visitKey);
+            unvisitedChildren.push(row);
+          }
+        }
+
+        if (unvisitedChildren.length === 0) continue;
+
+        levelsToDelete.push({
+          model: relatedModel,
+          records: unvisitedChildren,
+          needsFullRows,
+        });
+
+        if (hasCascadeRelations(relatedModel, 'delete')) {
+          queue.push({ model: relatedModel, records: unvisitedChildren });
         }
       }
+    }
 
-      const childIds = children.map(c => c[relatedModel.primaryKey]);
+    // Phase 2: Delete bottom-up (leaves first) to satisfy foreign key constraints
+    const invalidatedModels = new Set();
+    for (let i = levelsToDelete.length - 1; i >= 0; i--) {
+      const { model: targetModel, records, needsFullRows } = levelsToDelete[i];
+      const childIds = records.map((c) => c[targetModel.primaryKey]);
       const idChunks = chunkArray(childIds, calculateSafeChunkSize(activeKnex, 1));
       for (const idChunk of idChunks) {
-        await activeKnex(relatedModel.table)
-          .whereIn(relatedModel.primaryKey, idChunk)
-          .delete();
+        let delQb = activeKnex(targetModel.table)
+          .whereIn(targetModel.primaryKey, idChunk);
+        delQb = applyTenantScope(delQb, scopeContext, targetModel);
+        delQb = applyRlsScope(delQb, scopeContext, targetModel, 'delete');
+        await delQb.delete();
       }
 
-      if (cacheLayer) {
-        cacheLayer.invalidateModelAll(relatedModel);
-      }
-
-      if (ModelEvents.hasListeners(relatedModel.name, Hooks.AFTER_DELETE)) {
-        for (const child of children) {
-          const childCtx = createEventContext(relatedModel.name, 'delete', getHookTrx());
-          ModelEvents.emit(relatedModel.name, Hooks.AFTER_DELETE, child, childCtx);
+      if (needsFullRows) {
+        for (let j = 0; j < records.length; j++) {
+          const childCtx = createEventContext(targetModel.name, 'delete', hookTrx);
+          ModelEvents.emit(targetModel.name, Hooks.AFTER_DELETE, records[j], childCtx);
         }
+      } else if (cacheLayer && !invalidatedModels.has(targetModel.name) && cacheLayer.strategyFor(targetModel)) {
+        invalidatedModels.add(targetModel.name);
+        cacheLayer.scheduleInvalidate(hookTrx, [`model:${targetModel.name}`, `table:${targetModel.table}`]);
       }
     }
   }
 
   /**
-   * Cascade restore child records for cascading relations
-   * @param {import('./types').ModelDefinition} currentModel
+   * Cascade restore child records using level-by-level BFS whereIn batching.
+   * Selects only PK/keys (and deletedCol) when no user AFTER_RESTORE listeners exist,
+   * and re-applies tenant/RLS scopes on every BFS read and write.
+   *
+   * @param {import('./types').ModelDefinition} rootModel
    * @param {Object} trashedRecord
    * @param {Date|string|number} parentDeletedAt
    * @param {Object} [options={}]
-   * @param {Set<string>} [visited=new Set()]
    */
-  async function cascadeRestore(currentModel, trashedRecord, parentDeletedAt, options = {}, visited = new Set()) {
-    const pkVal = trashedRecord[currentModel.primaryKey];
-    if (pkVal === undefined || pkVal === null) return;
-    const visitKey = `${currentModel.name}:${pkVal}`;
-    if (visited.has(visitKey)) return;
-    visited.add(visitKey);
+  async function cascadeRestore(rootModel, trashedRecord, parentDeletedAt, options = {}) {
+    const rootPk = trashedRecord[rootModel.primaryKey];
+    if (rootPk === undefined || rootPk === null) return;
 
+    const visited = new Set([`${rootModel.name}:${rootPk}`]);
+    const queue = [{ model: rootModel, records: [trashedRecord], deletedAt: parentDeletedAt }];
     const activeKnex = getActiveKnex();
+    const hookTrx = getHookTrx();
+    const invalidatedModels = new Set();
 
-    for (const [relationName, relation] of Object.entries(currentModel.relations || {})) {
-      if (!['hasMany', 'hasOne'].includes(relation.type)) continue;
-      if (!isCascadeEnabled(relation, 'restore')) continue;
+    while (queue.length > 0) {
+      const { model: currentModel, records: parentRecords, deletedAt: levelDeletedAt } = queue.shift();
 
-      let relatedModel;
-      try {
-        relatedModel = resolveRelationModel(relation);
-      } catch {
-        continue;
-      }
-      if (!relatedModel || !relatedModel.scopes.softDelete) continue;
+      for (const relation of Object.values(currentModel.relations || {})) {
+        if (!['hasMany', 'hasOne'].includes(relation.type)) continue;
+        if (!isCascadeEnabled(relation, 'restore')) continue;
 
-      const localKey = relation.localKey || currentModel.primaryKey;
-      const foreignKey = relation.foreignKey;
-      const parentVal = trashedRecord[localKey];
-      if (parentVal === undefined || parentVal === null) continue;
-
-      const deletedCol = getSoftDeleteColumn(relatedModel);
-      let childQuery = activeKnex(relatedModel.table)
-        .where(foreignKey, parentVal)
-        .whereNotNull(deletedCol);
-
-      if (scopeContext && scopeContext.tenantId !== undefined && relatedModel.scopes.tenant) {
-        childQuery = childQuery.where(relatedModel.scopes.tenant, scopeContext.tenantId);
-      }
-      childQuery = applyRlsScope(childQuery, scopeContext, relatedModel, 'update');
-
-      // Selective restore by matching deletion timestamp
-      if (!options.allChildren && parentDeletedAt != null) {
-        childQuery = childQuery.where(deletedCol, parentDeletedAt);
-      }
-
-      const children = await childQuery.select('*');
-      if (!children || children.length === 0) continue;
-
-      const hasDeeper = Object.values(relatedModel.relations || {}).some(
-        r => ['hasMany', 'hasOne'].includes(r.type) && isCascadeEnabled(r, 'restore')
-      );
-      if (hasDeeper) {
-        for (const child of children) {
-          const childDeletedAt = child[deletedCol] || child.deleted_at || parentDeletedAt;
-          await cascadeRestore(relatedModel, child, childDeletedAt, options, visited);
+        let relatedModel;
+        try {
+          relatedModel = resolveRelationModel(relation);
+        } catch {
+          continue;
         }
-      }
+        if (!relatedModel || !relatedModel.scopes.softDelete) continue;
 
-      const childIds = children.map(c => c[relatedModel.primaryKey]);
-      const idChunks = chunkArray(childIds, calculateSafeChunkSize(activeKnex, 1));
-      const restorePayload = getRestoreData(relatedModel);
-      for (const idChunk of idChunks) {
-        await activeKnex(relatedModel.table)
-          .whereIn(relatedModel.primaryKey, idChunk)
-          .update(restorePayload);
-      }
+        const localKey = relation.localKey || currentModel.primaryKey;
+        const foreignKey = relation.foreignKey;
+        const parentValsSet = new Set();
+        for (let i = 0; i < parentRecords.length; i++) {
+          const v = parentRecords[i][localKey];
+          if (v !== undefined && v !== null) parentValsSet.add(v);
+        }
+        if (parentValsSet.size === 0) continue;
 
-      if (cacheLayer) {
-        cacheLayer.invalidateModelAll(relatedModel);
-      }
+        const parentVals = Array.from(parentValsSet);
+        const deletedCol = getSoftDeleteColumn(relatedModel);
+        const needsFullRows = hasNonCacheListeners(relatedModel.name, Hooks.AFTER_RESTORE);
+        const selectCols = needsFullRows
+          ? ['*']
+          : getMinimalCascadeSelectCols(relatedModel, 'restore', deletedCol);
 
-      if (ModelEvents.hasListeners(relatedModel.name, Hooks.AFTER_RESTORE)) {
-        for (const child of children) {
-          const childCtx = createEventContext(relatedModel.name, 'restore', getHookTrx());
-          ModelEvents.emit(relatedModel.name, Hooks.AFTER_RESTORE, { ...child, [deletedCol]: null, deleted_at: null }, childCtx);
+        const parentChunks = chunkArray(parentVals, calculateSafeChunkSize(activeKnex, 1));
+        const unvisitedChildren = [];
+        for (const parentChunk of parentChunks) {
+          let childQuery = activeKnex(relatedModel.table)
+            .whereIn(foreignKey, parentChunk)
+            .whereNotNull(deletedCol);
+          childQuery = applyTenantScope(childQuery, scopeContext, relatedModel);
+          childQuery = applyRlsScope(childQuery, scopeContext, relatedModel, 'update');
+
+          // Selective restore by matching deletion timestamp
+          if (!options.allChildren && levelDeletedAt != null) {
+            childQuery = childQuery.where(deletedCol, levelDeletedAt);
+          }
+
+          const rows = await childQuery.select(selectCols);
+          for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            const childPk = row[relatedModel.primaryKey];
+            if (childPk === undefined || childPk === null) continue;
+            const visitKey = `${relatedModel.name}:${childPk}`;
+            if (visited.has(visitKey)) continue;
+            visited.add(visitKey);
+            unvisitedChildren.push(row);
+          }
+        }
+
+        if (unvisitedChildren.length === 0) continue;
+
+        const childIds = unvisitedChildren.map((c) => c[relatedModel.primaryKey]);
+        const idChunks = chunkArray(childIds, calculateSafeChunkSize(activeKnex, 1));
+        const restorePayload = getRestoreData(relatedModel);
+        for (const idChunk of idChunks) {
+          let updateQb = activeKnex(relatedModel.table)
+            .whereIn(relatedModel.primaryKey, idChunk)
+            .whereNotNull(deletedCol);
+          updateQb = applyTenantScope(updateQb, scopeContext, relatedModel);
+          updateQb = applyRlsScope(updateQb, scopeContext, relatedModel, 'update');
+          await updateQb.update(restorePayload);
+        }
+
+        if (needsFullRows) {
+          for (let i = 0; i < unvisitedChildren.length; i++) {
+            const child = unvisitedChildren[i];
+            const childCtx = createEventContext(relatedModel.name, 'restore', hookTrx);
+            ModelEvents.emit(relatedModel.name, Hooks.AFTER_RESTORE, { ...child, [deletedCol]: null, deleted_at: null }, childCtx);
+          }
+        } else if (cacheLayer && !invalidatedModels.has(relatedModel.name) && cacheLayer.strategyFor(relatedModel)) {
+          invalidatedModels.add(relatedModel.name);
+          cacheLayer.scheduleInvalidate(hookTrx, [`model:${relatedModel.name}`, `table:${relatedModel.table}`]);
+        }
+
+        if (hasCascadeRelations(relatedModel, 'restore')) {
+          const nextDeletedAt = levelDeletedAt != null
+            ? levelDeletedAt
+            : (unvisitedChildren[0]?.[deletedCol] || null);
+          queue.push({ model: relatedModel, records: unvisitedChildren, deletedAt: nextDeletedAt });
         }
       }
     }
   }
 
   /**
-   * Delete a record by primary key (soft delete if enabled, with relation cascading)
-   * @param {number|string} id - Primary key value
-   * @param {Object} [options={}] - Delete options ({ cascade?: boolean, deletedAt?: Date })
-   * @returns {Promise<boolean>}
+   * Internal delete implementation (runs inside active transaction if cascading)
    */
-  async function del(id, options = {}) {
+  async function delImpl(id, options = {}) {
     const ctx = createEventContext(model.name, 'delete', getHookTrx());
-    
+
     // Get the record using 'delete' action scope so RLS delete policy is enforced BEFORE hooks & cascading
     const record = await baseQuery('delete').where(model.primaryKey, id).first();
     if (!record) {
@@ -1278,9 +1662,11 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     }
 
     // Emit beforeDelete
-    await ModelEvents.emitAsync(model.name, Hooks.BEFORE_DELETE, record, ctx);
-    if (ctx.isCancelled) {
-      throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_DELETE);
+    if (ModelEvents.hasListeners(model.name, Hooks.BEFORE_DELETE)) {
+      await ModelEvents.emitAsync(model.name, Hooks.BEFORE_DELETE, record, ctx);
+      if (ctx.isCancelled) {
+        throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_DELETE);
+      }
     }
 
     let success = false;
@@ -1294,15 +1680,11 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       success = updated > 0;
 
       if (success) {
-        if (cacheLayer) {
-          cacheLayer.invalidateModelAll(model);
-        }
-
         if (!options || options.cascade !== false) {
           await cascadeSoftDelete(model, record, deletedAt, options);
         }
 
-        // Emit afterDelete
+        // Emit afterDelete (cache listener handles smart/auto + commit-deferred invalidation)
         ModelEvents.emit(model.name, Hooks.AFTER_DELETE, record, ctx);
       }
     } else {
@@ -1318,11 +1700,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       success = deleted > 0;
 
       if (success) {
-        if (cacheLayer) {
-          cacheLayer.invalidateModelAll(model);
-        }
-
-        // Emit afterDelete
+        // Emit afterDelete (cache listener handles smart/auto + commit-deferred invalidation)
         ModelEvents.emit(model.name, Hooks.AFTER_DELETE, record, ctx);
       }
     }
@@ -1331,12 +1709,23 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
   }
 
   /**
-   * Force delete a record (bypass soft delete, cascading to related models)
+   * Delete a record by primary key (soft delete if enabled, with transactional BFS relation cascading)
    * @param {number|string} id - Primary key value
-   * @param {Object} [options={}] - Force delete options ({ cascade?: boolean })
+   * @param {Object} [options={}] - Delete options ({ cascade?: boolean, deletedAt?: Date })
    * @returns {Promise<boolean>}
    */
-  async function forceDelete(id, options = {}) {
+  async function del(id, options = {}) {
+    const shouldCascade = (!options || options.cascade !== false) && hasCascadeRelations(model, 'delete');
+    if (shouldCascade && !hasAmbientTransaction(knex)) {
+      return runTransaction(knex, () => delImpl(id, options), scopeContext, cacheLayer);
+    }
+    return delImpl(id, options);
+  }
+
+  /**
+   * Internal forceDelete implementation (runs inside active transaction if cascading)
+   */
+  async function forceDeleteImpl(id, options = {}) {
     const deleteScope = { ...scopeContext, withTrashed: true };
     let lookupQb = getActiveKnex()(model.table).where(model.primaryKey, id);
     lookupQb = applyScopes(lookupQb, deleteScope, model, 'delete');
@@ -1356,18 +1745,33 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     const deleted = await qb.delete();
 
     if (cacheLayer && deleted > 0) {
-      cacheLayer.invalidateModelAll(model);
+      const strat = cacheLayer.strategyFor(model);
+      if (strat) {
+        const tags = cacheLayer.tagsForMutation(model, strat, 'delete', record);
+        cacheLayer.scheduleInvalidate(getHookTrx(), tags);
+      }
     }
     return deleted > 0;
   }
 
   /**
-   * Restore a soft-deleted record (with selective cascading restore)
+   * Force delete a record (bypass soft delete, with transactional BFS cascading to related models)
    * @param {number|string} id - Primary key value
-   * @param {Object} [options={}] - Restore options ({ cascade?: boolean, allChildren?: boolean })
-   * @returns {Promise<Object|null>}
+   * @param {Object} [options={}] - Force delete options ({ cascade?: boolean })
+   * @returns {Promise<boolean>}
    */
-  async function restore(id, options = {}) {
+  async function forceDelete(id, options = {}) {
+    const shouldCascade = (!options || options.cascade !== false) && hasCascadeRelations(model, 'delete');
+    if (shouldCascade && !hasAmbientTransaction(knex)) {
+      return runTransaction(knex, () => forceDeleteImpl(id, options), scopeContext, cacheLayer);
+    }
+    return forceDeleteImpl(id, options);
+  }
+
+  /**
+   * Internal restore implementation (runs inside active transaction if cascading)
+   */
+  async function restoreImpl(id, options = {}) {
     if (!model.scopes.softDelete) {
       throw new Error(`Model "${model.name}" does not have soft delete enabled`);
     }
@@ -1387,9 +1791,11 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     }
 
     // Emit beforeRestore
-    await ModelEvents.emitAsync(model.name, Hooks.BEFORE_RESTORE, trashedRecord, ctx);
-    if (ctx.isCancelled) {
-      throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_RESTORE);
+    if (ModelEvents.hasListeners(model.name, Hooks.BEFORE_RESTORE)) {
+      await ModelEvents.emitAsync(model.name, Hooks.BEFORE_RESTORE, trashedRecord, ctx);
+      if (ctx.isCancelled) {
+        throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_RESTORE);
+      }
     }
 
     // Update trashed record while enforcing tenant & RLS update policies
@@ -1401,10 +1807,6 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       return null;
     }
 
-    if (cacheLayer) {
-      cacheLayer.invalidateModelAll(model);
-    }
-
     if (!options || options.cascade !== false) {
       const parentDeletedAt = trashedRecord[deletedCol] || trashedRecord.deleted_at;
       await cascadeRestore(model, trashedRecord, parentDeletedAt, options);
@@ -1412,10 +1814,27 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
 
     const record = await findById(id, {}, false);
 
-    // Emit afterRestore
+    // Emit afterRestore (cache listener handles smart/auto + commit-deferred invalidation)
     ModelEvents.emit(model.name, Hooks.AFTER_RESTORE, record, ctx);
 
     return record;
+  }
+
+  /**
+   * Restore a soft-deleted record (with transactional selective BFS cascading restore)
+   * @param {number|string} id - Primary key value
+   * @param {Object} [options={}] - Restore options ({ cascade?: boolean, allChildren?: boolean })
+   * @returns {Promise<Object|null>}
+   */
+  async function restore(id, options = {}) {
+    if (!model.scopes.softDelete) {
+      throw new Error(`Model "${model.name}" does not have soft delete enabled`);
+    }
+    const shouldCascade = (!options || options.cascade !== false) && hasCascadeRelations(model, 'restore');
+    if (shouldCascade && !hasAmbientTransaction(knex)) {
+      return runTransaction(knex, () => restoreImpl(id, options), scopeContext, cacheLayer);
+    }
+    return restoreImpl(id, options);
   }
 
   /**
@@ -1592,6 +2011,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     forUser: (user) => createRepository(model, knex, { ...scopeContext, user }, cacheLayer),
     withoutRls: () => createRepository(model, knex, { ...scopeContext, rlsDisabled: true }, cacheLayer),
     forTenant: (tenantId) => createRepository(model, knex, { ...scopeContext, tenantId }, cacheLayer),
+    withoutTenant: () => createRepository(model, knex, { ...scopeContext, tenantDisabled: true }, cacheLayer),
     withContext: (customContext) => createRepository(model, knex, { ...scopeContext, ...customContext }, cacheLayer),
     getScopeContext: () => ({ ...scopeContext }),
     // Expose model for introspection

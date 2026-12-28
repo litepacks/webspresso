@@ -18,7 +18,11 @@ import {
   createApiKeyMiddleware,
   webhooksPlugin,
   getAllModels,
+  onTransactionCommit,
+  onTransactionRollback,
+  type ZdbField,
   type InferModel,
+  type InferModelShape,
   type InferModelCreate,
   type InferModelUpdate,
   type InferServiceInput,
@@ -499,5 +503,174 @@ const i18nController = defineController({
   },
 });
 void i18nController;
+
+// ==========================================
+// 7. WI-ORM-6: End-to-End ORM Type Inference & API Contract Sync
+// ==========================================
+
+// Exact compile-time type equality helper (fails if either side collapses to `any`)
+type AssertExact<T, U> =
+  (<G>() => G extends T ? 1 : 2) extends (<G>() => G extends U ? 1 : 2) ? true : false;
+type AssertTrue<T extends true> = T;
+
+// 7a. Plain object schema + numeric shorthand + chainable DB modifiers + indexes
+const ArticleModel = defineModel({
+  name: 'TsSmokeArticle',
+  table: 'ts_smoke_articles',
+  indexes: [
+    'slug',
+    ['tenantId', 'status'],
+    { columns: ['tenantId', 'slug'], unique: true, name: 'idx_articles_tenant_slug' },
+  ],
+  schema: {
+    id: zdb.id(),
+    tenantId: zdb.integer().index(),
+    authorId: zdb.integer().references('users', { onDelete: 'CASCADE' }),
+    slug: zdb.string(200).unique().index(),
+    title: zdb.string(255).min(1),
+    summary: zdb.text().nullable(),
+    coverUrl: zdb.file(1024).optional(),
+    status: zdb.enum(['draft', 'published']).default('draft'),
+    isFeatured: zdb.boolean({ default: false }),
+    tags: zdb.array(z.string()).default([]),
+    meta: zdb.json<{ seoTitle?: string }>(),
+    ...zdb.timestamps(),
+    ...zdb.softDeletes(),
+  },
+});
+
+type Article = InferModel<typeof ArticleModel>;
+type CreateArticle = InferModelCreate<typeof ArticleModel>;
+
+type _ArticleIdExact = AssertTrue<AssertExact<Article['id'], number>>;
+type _ArticleSlugExact = AssertTrue<AssertExact<Article['slug'], string>>;
+type _ArticleSummaryExact = AssertTrue<AssertExact<Article['summary'], string | null>>;
+type _ArticleStatusExact = AssertTrue<AssertExact<Article['status'], 'draft' | 'published'>>;
+type _ArticleFeaturedExact = AssertTrue<AssertExact<Article['isFeatured'], boolean>>;
+type _ArticleTagsExact = AssertTrue<AssertExact<Article['tags'], string[]>>;
+type _ArticleMetaExact = AssertTrue<AssertExact<Article['meta'], { seoTitle?: string }>>;
+type _ArticleCreatedAtExact = AssertTrue<AssertExact<Article['createdAt'], Date>>;
+type _ArticleDeletedAtExact = AssertTrue<AssertExact<Article['deletedAt'], Date | null>>;
+
+// Required vs optional fields in InferModelCreate
+const validCreateArticle: CreateArticle = {
+  tenantId: 1,
+  authorId: 42,
+  slug: 'hello-world',
+  title: 'Hello World',
+};
+void validCreateArticle;
+
+// @ts-expect-error - Missing required fields (`slug`, `title`, `tenantId`, `authorId`)
+const invalidCreateArticleMissing: CreateArticle = { status: 'draft' };
+void invalidCreateArticleMissing;
+
+const invalidArticleStatus: CreateArticle = {
+  tenantId: 1,
+  authorId: 42,
+  slug: 'bad-status',
+  title: 'Bad Status',
+  // @ts-expect-error - Invalid enum literal must fail at compile time
+  status: 'archived',
+};
+void invalidArticleStatus;
+
+// 7b. Functional schema inference: schema: ({ zdb, z }) => ({ ... })
+const FunctionalModel = defineModel({
+  name: 'TsSmokeFunctional',
+  table: 'ts_smoke_functional',
+  schema: ({ zdb: zdbArg, z: zArg }) => ({
+    id: zdbArg.uuid(),
+    email: zdbArg.email(180).unique(),
+    score: zdbArg.number({ default: 0 }),
+    nickname: zArg.string().optional(),
+  }),
+});
+
+type FunctionalRecord = InferModel<typeof FunctionalModel>;
+type CreateFunctional = InferModelCreate<typeof FunctionalModel>;
+type _FunctionalIdExact = AssertTrue<AssertExact<FunctionalRecord['id'], string>>;
+type _FunctionalEmailExact = AssertTrue<AssertExact<FunctionalRecord['email'], string>>;
+type _FunctionalScoreExact = AssertTrue<AssertExact<FunctionalRecord['score'], number>>;
+type _FunctionalNicknameExact = AssertTrue<AssertExact<FunctionalRecord['nickname'], string | undefined>>;
+
+const validCreateFunctional: CreateFunctional = { email: 'a@b.com' };
+void validCreateFunctional;
+
+// @ts-expect-error - email is required on create
+const invalidCreateFunctional: CreateFunctional = { score: 10 };
+void invalidCreateFunctional;
+
+// 7c. Direct ZdbField & InferModelShape verification
+const _fieldCheck: ZdbField<string, string> = zdb.string(120).unique().index();
+const _nullableFieldCheck: ZdbField<string | null, string | null | undefined> = zdb.string(120).nullable();
+const _defaultFieldCheck: ZdbField<number, number | undefined> = zdb.integer().default(0);
+void _fieldCheck;
+void _nullableFieldCheck;
+void _defaultFieldCheck;
+
+type DirectShape = InferModelShape<{
+  code: ZdbField<string, string>;
+  count: ZdbField<number, number | undefined>;
+}>;
+type _DirectShapeCode = AssertTrue<AssertExact<DirectShape['code'], string>>;
+type _DirectShapeCount = AssertTrue<AssertExact<DirectShape['count'], number>>;
+
+// 7d. Contract sync: Repository.exists(), QueryBuilder.withoutTenant(), TransactionContext, MigrationManager.unlock(), hooks
+async function testOrmContractSync(): Promise<void> {
+  const articleRepo = db.getRepository(ArticleModel);
+
+  // Inferred Repository<Article> without explicit generic
+  const found: Article | null = await articleRepo.findById(1);
+  if (found) {
+    const _st: 'draft' | 'published' = found.status;
+    // @ts-expect-error - Non-existent property on inferred Article
+    void found.nonExistentField;
+    void _st;
+  }
+
+  // Repository.exists() with and without conditions
+  const anyExists: boolean = await articleRepo.exists();
+  const slugExists: boolean = await articleRepo.exists({ slug: 'hello-world' });
+  void anyExists;
+  void slugExists;
+
+  // QueryBuilder.withoutTenant() & Repository.withoutTenant()
+  const crossTenant: Article[] = await articleRepo.query().withoutTenant().where('status', 'published').get();
+  const repoNoTenant: Article[] = await articleRepo.withoutTenant().find();
+  void crossTenant;
+  void repoNoTenant;
+
+  // TransactionContext sync: knex, query, transaction, afterCommit, afterRollback, withoutTenant
+  await db.transaction(async (trx) => {
+    void trx.knex;
+    const trxArticles: Article[] = await trx.query(ArticleModel).withoutTenant().get();
+    void trxArticles;
+
+    trx.afterCommit(() => {
+      // post-commit hook
+    });
+    trx.afterRollback((err) => {
+      void err;
+    });
+
+    const unscopedTrx = trx.withoutTenant();
+    await unscopedTrx.transaction(async (nested) => {
+      const nestedRepo = nested.getRepository(ArticleModel);
+      await nestedRepo.exists();
+    });
+  });
+
+  // Top-level ambient transaction hooks
+  onTransactionCommit(() => {});
+  onTransactionRollback((err) => {
+    void err;
+  });
+
+  // MigrationManager.unlock(options?)
+  await db.migrate.unlock();
+  await db.migrate.unlock({ force: true, staleLockThresholdMs: 60000 });
+}
+void testOrmContractSync;
 
 

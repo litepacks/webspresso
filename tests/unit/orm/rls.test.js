@@ -564,7 +564,6 @@ describe('Dynamic Model Row-Level Security (RLS)', () => {
           state: z.string().optional(),
         }),
         rls: {
-          userColumn: 'author_id',
           // Custom read: Anyone can read published articles, but authors can also read their own drafts
           read: (user, qb) => {
             if (!user) {
@@ -583,10 +582,10 @@ describe('Dynamic Model Row-Level Security (RLS)', () => {
           },
           // Custom delete: Completely disabled via boolean
           delete: false,
-          // Custom create hook: enriches data with default state
+          // Custom create hook: enriches data with author_id and default state
           create: (user, data) => {
             if (!user) return false;
-            return { state: 'draft' };
+            return { author_id: user.id, state: 'draft' };
           },
         },
       });

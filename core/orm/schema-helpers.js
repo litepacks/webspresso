@@ -18,6 +18,35 @@ const metaWeakMap = new WeakMap();
 const metaStringCache = new Map();
 const schemaColumnsWeakMap = new WeakMap();
 
+const VALID_FK_ACTIONS = new Set([
+  'CASCADE',
+  'SET NULL',
+  'RESTRICT',
+  'NO ACTION',
+  'SET DEFAULT',
+]);
+
+/**
+ * Validate and normalize a SQL foreign key referential action (onDelete / onUpdate)
+ * @param {string} action - Referential action
+ * @param {string} [fieldName='action'] - Option name for error messages
+ * @returns {string} Normalized uppercase SQL action
+ */
+function validateFkAction(action, fieldName = 'action') {
+  if (typeof action !== 'string') {
+    throw new Error(
+      `Invalid ${fieldName} action "${action}". Allowed actions: ${Array.from(VALID_FK_ACTIONS).join(', ')}`
+    );
+  }
+  const normalized = action.trim().toUpperCase();
+  if (!VALID_FK_ACTIONS.has(normalized)) {
+    throw new Error(
+      `Invalid ${fieldName} action "${action}". Allowed actions: ${Array.from(VALID_FK_ACTIONS).join(', ')}`
+    );
+  }
+  return normalized;
+}
+
 /**
  * Encode column metadata into a JSON string for Zod .describe()
  * @param {import('./types').ColumnMeta} meta - Column metadata
@@ -237,6 +266,82 @@ class SchemaBuilder {
     if (this._schema.optional) {
       this._schema = this._schema.optional();
     }
+    return this;
+  }
+
+  /**
+   * Mark column as UNIQUE in database metadata
+   * @param {boolean} [flag=true]
+   * @returns {SchemaBuilder}
+   */
+  unique(flag = true) {
+    this._baseMeta.unique = Boolean(flag);
+    return this;
+  }
+
+  /**
+   * Mark column as indexed in database metadata
+   * @param {boolean} [flag=true]
+   * @returns {SchemaBuilder}
+   */
+  index(flag = true) {
+    this._baseMeta.index = Boolean(flag);
+    return this;
+  }
+
+  /**
+   * Set default value in both Zod schema and database column metadata
+   * @param {*} value
+   * @returns {SchemaBuilder}
+   */
+  default(value) {
+    this._baseMeta.hasDefault = true;
+    if (typeof value !== 'function') {
+      this._baseMeta.default = value;
+    }
+    if (typeof this._schema.default === 'function') {
+      this._schema = this._schema.default(value);
+    }
+    return this;
+  }
+
+  /**
+   * Declare a foreign key reference in database metadata with whitelisted FK actions
+   * @param {string} table - Referenced table name
+   * @param {string|Object} [col='id'] - Referenced column name (or options object)
+   * @param {Object} [options={}]
+   * @param {string} [options.onDelete] - Whitelisted action: CASCADE, SET NULL, RESTRICT, NO ACTION, SET DEFAULT
+   * @param {string} [options.onUpdate] - Whitelisted action: CASCADE, SET NULL, RESTRICT, NO ACTION, SET DEFAULT
+   * @returns {SchemaBuilder}
+   */
+  references(table, col = 'id', options = {}) {
+    if (!table || typeof table !== 'string') {
+      throw new Error('references() requires a non-empty table name string');
+    }
+
+    let referenceColumn = col;
+    let fkOptions = options;
+    if (col && typeof col === 'object') {
+      referenceColumn = col.column || col.referenceColumn || 'id';
+      fkOptions = col;
+    }
+
+    if (!referenceColumn || typeof referenceColumn !== 'string') {
+      throw new Error('references() column must be a non-empty string');
+    }
+
+    this._baseMeta.references = table;
+    this._baseMeta.referenceColumn = referenceColumn;
+
+    if (fkOptions && typeof fkOptions === 'object') {
+      if (fkOptions.onDelete !== undefined) {
+        this._baseMeta.onDelete = validateFkAction(fkOptions.onDelete, 'onDelete');
+      }
+      if (fkOptions.onUpdate !== undefined) {
+        this._baseMeta.onUpdate = validateFkAction(fkOptions.onUpdate, 'onUpdate');
+      }
+    }
+
     return this;
   }
 
@@ -739,7 +844,10 @@ function createSchemaHelpers(z) {
      * @returns {SchemaBuilder}
      */
     foreignKey(references, options = {}) {
-      const { referenceColumn = 'id', nullable = false, ...rest } = options;
+      const { referenceColumn = 'id', nullable = false, onDelete, onUpdate, ...rest } = options;
+      const fkMeta = {};
+      if (onDelete !== undefined) fkMeta.onDelete = validateFkAction(onDelete, 'onDelete');
+      if (onUpdate !== undefined) fkMeta.onUpdate = validateFkAction(onUpdate, 'onUpdate');
       let schema = z.number().int().positive();
       if (nullable) {
         schema = schema.nullable().optional();
@@ -749,6 +857,7 @@ function createSchemaHelpers(z) {
         references,
         referenceColumn,
         nullable,
+        ...fkMeta,
         ...rest,
       }, z);
     },
@@ -760,7 +869,10 @@ function createSchemaHelpers(z) {
      * @returns {SchemaBuilder}
      */
     foreignUuid(references, options = {}) {
-      const { referenceColumn = 'id', nullable = false, ...rest } = options;
+      const { referenceColumn = 'id', nullable = false, onDelete, onUpdate, ...rest } = options;
+      const fkMeta = {};
+      if (onDelete !== undefined) fkMeta.onDelete = validateFkAction(onDelete, 'onDelete');
+      if (onUpdate !== undefined) fkMeta.onUpdate = validateFkAction(onUpdate, 'onUpdate');
       let schema = z.string().uuid();
       if (nullable) {
         schema = schema.nullable().optional();
@@ -770,6 +882,7 @@ function createSchemaHelpers(z) {
         references,
         referenceColumn,
         nullable,
+        ...fkMeta,
         ...rest,
       }, z);
     },
@@ -785,8 +898,13 @@ function createSchemaHelpers(z) {
         referenceColumn = 'id',
         nullable = false,
         maxLength = 21,
+        onDelete,
+        onUpdate,
         ...rest
       } = options;
+      const fkMeta = {};
+      if (onDelete !== undefined) fkMeta.onDelete = validateFkAction(onDelete, 'onDelete');
+      if (onUpdate !== undefined) fkMeta.onUpdate = validateFkAction(onUpdate, 'onUpdate');
       let schema = z
         .string()
         .length(maxLength)
@@ -800,6 +918,7 @@ function createSchemaHelpers(z) {
         referenceColumn,
         nullable,
         maxLength,
+        ...fkMeta,
         ...rest,
       }, z);
     },
@@ -957,6 +1076,8 @@ module.exports = {
   hasColumnMeta,
   getColumnMeta,
   extractColumnsFromSchema,
+  VALID_FK_ACTIONS,
+  validateFkAction,
   METADATA_MARKER,
 };
 

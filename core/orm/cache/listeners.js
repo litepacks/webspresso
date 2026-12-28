@@ -38,19 +38,29 @@ function registerOrmCacheListeners(cacheLayer) {
     }
   }
 
+  const onAfterCreate = (record, ctx) => {
+    handleMutation(record, ctx, 'create');
+  };
+  const onAfterUpdate = (record, ctx) => {
+    handleMutation(record, ctx, 'update');
+  };
+  const onAfterDelete = (record, ctx) => {
+    handleMutation(record, ctx, 'delete');
+  };
+  const onAfterRestore = (record, ctx) => {
+    handleMutation(record, ctx, 'restore');
+  };
+
+  onAfterCreate._isOrmCacheListener = true;
+  onAfterUpdate._isOrmCacheListener = true;
+  onAfterDelete._isOrmCacheListener = true;
+  onAfterRestore._isOrmCacheListener = true;
+
   unsubs = [
-    ModelEvents.on(`*.${Hooks.AFTER_CREATE}`, (record, ctx) => {
-      handleMutation(record, ctx, 'create');
-    }),
-    ModelEvents.on(`*.${Hooks.AFTER_UPDATE}`, (record, ctx) => {
-      handleMutation(record, ctx, 'update');
-    }),
-    ModelEvents.on(`*.${Hooks.AFTER_DELETE}`, (record, ctx) => {
-      handleMutation(record, ctx, 'delete');
-    }),
-    ModelEvents.on(`*.${Hooks.AFTER_RESTORE}`, (record, ctx) => {
-      handleMutation(record, ctx, 'restore');
-    }),
+    ModelEvents.on(`*.${Hooks.AFTER_CREATE}`, onAfterCreate),
+    ModelEvents.on(`*.${Hooks.AFTER_UPDATE}`, onAfterUpdate),
+    ModelEvents.on(`*.${Hooks.AFTER_DELETE}`, onAfterDelete),
+    ModelEvents.on(`*.${Hooks.AFTER_RESTORE}`, onAfterRestore),
   ];
 }
 

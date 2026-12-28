@@ -99,9 +99,17 @@ function applySoftDeleteScope(qb, context, model) {
  * @returns {import('knex').Knex.QueryBuilder}
  */
 function applyTenantScope(qb, context, model) {
-  const tenantColumn = model.scopes.tenant;
-  if (!tenantColumn || context.tenantId === undefined) {
+  const tenantColumn = model && model.scopes && model.scopes.tenant;
+  if (!tenantColumn) {
     return qb;
+  }
+
+  if (context && context.tenantDisabled === true) {
+    return qb;
+  }
+
+  if (!context || context.tenantId === undefined || context.tenantId === null) {
+    return qb.whereRaw('1 = 0');
   }
 
   return qb.where(tenantColumn, context.tenantId);
@@ -251,28 +259,29 @@ function applyRlsScope(qb, context, model, action = 'read', mutationData = null)
     return handleRlsResult(qb, result);
   }
 
+  let builder = qb;
+
   // 2. Action-specific handler: rls[action] (e.g. rls.read, rls.update, rls.delete)
   const actionRule = rls[action];
   if (actionRule !== undefined) {
     if (typeof actionRule === 'function') {
-      const result = actionRule(user, qb, action, ruleCtx);
-      return handleRlsResult(qb, result);
+      const result = actionRule(user, builder, action, ruleCtx);
+      builder = handleRlsResult(builder, result);
+    } else {
+      builder = handleRlsResult(builder, actionRule);
     }
-    return handleRlsResult(qb, actionRule);
+  } else {
+    // 3. Fallback catch-all rule: rls.rule or rls.filter
+    const genericRule = rls.rule || rls.filter;
+    if (typeof genericRule === 'function') {
+      const result = genericRule(user, builder, action, ruleCtx);
+      builder = handleRlsResult(builder, result);
+    } else if (genericRule !== undefined) {
+      builder = handleRlsResult(builder, genericRule);
+    }
   }
 
-  // 3. Fallback catch-all rule: rls.rule or rls.filter
-  const genericRule = rls.rule || rls.filter;
-  if (typeof genericRule === 'function') {
-    const result = genericRule(user, qb, action, ruleCtx);
-    return handleRlsResult(qb, result);
-  } else if (genericRule !== undefined) {
-    return handleRlsResult(qb, genericRule);
-  }
-
-  // 4. Shorthand column filters (userColumn, tenantColumn)
-  let builder = qb;
-
+  // 4. Shorthand column filters (userColumn, tenantColumn) — ALWAYS ANDed with action/generic rules
   if (rls.userColumn) {
     const uid = getUserId(user);
     if (uid !== null) {
@@ -599,6 +608,7 @@ function applyUpdateModifiers(data, model) {
 function createScopeContext(overrides = {}) {
   return {
     tenantId: undefined,
+    tenantDisabled: false,
     withTrashed: false,
     onlyTrashed: false,
     user: null,

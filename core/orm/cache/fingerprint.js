@@ -72,18 +72,79 @@ function stableValue(v) {
   return out;
 }
 
+const STANDARD_SCOPE_KEYS = new Set([
+  'tenantId',
+  'tenantDisabled',
+  'withTrashed',
+  'onlyTrashed',
+  'rlsDisabled',
+  'user',
+]);
+
+/**
+ * Check whether scopeContext only contains standard scalar fields (no user object or custom keys)
+ * @param {import('../types').ScopeContext} [scopeContext]
+ * @returns {boolean}
+ */
+function isSimpleScopeContext(scopeContext) {
+  if (!scopeContext) return true;
+  if (scopeContext.user != null) return false;
+  for (const key in scopeContext) {
+    if (
+      Object.prototype.hasOwnProperty.call(scopeContext, key) &&
+      !STANDARD_SCOPE_KEYS.has(key) &&
+      scopeContext[key] !== undefined
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * @param {import('../types').ScopeContext} scopeContext
  */
 function scopeFingerprint(scopeContext) {
-  return {
-    onlyTrashed: !!scopeContext.onlyTrashed,
-    rlsDisabled: !!scopeContext.rlsDisabled,
-    tenantId: scopeContext.tenantId ?? null,
-    userId: scopeContext.user?.id ?? scopeContext.user?.userId ?? null,
-    userRole: scopeContext.user?.role ?? null,
-    withTrashed: !!scopeContext.withTrashed,
+  const ctx = scopeContext || {};
+  const user = ctx.user && typeof ctx.user === 'object' ? ctx.user : null;
+
+  const fp = {
+    onlyTrashed: !!ctx.onlyTrashed,
+    rlsDisabled: !!ctx.rlsDisabled,
+    tenantId: ctx.tenantId ?? null,
+    userId: user ? (user.id ?? user.userId ?? user._id ?? user.sub ?? null) : null,
+    userRole: user ? (user.role ?? user.roleName ?? user.type ?? null) : null,
+    withTrashed: !!ctx.withTrashed,
   };
+
+  if (ctx.tenantId === undefined) {
+    fp.tenantIdAbsent = true;
+  }
+
+  if (ctx.tenantDisabled) {
+    fp.tenantDisabled = true;
+  }
+
+  if (user) {
+    fp.user = stableValue(user);
+  }
+
+  let custom = null;
+  for (const key in ctx) {
+    if (
+      Object.prototype.hasOwnProperty.call(ctx, key) &&
+      !STANDARD_SCOPE_KEYS.has(key) &&
+      ctx[key] !== undefined
+    ) {
+      if (!custom) custom = {};
+      custom[key] = ctx[key];
+    }
+  }
+  if (custom) {
+    fp.custom = stableValue(custom);
+  }
+
+  return fp;
 }
 
 /**
@@ -124,6 +185,7 @@ function hashKey(model, scopeContext, parts) {
 module.exports = {
   stableValue,
   scopeFingerprint,
+  isSimpleScopeContext,
   serializeWheres,
   hashKey,
 };

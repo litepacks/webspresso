@@ -6,23 +6,37 @@
  * @module core/orm/hidden
  */
 
-const { resolveRelationModel } = require('./model');
+const { resolveRelationModel, getRegistryVersion } = require('./model');
 
 /**
- * Per-model serialization plan, built once: the shared toJSON descriptor (null when the
- * model hides nothing), relation names, and a cached map of resolved relation models.
- * @type {WeakMap<object, { descriptor: PropertyDescriptor|null, relations: string[], relationMap: Map<string, object> }>}
+ * Per-model serialization plan, built once per registry version: the shared toJSON
+ * descriptor (null when the model hides nothing), hiddenSet, relation names,
+ * cached map of resolved relation models, and safe `hasHiddenInGraph` flag.
+ * @type {WeakMap<object, object>}
  */
 const plans = new WeakMap();
 
+let manualPlanVersion = 0;
+
+/**
+ * Explicitly invalidate all cached hidden-field plans
+ */
+function invalidateHiddenPlans() {
+  manualPlanVersion += 1;
+}
+
 function getPlan(model) {
+  const regVersion = getRegistryVersion();
   let plan = model._hiddenPlan || plans.get(model);
-  if (plan) return plan;
+  if (plan && plan.registryVersion === regVersion && plan.manualVersion === manualPlanVersion) {
+    return plan;
+  }
 
   const hidden = Array.isArray(model.hidden) ? model.hidden : [];
   let descriptor = null;
+  let hiddenSet = null;
   if (hidden.length > 0) {
-    const hiddenSet = new Set(hidden);
+    hiddenSet = new Set(hidden);
     descriptor = {
       value: function toJSON() {
         const out = {};
@@ -38,7 +52,16 @@ function getPlan(model) {
   }
   const relations = Object.keys(model.relations || {});
   const isNoop = !descriptor && relations.length === 0;
-  plan = { descriptor, relations, isNoop, relationMap: new Map() };
+  plan = {
+    descriptor,
+    hiddenSet,
+    relations,
+    isNoop,
+    hasHiddenInGraph: isNoop ? false : (descriptor ? true : null),
+    relationMap: new Map(),
+    registryVersion: regVersion,
+    manualVersion: manualPlanVersion,
+  };
   try {
     model._hiddenPlan = plan;
   } catch {}
@@ -61,6 +84,79 @@ function resolveRelated(plan, model, name) {
   return relatedModel;
 }
 
+/**
+ * Determine whether `model` or any model reachable through its relations declares
+ * hidden columns.
+ *
+ * Fail-closed caching invariant:
+ * - Caches `true` if any reachable model has hidden columns.
+ * - Caches `false` ONLY when every reachable relation target resolves cleanly and
+ *   none has hidden columns.
+ * - NEVER caches `false` while any lazy relation target is unresolved; returns `true`
+ *   conservatively so callers do not take the skip fast-path.
+ *
+ * @param {import('./types').ModelDefinition} model
+ * @returns {boolean}
+ */
+function hasHiddenInGraph(model) {
+  if (!model || typeof model !== 'object') return false;
+
+  const plan = getPlan(model);
+  if (typeof plan.hasHiddenInGraph === 'boolean') {
+    return plan.hasHiddenInGraph;
+  }
+
+  const visited = new Set();
+  let foundHidden = false;
+  let hasUnresolved = false;
+
+  function walk(currentModel) {
+    if (foundHidden || !currentModel || visited.has(currentModel)) return;
+    visited.add(currentModel);
+
+    const currentPlan = getPlan(currentModel);
+    if (currentPlan.descriptor) {
+      foundHidden = true;
+      return;
+    }
+
+    if (currentPlan.hasHiddenInGraph === true) {
+      foundHidden = true;
+      return;
+    }
+    if (currentPlan.hasHiddenInGraph === false) {
+      return;
+    }
+
+    for (let i = 0; i < currentPlan.relations.length; i++) {
+      const relName = currentPlan.relations[i];
+      const relatedModel = resolveRelated(currentPlan, currentModel, relName);
+      if (!relatedModel) {
+        hasUnresolved = true;
+        continue;
+      }
+      walk(relatedModel);
+      if (foundHidden) return;
+    }
+  }
+
+  walk(model);
+
+  if (foundHidden) {
+    plan.hasHiddenInGraph = true;
+    return true;
+  }
+
+  if (hasUnresolved) {
+    // NEVER cache false while any lazy relation target is unresolved
+    plan.hasHiddenInGraph = null;
+    return true;
+  }
+
+  plan.hasHiddenInGraph = false;
+  return false;
+}
+
 function applySingleRecord(plan, model, value, seen) {
   if (seen.has(value)) return;
   seen.add(value);
@@ -71,11 +167,8 @@ function applySingleRecord(plan, model, value, seen) {
       const related = value[name];
       if (!related || typeof related !== 'object') continue;
       const relatedModel = resolveRelated(plan, model, name);
-      if (relatedModel) {
-        const relatedPlan = relatedModel._hiddenPlan || getPlan(relatedModel);
-        if (!relatedPlan.isNoop) {
-          applyHiddenSerialization(relatedModel, related, seen);
-        }
+      if (relatedModel && hasHiddenInGraph(relatedModel)) {
+        applyHiddenSerialization(relatedModel, related, seen);
       }
     }
   }
@@ -99,8 +192,8 @@ function applyHiddenSerialization(model, value, seen) {
     return value;
   }
 
-  const plan = model._hiddenPlan || getPlan(model);
-  if (plan.isNoop) return value;
+  const plan = getPlan(model);
+  if (plan.isNoop || !hasHiddenInGraph(model)) return value;
 
   if (Array.isArray(value)) {
     const len = value.length;
@@ -140,6 +233,100 @@ function applyHiddenSerialization(model, value, seen) {
   return value;
 }
 
+/**
+ * Remove hidden columns from a single record, recursing into loaded relations
+ * according to each related model's hidden configuration.
+ * Guards against cyclic object graphs using a WeakMap.
+ * @param {Object} record - Record from database
+ * @param {import('./types').ModelDefinition} model - Model definition
+ * @param {WeakMap<object, object>} [seen] - Cycle guard map
+ * @returns {Object} Sanitized copy of the record (or original when no hidden columns exist in graph)
+ */
+function omitHiddenColumns(record, model, seen) {
+  if (!record || typeof record !== 'object' || record instanceof Date || Buffer.isBuffer(record)) {
+    return record;
+  }
+  if (!model || !hasHiddenInGraph(model)) {
+    return record;
+  }
+
+  const visited = seen || new WeakMap();
+  if (visited.has(record)) {
+    return visited.get(record);
+  }
+
+  const plan = getPlan(model);
+  const hiddenSet = plan.hiddenSet;
+  const out = {};
+  visited.set(record, out);
+
+  const keys = Object.keys(record);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (hiddenSet && hiddenSet.has(key)) continue;
+
+    const val = record[key];
+    if (
+      val &&
+      typeof val === 'object' &&
+      !(val instanceof Date) &&
+      !Buffer.isBuffer(val) &&
+      model.relations &&
+      model.relations[key]
+    ) {
+      const relatedModel = resolveRelated(plan, model, key);
+      if (relatedModel && hasHiddenInGraph(relatedModel)) {
+        if (Array.isArray(val)) {
+          out[key] = val.map((item) => omitHiddenColumns(item, relatedModel, visited));
+        } else {
+          out[key] = omitHiddenColumns(val, relatedModel, visited);
+        }
+        continue;
+      }
+    }
+
+    out[key] = val;
+  }
+
+  return out;
+}
+
+/**
+ * Remove hidden columns from records (single record, array, or paginated result)
+ * for safe API/template output, recursing into nested relations.
+ * @param {Object|Object[]} records - Record(s) from database
+ * @param {import('./types').ModelDefinition} model - Model definition
+ * @param {WeakMap<object, object>} [seen] - Cycle guard map
+ * @returns {Object|Object[]} Sanitized record(s)
+ */
+function sanitizeForOutput(records, model, seen) {
+  if (!records || typeof records !== 'object' || records instanceof Date || Buffer.isBuffer(records)) {
+    return records;
+  }
+  if (!model || !hasHiddenInGraph(model)) {
+    return records;
+  }
+
+  const visited = seen || new WeakMap();
+
+  if (Array.isArray(records)) {
+    return records.map((r) => omitHiddenColumns(r, model, visited));
+  }
+
+  if (Array.isArray(records.data) && 'total' in records) {
+    return {
+      ...records,
+      data: records.data.map((r) => omitHiddenColumns(r, model, visited)),
+    };
+  }
+
+  return omitHiddenColumns(records, model, visited);
+}
+
 module.exports = {
   applyHiddenSerialization,
+  omitHiddenColumns,
+  sanitizeForOutput,
+  hasHiddenInGraph,
+  invalidateHiddenPlans,
 };

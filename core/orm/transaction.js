@@ -7,24 +7,135 @@
 const { AsyncLocalStorage } = require('async_hooks');
 const { createScopeContext } = require('./scopes');
 
-// AsyncLocalStorage instance holding the current active ambient transaction
+// AsyncLocalStorage instance holding active ambient transactions keyed by root Knex instance
 const ambientTransactionStorage = new AsyncLocalStorage();
+
+// Map each Knex transaction back to its root Knex instance for multi-DB isolation
+const trxToRootKnex = new WeakMap();
+
+// Fallback key for legacy/manual runWithAmbientTransaction(mockTrx, cb) calls without a root Knex
+const DEFAULT_STORE_KEY = Symbol('webspresso.orm.defaultKnex');
+
+/**
+ * Resolve the root Knex instance for a Knex or Transaction handle
+ * @param {*} knexOrTrx
+ * @returns {*}
+ */
+function resolveRootKnex(knexOrTrx) {
+  if (!knexOrTrx) return null;
+  const raw = knexOrTrx.trx ? knexOrTrx.trx : knexOrTrx;
+  if (!raw || (typeof raw !== 'object' && typeof raw !== 'function')) {
+    return null;
+  }
+  return trxToRootKnex.get(raw) || raw;
+}
+
+/**
+ * Check whether a Knex transaction has already completed
+ * @param {*} trx
+ * @returns {boolean}
+ */
+function isTrxCompleted(trx) {
+  const raw = (trx && trx.trx) ? trx.trx : trx;
+  if (!raw) return true;
+  return typeof raw.isCompleted === 'function' && raw.isCompleted();
+}
+
+/**
+ * Lookup active transaction state from ALS store for a given root Knex (or latest if omitted)
+ * @param {Object|undefined} store
+ * @param {*} [knex=null]
+ * @returns {{ trx: *, rootKnex: *, afterCommitCallbacks: Function[], afterRollbackCallbacks: Function[] }|null}
+ */
+function getStateForKnex(store, knex = null) {
+  if (!store || !store.byKnex) return null;
+
+  if (knex) {
+    const rootKey = resolveRootKnex(knex);
+    if (rootKey) {
+      const direct = store.byKnex.get(rootKey);
+      if (direct && !isTrxCompleted(direct.trx)) {
+        return direct;
+      }
+    }
+    // Backward compatibility for unbound manual runWithAmbientTransaction(mockTrx, cb)
+    const fallback = store.byKnex.get(DEFAULT_STORE_KEY);
+    if (fallback && !isTrxCompleted(fallback.trx)) {
+      return fallback;
+    }
+    return null;
+  }
+
+  if (store.latestKey !== undefined) {
+    const latest = store.byKnex.get(store.latestKey);
+    if (latest && !isTrxCompleted(latest.trx)) {
+      return latest;
+    }
+  }
+
+  let active = null;
+  for (const state of store.byKnex.values()) {
+    if (state && !isTrxCompleted(state.trx)) {
+      active = state;
+    }
+  }
+  return active;
+}
 
 /**
  * Execute a callback within an ambient transaction context
  * @param {import('knex').Knex.Transaction|{ trx: import('knex').Knex.Transaction }} trx - Knex transaction or transaction context
  * @param {Function} callback - Function to execute
+ * @param {Object} [options={}]
+ * @param {boolean} [options.isolated=false] - Use isolated callback queues (for nested savepoints)
+ * @param {import('knex').Knex} [options.knex] - Root Knex instance for multi-DB ALS isolation
  * @returns {Promise<*>} Result of callback
  */
 function runWithAmbientTransaction(trx, callback, options = {}) {
   const actualTrx = (trx && trx.trx) ? trx.trx : trx;
+  const rootKnex = options.knex
+    ? resolveRootKnex(options.knex)
+    : (actualTrx && (typeof actualTrx === 'object' || typeof actualTrx === 'function')
+      ? (trxToRootKnex.get(actualTrx) || null)
+      : null);
+
+  if (rootKnex && actualTrx && (typeof actualTrx === 'object' || typeof actualTrx === 'function')) {
+    trxToRootKnex.set(actualTrx, rootKnex);
+  }
+
+  const storeKey = rootKnex || DEFAULT_STORE_KEY;
   const parentStore = ambientTransactionStorage.getStore();
-  // Use a fresh local array when isolated=true (nested savepoints) so rolled-back savepoints never leak callbacks to parent
+  const parentState = parentStore && parentStore.byKnex ? parentStore.byKnex.get(storeKey) : null;
+
+  // Use fresh local arrays when isolated=true (nested savepoints) so rolled-back savepoints never leak callbacks to parent
   const afterCommitCallbacks =
-    !options.isolated && parentStore && Array.isArray(parentStore.afterCommitCallbacks)
-      ? parentStore.afterCommitCallbacks
+    !options.isolated && parentState && Array.isArray(parentState.afterCommitCallbacks)
+      ? parentState.afterCommitCallbacks
       : [];
-  return ambientTransactionStorage.run({ trx: actualTrx, afterCommitCallbacks }, callback);
+  const afterRollbackCallbacks =
+    !options.isolated && parentState && Array.isArray(parentState.afterRollbackCallbacks)
+      ? parentState.afterRollbackCallbacks
+      : [];
+
+  const byKnex = new Map(parentStore && parentStore.byKnex ? parentStore.byKnex : undefined);
+  const state = {
+    trx: actualTrx,
+    rootKnex,
+    afterCommitCallbacks,
+    afterRollbackCallbacks,
+  };
+  byKnex.set(storeKey, state);
+
+  return ambientTransactionStorage.run(
+    {
+      byKnex,
+      latestKey: storeKey,
+      trx: actualTrx,
+      afterCommitCallbacks,
+      afterRollbackCallbacks,
+    },
+    callback
+  );
 }
 
 /**
@@ -32,56 +143,77 @@ function runWithAmbientTransaction(trx, callback, options = {}) {
  * If no ambient transaction is active, executes the callback immediately.
  *
  * @param {Function} callback
+ * @param {import('knex').Knex} [knex=null] - Optional root Knex instance for multi-DB scoping
  */
-function onTransactionCommit(callback) {
+function onTransactionCommit(callback, knex = null) {
   if (typeof callback !== 'function') return;
   const store = ambientTransactionStorage.getStore();
-  if (store && store.trx && Array.isArray(store.afterCommitCallbacks)) {
-    const rawTrx = store.trx.trx ? store.trx.trx : store.trx;
-    const completed = typeof rawTrx.isCompleted === 'function' && rawTrx.isCompleted();
-    if (!completed) {
-      store.afterCommitCallbacks.push(callback);
-      return;
-    }
+  const state = getStateForKnex(store, knex);
+  if (state && Array.isArray(state.afterCommitCallbacks)) {
+    state.afterCommitCallbacks.push(callback);
+    return;
   }
   callback();
 }
 
 /**
+ * Register a callback to execute only if the active ambient transaction rolls back.
+ * If no ambient transaction is active, this is a no-op.
+ *
+ * @param {Function} callback
+ * @param {import('knex').Knex} [knex=null] - Optional root Knex instance for multi-DB scoping
+ */
+function onTransactionRollback(callback, knex = null) {
+  if (typeof callback !== 'function') return;
+  const store = ambientTransactionStorage.getStore();
+  const state = getStateForKnex(store, knex);
+  if (state && Array.isArray(state.afterRollbackCallbacks)) {
+    state.afterRollbackCallbacks.push(callback);
+  }
+}
+
+/**
  * Get the currently active ambient Knex transaction, or null if none
+ * @param {import('knex').Knex} [knex=null] - Optional root Knex instance for multi-DB scoping
  * @returns {import('knex').Knex.Transaction|null}
  */
-function getAmbientTransaction() {
+function getAmbientTransaction(knex = null) {
   const store = ambientTransactionStorage.getStore();
-  if (!store || !store.trx) return null;
-  const rawTrx = (store.trx && store.trx.trx) ? store.trx.trx : store.trx;
-  if (typeof rawTrx.isCompleted === 'function' && rawTrx.isCompleted()) {
-    return null;
-  }
-  return rawTrx;
+  const state = getStateForKnex(store, knex);
+  if (!state || !state.trx) return null;
+  return (state.trx && state.trx.trx) ? state.trx.trx : state.trx;
 }
 
 /**
  * Check if there is an active ambient Knex transaction in current execution context
+ * @param {import('knex').Knex} [knex=null] - Optional root Knex instance for multi-DB scoping
  * @returns {boolean}
  */
-function hasAmbientTransaction() {
-  return Boolean(getAmbientTransaction());
+function hasAmbientTransaction(knex = null) {
+  return Boolean(getAmbientTransaction(knex));
 }
 
 /**
- * Create a transaction context
+ * Create an immutable transaction context
  * @param {import('knex').Knex.Transaction} trx - Knex transaction
  * @param {import('./types').ScopeContext} [scopeContext] - Scope context
  * @param {import('./cache/layer').OrmCacheLayer|null} [ormCacheLayer] - Optional ORM cache layer
  * @param {Function|null} [modelResolver] - Optional model resolver function
+ * @param {Object|null} [lifecycleHooks] - Internal commit/rollback hook queues for this transaction
  * @returns {import('./types').TransactionContext}
  */
-function createTransactionContext(trx, scopeContext, ormCacheLayer = null, modelResolver = null) {
+function createTransactionContext(
+  trx,
+  scopeContext,
+  ormCacheLayer = null,
+  modelResolver = null,
+  lifecycleHooks = null
+) {
   const { createRepository } = require('./repository');
   const { createQueryBuilder } = require('./query-builder');
   const { getModel } = require('./model');
-  let context = scopeContext ? { ...scopeContext } : createScopeContext();
+  const context = scopeContext ? { ...scopeContext } : createScopeContext();
+  const rootKnex = resolveRootKnex(trx);
 
   const resolveModel = (nameOrModel) => {
     if (typeof modelResolver === 'function') {
@@ -147,31 +279,90 @@ function createTransactionContext(trx, scopeContext, ormCacheLayer = null, model
     },
 
     /**
-     * Set tenant context for this transaction
+     * Return a new TransactionContext scoped to a tenant (immutable)
      * @param {*} tenantId - Tenant ID
-     * @returns {this}
+     * @returns {import('./types').TransactionContext}
      */
     forTenant(tenantId) {
-      context = { ...context, tenantId };
-      return trxContext;
+      return createTransactionContext(
+        trx,
+        { ...context, tenantId },
+        ormCacheLayer,
+        modelResolver,
+        lifecycleHooks
+      );
     },
 
     /**
-     * Set user context for this transaction
+     * Return a new TransactionContext scoped to a user (immutable)
      * @param {*} user
-     * @returns {this}
+     * @returns {import('./types').TransactionContext}
      */
     forUser(user) {
-      context = { ...context, user };
+      return createTransactionContext(
+        trx,
+        { ...context, user },
+        ormCacheLayer,
+        modelResolver,
+        lifecycleHooks
+      );
+    },
+
+    /**
+     * Return a new TransactionContext with RLS disabled (immutable)
+     * @returns {import('./types').TransactionContext}
+     */
+    withoutRls() {
+      return createTransactionContext(
+        trx,
+        { ...context, rlsDisabled: true },
+        ormCacheLayer,
+        modelResolver,
+        lifecycleHooks
+      );
+    },
+
+    /**
+     * Return a new TransactionContext with multi-tenant scope disabled (immutable)
+     * @returns {import('./types').TransactionContext}
+     */
+    withoutTenant() {
+      return createTransactionContext(
+        trx,
+        { ...context, tenantDisabled: true },
+        ormCacheLayer,
+        modelResolver,
+        lifecycleHooks
+      );
+    },
+
+    /**
+     * Register a callback to run after this transaction commits
+     * @param {Function} fn
+     * @returns {import('./types').TransactionContext}
+     */
+    afterCommit(fn) {
+      if (typeof fn !== 'function') return trxContext;
+      if (lifecycleHooks && Array.isArray(lifecycleHooks.afterCommitCallbacks) && !isTrxCompleted(trx)) {
+        lifecycleHooks.afterCommitCallbacks.push(fn);
+      } else {
+        onTransactionCommit(fn, rootKnex);
+      }
       return trxContext;
     },
 
     /**
-     * Disable RLS for this transaction scope
-     * @returns {this}
+     * Register a callback to run if this transaction rolls back
+     * @param {Function} fn
+     * @returns {import('./types').TransactionContext}
      */
-    withoutRls() {
-      context = { ...context, rlsDisabled: true };
+    afterRollback(fn) {
+      if (typeof fn !== 'function') return trxContext;
+      if (lifecycleHooks && Array.isArray(lifecycleHooks.afterRollbackCallbacks) && !isTrxCompleted(trx)) {
+        lifecycleHooks.afterRollbackCallbacks.push(fn);
+      } else {
+        onTransactionRollback(fn, rootKnex);
+      }
       return trxContext;
     },
 
@@ -197,7 +388,8 @@ function createTransactionContext(trx, scopeContext, ormCacheLayer = null, model
  * @returns {Promise<*>} Result of callback
  */
 async function runTransaction(knex, callback, scopeContext, ormCacheLayer = null, modelResolver = null) {
-  const ambientTrx = getAmbientTransaction();
+  const rootKnex = resolveRootKnex(knex);
+  const ambientTrx = getAmbientTransaction(rootKnex);
   const runner = (ambientTrx && typeof ambientTrx.transaction === 'function') ? ambientTrx : knex;
   if (!runner || typeof runner.transaction !== 'function') {
     const ctx = createTransactionContext(runner, scopeContext, ormCacheLayer, modelResolver);
@@ -205,46 +397,62 @@ async function runTransaction(knex, callback, scopeContext, ormCacheLayer = null
   }
 
   const isOutermost = !ambientTrx;
+  const storeKey = rootKnex || DEFAULT_STORE_KEY;
   const parentStore = ambientTransactionStorage.getStore();
+  const parentState = parentStore && parentStore.byKnex ? parentStore.byKnex.get(storeKey) : null;
   let capturedAfterCommit = [];
+  let capturedAfterRollback = [];
   let originalError = null;
   try {
     const result = await runner.transaction(async (trx) => {
-      const ctx = createTransactionContext(trx, scopeContext, ormCacheLayer, modelResolver);
+      if (rootKnex && trx && (typeof trx === 'object' || typeof trx === 'function')) {
+        trxToRootKnex.set(trx, rootKnex);
+      }
       try {
         return await runWithAmbientTransaction(trx, async () => {
           const store = ambientTransactionStorage.getStore();
-          if (store && Array.isArray(store.afterCommitCallbacks)) {
-            capturedAfterCommit = store.afterCommitCallbacks;
+          const state = store && store.byKnex ? store.byKnex.get(storeKey) : null;
+          if (state) {
+            capturedAfterCommit = state.afterCommitCallbacks;
+            capturedAfterRollback = state.afterRollbackCallbacks;
           }
+          const ctx = createTransactionContext(trx, scopeContext, ormCacheLayer, modelResolver, state);
           return await callback(ctx);
-        }, { isolated: true });
+        }, { isolated: true, knex: rootKnex });
       } catch (err) {
         originalError = err;
         throw err;
       }
     });
 
-    if (capturedAfterCommit.length > 0) {
-      if (isOutermost) {
-        for (const cb of capturedAfterCommit) {
-          await cb();
-        }
-      } else if (parentStore && Array.isArray(parentStore.afterCommitCallbacks)) {
-        // Merge nested savepoint callbacks into parent only AFTER the savepoint succeeded
-        parentStore.afterCommitCallbacks.push(...capturedAfterCommit);
+    if (isOutermost) {
+      for (const cb of capturedAfterCommit) {
+        await cb();
+      }
+    } else if (parentState) {
+      // Merge nested savepoint callbacks into parent only AFTER the savepoint succeeded
+      if (capturedAfterCommit.length > 0 && Array.isArray(parentState.afterCommitCallbacks)) {
+        parentState.afterCommitCallbacks.push(...capturedAfterCommit);
+      }
+      if (capturedAfterRollback.length > 0 && Array.isArray(parentState.afterRollbackCallbacks)) {
+        parentState.afterRollbackCallbacks.push(...capturedAfterRollback);
       }
     }
 
     return result;
   } catch (err) {
-    if (originalError && err !== originalError) {
-      if (!originalError.cause) {
-        originalError.cause = err;
-      }
-      throw originalError;
+    const finalErr = (originalError && err !== originalError) ? originalError : err;
+    if (originalError && err !== originalError && !originalError.cause) {
+      originalError.cause = err;
     }
-    throw err;
+    for (const cb of capturedAfterRollback) {
+      try {
+        await cb(finalErr);
+      } catch (_) {
+        // Never mask the original transaction rollback error
+      }
+    }
+    throw finalErr;
   }
 }
 
@@ -252,6 +460,7 @@ module.exports = {
   ambientTransactionStorage,
   runWithAmbientTransaction,
   onTransactionCommit,
+  onTransactionRollback,
   getAmbientTransaction,
   hasAmbientTransaction,
   createTransactionContext,

@@ -50,11 +50,12 @@ describe('Core Isolation and Lifecycle Hardening', () => {
       const fakeTrx = { isTransaction: true, isCompleted: () => false };
 
       const txCtx = createTransactionContext(fakeTrx, originalScope);
-      txCtx.forTenant('tenant-child');
+      const childTxCtx = txCtx.forTenant('tenant-child');
 
-      // Caller's original scope should remain untouched
+      // Caller's original scope and parent txCtx should remain untouched
       expect(originalScope.tenantId).toBe('tenant-parent');
-      expect(txCtx.getScopeContext().tenantId).toBe('tenant-child');
+      expect(txCtx.getScopeContext().tenantId).toBe('tenant-parent');
+      expect(childTxCtx.getScopeContext().tenantId).toBe('tenant-child');
     });
   });
 

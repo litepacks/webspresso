@@ -1969,6 +1969,7 @@ export function resetPluginManager(): void;
 
 export interface ScopeContext {
   tenantId?: unknown;
+  tenantDisabled?: boolean;
   withTrashed?: boolean;
   onlyTrashed?: boolean;
   user?: Record<string, any> | null;
@@ -2142,22 +2143,218 @@ export interface ScopeOptions {
 
 // --- ORM: Type Inference Helpers ---
 
-export type InferModel<T> = T extends ModelDefinition<infer TModel>
-  ? TModel
-  : T extends ZodObject<infer TShape>
-    ? import('zod').z.infer<T>
-    : T extends ZodTypeAny
-      ? import('zod').z.infer<T>
+export interface ZdbReferencesOptions {
+  column?: string;
+  referenceColumn?: string;
+  onDelete?: 'CASCADE' | 'SET NULL' | 'RESTRICT' | 'NO ACTION' | 'SET DEFAULT' | string;
+  onUpdate?: 'CASCADE' | 'SET NULL' | 'RESTRICT' | 'NO ACTION' | 'SET DEFAULT' | string;
+}
+
+export interface ZdbUiOptions {
+  label?: string;
+  placeholder?: string;
+  hint?: string;
+  inputType?: string;
+  hidden?: boolean;
+  readonly?: boolean;
+  width?: string;
+  rows?: number;
+  sortable?: boolean;
+  [key: string]: unknown;
+}
+
+export interface ZdbColumnOptions<TValue = any> {
+  nullable?: boolean;
+  primary?: boolean;
+  autoIncrement?: boolean;
+  unique?: boolean | string;
+  index?: boolean | string;
+  default?: TValue;
+  maxLength?: number;
+  precision?: number;
+  scale?: number;
+  references?: string;
+  referenceColumn?: string;
+  onDelete?: 'CASCADE' | 'SET NULL' | 'RESTRICT' | 'NO ACTION' | 'SET DEFAULT' | string;
+  onUpdate?: 'CASCADE' | 'SET NULL' | 'RESTRICT' | 'NO ACTION' | 'SET DEFAULT' | string;
+  auto?: 'create' | 'update';
+  ui?: ZdbUiOptions;
+  [key: string]: unknown;
+}
+
+export interface ZdbField<TOut = unknown, TIn = TOut> {
+  readonly _zdbOut: TOut;
+  readonly _zdbIn: TIn;
+  min(value: number, message?: string): ZdbField<TOut, TIn>;
+  max(value: number, message?: string): ZdbField<TOut, TIn>;
+  length(value: number, message?: string): ZdbField<TOut, TIn>;
+  minLength(value: number): ZdbField<TOut, TIn>;
+  maxLength(value: number): ZdbField<TOut, TIn>;
+  email(message?: string): ZdbField<TOut, TIn>;
+  url(message?: string): ZdbField<TOut, TIn>;
+  uuid(message?: string): ZdbField<TOut, TIn>;
+  pattern(regex: RegExp | string): ZdbField<TOut, TIn>;
+  regex(regex: RegExp, message?: string): ZdbField<TOut, TIn>;
+  includes(str: string): ZdbField<TOut, TIn>;
+  startsWith(str: string): ZdbField<TOut, TIn>;
+  endsWith(str: string): ZdbField<TOut, TIn>;
+  trim(): ZdbField<TOut, TIn>;
+  toLowerCase(): ZdbField<TOut, TIn>;
+  toUpperCase(): ZdbField<TOut, TIn>;
+  positive(message?: string): ZdbField<TOut, TIn>;
+  negative(message?: string): ZdbField<TOut, TIn>;
+  nonnegative(message?: string): ZdbField<TOut, TIn>;
+  int(message?: string): ZdbField<TOut, TIn>;
+  step(value: number): ZdbField<TOut, TIn>;
+  nonempty(message?: string): ZdbField<TOut, TIn>;
+  describe(description: string): ZdbField<TOut, TIn>;
+  refine(check: (val: TOut) => unknown, message?: string | Record<string, unknown>): ZdbField<TOut, TIn>;
+  config(options: ZdbUiOptions): ZdbField<TOut, TIn>;
+  unique(enabled?: boolean | string): ZdbField<TOut, TIn>;
+  index(enabled?: boolean | string): ZdbField<TOut, TIn>;
+  primary(enabled?: boolean): ZdbField<TOut, TIn | undefined>;
+  autoIncrement(enabled?: boolean): ZdbField<TOut, TIn | undefined>;
+  references(
+    table: string,
+    columnOrOptions?: string | ZdbReferencesOptions,
+    options?: ZdbReferencesOptions
+  ): ZdbField<TOut, TIn>;
+  default(value: TOut | (() => TOut)): ZdbField<Exclude<TOut, undefined>, TIn | undefined>;
+  nullable(): ZdbField<TOut | null, TIn | null | undefined>;
+  optional(): ZdbField<TOut | undefined, TIn | undefined>;
+  nullish(): ZdbField<TOut | null | undefined, TIn | null | undefined>;
+}
+
+type ZdbOutFromOptions<TBase, TOpts> = TOpts extends { nullable: true }
+  ? TBase | null
+  : TBase;
+
+type ZdbInFromOptions<TBase, TOpts> = TOpts extends { nullable: true }
+  ? TBase | null | undefined
+  : TOpts extends { default: any }
+    ? TBase | undefined
+    : TOpts extends { auto: 'create' | 'update' }
+      ? TBase | undefined
+      : TOpts extends { primary: true }
+        ? TBase | undefined
+        : TBase;
+
+type ZdbFieldFromOptions<TBase, TOpts = Record<string, never>> = ZdbField<
+  ZdbOutFromOptions<TBase, TOpts>,
+  ZdbInFromOptions<TBase, TOpts>
+>;
+
+export type ZdbSchemaShape = Record<string, ZdbField<any, any> | ZodTypeAny>;
+
+export type ZdbCompiledSchema<TShape extends ZdbSchemaShape = ZdbSchemaShape> =
+  ZodObject<Record<string, ZodTypeAny>> & {
+    readonly _zdbShape: TShape;
+  };
+
+export type InferZdbFieldOutput<F> = F extends ZdbField<infer TOut, any>
+  ? TOut
+  : F extends ZodTypeAny
+    ? import('zod').z.output<F>
+    : unknown;
+
+export type InferZdbFieldInput<F> = F extends ZdbField<any, infer TIn>
+  ? TIn
+  : F extends ZodTypeAny
+    ? import('zod').z.input<F>
+    : unknown;
+
+type ZdbOptionalKeys<T> = {
+  [K in keyof T]-?: undefined extends T[K] ? K : never;
+}[keyof T];
+
+type ZdbRequiredKeys<T> = {
+  [K in keyof T]-?: undefined extends T[K] ? never : K;
+}[keyof T];
+
+type ZdbSimplify<T> = { [K in keyof T]: T[K] } & {};
+
+export type InferModelShape<TShape extends ZdbSchemaShape> = ZdbSimplify<
+  {
+    [K in ZdbRequiredKeys<{ [P in keyof TShape]: InferZdbFieldOutput<TShape[P]> }>]: InferZdbFieldOutput<TShape[K]>;
+  } & {
+    [K in ZdbOptionalKeys<{ [P in keyof TShape]: InferZdbFieldOutput<TShape[P]> }>]?: InferZdbFieldOutput<TShape[K]>;
+  }
+>;
+
+export type InferModelShapeInput<TShape extends ZdbSchemaShape> = ZdbSimplify<
+  {
+    [K in ZdbRequiredKeys<{ [P in keyof TShape]: InferZdbFieldInput<TShape[P]> }>]: InferZdbFieldInput<TShape[K]>;
+  } & {
+    [K in ZdbOptionalKeys<{ [P in keyof TShape]: InferZdbFieldInput<TShape[P]> }>]?: InferZdbFieldInput<TShape[K]>;
+  }
+>;
+
+export interface ModelSchemaContext {
+  zdb: Zdb;
+  z: typeof import('zod').z;
+  zod: typeof import('zod').z;
+}
+
+export type ModelSchemaValue = ZdbCompiledSchema<any> | ZodObject<any> | ZdbSchemaShape;
+
+export type InferModelSchemaOutput<TSchema> = TSchema extends ZdbCompiledSchema<infer TShape>
+  ? InferModelShape<TShape>
+  : TSchema extends ZodObject<any>
+    ? import('zod').z.output<TSchema>
+    : TSchema extends ZdbSchemaShape
+      ? InferModelShape<TSchema>
       : Record<string, any>;
 
-export type InferModelCreate<T> = Partial<InferModel<T>> & Record<string, any>;
+export type InferModelSchemaInput<TSchema> = TSchema extends ZdbCompiledSchema<infer TShape>
+  ? InferModelShapeInput<TShape>
+  : TSchema extends ZodObject<any>
+    ? import('zod').z.input<TSchema>
+    : TSchema extends ZdbSchemaShape
+      ? InferModelShapeInput<TSchema>
+      : Record<string, any>;
+
+export type InferModel<T> = T extends ModelDefinition<infer TModel, any>
+  ? TModel
+  : T extends ZdbCompiledSchema<infer TShape>
+    ? InferModelShape<TShape>
+    : T extends ZodObject<any>
+      ? import('zod').z.output<T>
+      : T extends ZodTypeAny
+        ? import('zod').z.output<T>
+        : T extends ZdbSchemaShape
+          ? InferModelShape<T>
+          : Record<string, any>;
+
+export type InferModelCreate<T> = T extends ModelDefinition<any, infer TCreate>
+  ? TCreate
+  : T extends ZdbCompiledSchema<infer TShape>
+    ? InferModelShapeInput<TShape>
+    : T extends ZodObject<any>
+      ? import('zod').z.input<T>
+      : T extends ZodTypeAny
+        ? import('zod').z.input<T>
+        : T extends ZdbSchemaShape
+          ? InferModelShapeInput<T>
+          : Partial<InferModel<T>>;
+
 export type InferModelUpdate<T> = Partial<InferModel<T>>;
+
+export interface ModelIndexDefinition {
+  columns: string[];
+  name?: string;
+  unique?: boolean;
+  type?: string;
+  where?: string;
+}
+
+export type ModelIndexInput = string | string[] | ModelIndexDefinition;
 
 export interface ModelOptions<TSchema = ZodObject<Record<string, ZodTypeAny>>> {
   name: string;
   table: string;
-  schema: TSchema | Record<string, any> | ((ctx: { zdb: Zdb; z: typeof import('zod').z; zod: typeof import('zod').z }) => TSchema | Record<string, any>);
+  schema: TSchema | Record<string, any> | ((ctx: ModelSchemaContext) => TSchema | Record<string, any>);
   primaryKey?: string;
+  indexes?: ModelIndexInput[];
   timestamps?: boolean | { createdAt?: string; updatedAt?: string; snakeCase?: boolean };
   softDelete?: boolean | { deletedAt?: string; snakeCase?: boolean };
   softDeletes?: boolean | { deletedAt?: string; snakeCase?: boolean };
@@ -2186,13 +2383,16 @@ export interface ModelOptions<TSchema = ZodObject<Record<string, ZodTypeAny>>> {
   versionColumn?: string;
 }
 
-export interface ModelDefinition<TModel = Record<string, any>> {
+export interface ModelDefinition<TModel = Record<string, any>, TCreate = Partial<TModel>> {
+  readonly _modelType?: TModel;
+  readonly _createType?: TCreate;
   name: string;
   table: string;
   schema: ZodObject<Record<string, ZodTypeAny>>;
   _insertSchema?: ZodTypeAny;
   _partialSchema?: ZodTypeAny;
   primaryKey: string;
+  indexes?: ModelIndexDefinition[];
   relations: Record<string, RelationDefinition>;
   scopes: {
     softDelete: boolean;
@@ -2266,13 +2466,18 @@ export declare class OptimisticLockError extends ConflictError {
 
 export function normalizeDbError(err: Error, modelName?: string | null): Error;
 
+export function defineModel<TSchema extends ModelSchemaValue>(
+  options: Omit<ModelOptions<TSchema>, 'schema'> & {
+    schema: TSchema | ((ctx: ModelSchemaContext) => TSchema);
+  }
+): ModelDefinition<InferModelSchemaOutput<TSchema>, InferModelSchemaInput<TSchema>>;
 export function defineModel<TSchema = ZodObject<any>>(
   options: ModelOptions<TSchema>
-): ModelDefinition<any>;
+): ModelDefinition<InferModelSchemaOutput<TSchema>, InferModelSchemaInput<TSchema>>;
 
-export function getModel<T = Record<string, any>>(name: string): ModelDefinition<T> | undefined;
+export function getModel<T = Record<string, any>>(name: string): ModelDefinition<T, any> | undefined;
 
-export function getAllModels(): Map<string, ModelDefinition<any>>;
+export function getAllModels(): Map<string, ModelDefinition<any, any>>;
 
 export function hasModel(name: string): boolean;
 
@@ -2283,16 +2488,110 @@ export function isCascadeEnabled(relation: RelationDefinition, operation: 'delet
 // --- ORM: schema & columns ---
 
 /** zdb column helpers (id, string, timestamp, …) + `schema()` */
-export type Zdb = Record<string, any> & {
+export interface Zdb {
   z: typeof import('zod').z;
   zod: typeof import('zod').z;
-  number(options?: any): any;
-  email(options?: any): any;
-  schema(shape: Record<string, any>): ZodObject<Record<string, ZodTypeAny>>;
-  timestamps(options?: { snakeCase?: boolean; createdAt?: string; updatedAt?: string }): Record<string, any>;
-  softDelete(options?: Record<string, any>): any;
-  softDeletes(options?: { snakeCase?: boolean; deletedAt?: string }): Record<string, any>;
-};
+  schema<TShape extends ZdbSchemaShape>(shape: TShape): ZdbCompiledSchema<TShape>;
+  id(options?: ZdbColumnOptions<number>): ZdbField<number, number | undefined>;
+  uuid(options?: ZdbColumnOptions<string>): ZdbField<string, string | undefined>;
+  nanoid(options?: number | ZdbColumnOptions<string>): ZdbField<string, string | undefined>;
+  string<const TOpts extends number | ZdbColumnOptions<string> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<string, TOpts>;
+  text<const TOpts extends ZdbColumnOptions<string> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<string, TOpts>;
+  file<const TOpts extends number | ZdbColumnOptions<string> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<string, TOpts>;
+  files<const TOpts extends ZdbColumnOptions<string[]> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<string[], TOpts>;
+  integer<const TOpts extends ZdbColumnOptions<number> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<number, TOpts>;
+  bigint<const TOpts extends ZdbColumnOptions<number> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<number, TOpts>;
+  float<const TOpts extends ZdbColumnOptions<number> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<number, TOpts>;
+  number<const TOpts extends ZdbColumnOptions<number> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<number, TOpts>;
+  email<const TOpts extends number | ZdbColumnOptions<string> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<string, TOpts>;
+  decimal<const TOpts extends ZdbColumnOptions<number> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<number, TOpts>;
+  boolean<const TOpts extends ZdbColumnOptions<boolean> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<boolean, TOpts>;
+  date<const TOpts extends ZdbColumnOptions<Date> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<Date, TOpts>;
+  datetime<const TOpts extends ZdbColumnOptions<Date> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<Date, TOpts>;
+  timestamp<const TOpts extends ZdbColumnOptions<Date> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<Date, TOpts>;
+  json<
+    T = unknown,
+    const TOpts extends ZdbColumnOptions<T> = Record<string, never>
+  >(options?: TOpts): ZdbField<ZdbOutFromOptions<T, TOpts>, ZdbOutFromOptions<T, TOpts> | undefined>;
+  array<
+    TItem extends ZodTypeAny,
+    const TOpts extends ZdbColumnOptions<import('zod').z.output<TItem>[]> = Record<string, never>
+  >(
+    itemSchema: TItem,
+    options?: TOpts
+  ): ZdbField<
+    ZdbOutFromOptions<import('zod').z.output<TItem>[], TOpts>,
+    ZdbInFromOptions<import('zod').z.input<TItem>[], TOpts>
+  >;
+  array<const TOpts extends ZdbColumnOptions<unknown[]> = Record<string, never>>(
+    options?: TOpts
+  ): ZdbFieldFromOptions<unknown[], TOpts>;
+  enum<
+    const TValues extends readonly [string, ...string[]],
+    const TOpts extends ZdbColumnOptions<TValues[number]> = Record<string, never>
+  >(values: TValues, options?: TOpts): ZdbFieldFromOptions<TValues[number], TOpts>;
+  enum<const TOpts extends ZdbColumnOptions<string> = Record<string, never>>(
+    values: readonly string[],
+    options?: TOpts
+  ): ZdbFieldFromOptions<string, TOpts>;
+  foreignKey<const TOpts extends ZdbColumnOptions<number> = Record<string, never>>(
+    references: string,
+    options?: TOpts
+  ): ZdbFieldFromOptions<number, TOpts>;
+  foreignUuid<const TOpts extends ZdbColumnOptions<string> = Record<string, never>>(
+    references: string,
+    options?: TOpts
+  ): ZdbFieldFromOptions<string, TOpts>;
+  foreignNanoid<const TOpts extends ZdbColumnOptions<string> = Record<string, never>>(
+    references: string,
+    options?: TOpts
+  ): ZdbFieldFromOptions<string, TOpts>;
+  timestamps(options: { snakeCase: true; createdAt?: never; updatedAt?: never }): {
+    created_at: ZdbField<Date, Date | undefined>;
+    updated_at: ZdbField<Date, Date | undefined>;
+  };
+  timestamps(options?: { snakeCase?: false; createdAt?: never; updatedAt?: never }): {
+    createdAt: ZdbField<Date, Date | undefined>;
+    updatedAt: ZdbField<Date, Date | undefined>;
+  };
+  timestamps(options: { snakeCase?: boolean; format?: 'snake' | 'camel'; createdAt?: string; updatedAt?: string }): Record<string, ZdbField<Date, Date | undefined>>;
+  softDelete(options?: ZdbColumnOptions<Date>): ZdbField<Date | null, Date | null | undefined>;
+  softDeletes(options: { snakeCase: true; deletedAt?: never }): {
+    deleted_at: ZdbField<Date | null, Date | null | undefined>;
+  };
+  softDeletes(options?: { snakeCase?: false; deletedAt?: never }): {
+    deletedAt: ZdbField<Date | null, Date | null | undefined>;
+  };
+  softDeletes(options: { snakeCase?: boolean; format?: 'snake' | 'camel'; deletedAt?: string }): Record<string, ZdbField<Date | null, Date | null | undefined>>;
+}
 
 export declare const zdb: Zdb;
 export declare const z: typeof import('zod').z;
@@ -2394,6 +2693,7 @@ export interface QueryBuilder<T = Record<string, any>> {
   forUser(user: Record<string, any> | null): this;
   withoutRls(): this;
   forTenant(tenantId: unknown): this;
+  withoutTenant(): this;
   withContext(customContext: Partial<ScopeContext>): this;
   asAction(action: ModelRlsAction): this;
   first(): Promise<T | null>;
@@ -2467,16 +2767,17 @@ export interface Repository<T = Record<string, any>> {
   query(): QueryBuilder<T>;
   raw(sql: string, bindings?: unknown[]): Promise<unknown>;
   count(conditions?: Partial<T> | Record<string, unknown>): Promise<number>;
-  exists(conditions: Partial<T> | Record<string, unknown>): Promise<boolean>;
+  exists(conditions?: Partial<T> | Record<string, unknown>): Promise<boolean>;
   with(...relations: string[]): QueryBuilder<T>;
   include(...relations: string[]): QueryBuilder<T>;
   search(term: string, columns?: string | string[], options?: SearchOptions): QueryBuilder<T>;
   forUser(user: Record<string, any> | null): Repository<T>;
   withoutRls(): Repository<T>;
   forTenant(tenantId: unknown): Repository<T>;
+  withoutTenant(): Repository<T>;
   withContext(customContext: Partial<ScopeContext>): Repository<T>;
   getScopeContext(): ScopeContext;
-  model: ModelDefinition<T>;
+  model: ModelDefinition<T, any>;
 }
 
 // --- ORM: database ---
@@ -2544,6 +2845,11 @@ export interface MakeMigrationResult {
   content: string | null;
 }
 
+export interface MigrationUnlockOptions {
+  force?: boolean;
+  staleLockThresholdMs?: number;
+}
+
 export interface MigrationManager {
   latest(): Promise<MigrationResult>;
   rollback(options?: { all?: boolean }): Promise<MigrationResult>;
@@ -2554,9 +2860,9 @@ export interface MigrationManager {
   down(name: string): Promise<void>;
   getConfig(): MigrationConfig & { directory: string; tableName: string };
   hasTable(): Promise<boolean>;
-  unlock(): Promise<void>;
-  diff(options?: { models?: ModelDefinition<any>[]; includeDrops?: boolean }): Promise<{ hasChanges: boolean; changes: Array<any> }>;
-  makeMigrations(options?: { modelsDir?: string; dryRun?: boolean; includeDrops?: boolean; name?: string }): Promise<{ hasChanges: boolean; created: Array<any>; skipped: Array<any> }>;
+  unlock(options?: MigrationUnlockOptions): Promise<boolean | void>;
+  diff(options?: { models?: ModelDefinition<any, any>[]; includeDrops?: boolean; detectAlterations?: boolean }): Promise<{ hasChanges: boolean; changes: Array<any> }>;
+  makeMigrations(options?: { modelsDir?: string; dryRun?: boolean; includeDrops?: boolean; detectAlterations?: boolean; name?: string }): Promise<{ hasChanges: boolean; created: Array<any>; skipped: Array<any> }>;
 }
 
 export interface WebspressoModels {
@@ -2582,40 +2888,57 @@ export interface WebspressoServiceCaller {
 
 export interface TransactionContext {
   trx: Knex.Transaction;
+  knex: Knex.Transaction;
   getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
-  getRepository<T = Record<string, any>>(model: ModelDefinition<T>, scopeContext?: ScopeContext): Repository<T>;
+  getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
   getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
-  createRepository<T = Record<string, any>>(model: ModelDefinition<T>, scopeContext?: ScopeContext): Repository<T>;
-  forTenant(tenantId: unknown): this;
-  forUser(user: Record<string, any> | null): this;
-  withoutRls(): this;
+  createRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
+  query<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): QueryBuilder<WebspressoModels[K]>;
+  query<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): QueryBuilder<T>;
+  query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
+  transaction<T>(callback: (ctx: TransactionContext) => Promise<T>, scopeContext?: ScopeContext): Promise<T>;
+  afterCommit(callback: () => void | Promise<void>): void;
+  afterRollback(callback: (error?: unknown) => void | Promise<void>): void;
+  forTenant(tenantId: unknown): TransactionContext;
+  forUser(user: Record<string, any> | null): TransactionContext;
+  withoutRls(): TransactionContext;
+  withoutTenant(): TransactionContext;
   getScopeContext(): ScopeContext;
 }
 
 export interface DatabaseInstance {
   knex: Knex;
   migrate: MigrationManager;
-  getModel<T = Record<string, any>>(name: string): ModelDefinition<T>;
+  getModel<T = Record<string, any>>(name: string): ModelDefinition<T, any>;
   hasModel(name: string): boolean;
-  getAllModels(): ModelDefinition<any>[];
-  registerModel<T = Record<string, any>>(model: ModelDefinition<T>): void;
+  getAllModels(): ModelDefinition<any, any>[];
+  registerModel<T = Record<string, any>>(model: ModelDefinition<T, any>): void;
   getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
-  getRepository<T = Record<string, any>>(model: ModelDefinition<T>, scopeContext?: ScopeContext): Repository<T>;
+  getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
   getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
-  createRepository<T = Record<string, any>>(model: ModelDefinition<T>, scopeContext?: ScopeContext): Repository<T>;
+  createRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
   query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
   forUser(user: Record<string, any> | null): {
     getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
+    getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
     getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
     query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
   };
   withoutRls(): {
     getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
+    getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
     getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
     query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
   };
   forTenant(tenantId: unknown): {
     getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
+    getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
+    getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
+    query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
+  };
+  withoutTenant(): {
+    getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
+    getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
     getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
     query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
   };
@@ -2715,6 +3038,8 @@ export function getTelemetrySnapshot(knex?: Knex, options?: StudioOptions): Prom
 export function runWithAmbientTransaction<T>(trx: Knex.Transaction, callback: () => Promise<T> | T): Promise<T>;
 export function getAmbientTransaction(): Knex.Transaction | null;
 export function hasAmbientTransaction(): boolean;
+export function onTransactionCommit(callback: () => void | Promise<void>): void;
+export function onTransactionRollback(callback: (error?: unknown) => void | Promise<void>): void;
 export function createTransactionContext(trx: Knex.Transaction, scopeContext?: ScopeContext): TransactionContext;
 export function runTransaction<T>(knex: Knex, callback: (ctx: TransactionContext) => Promise<T>, scopeContext?: ScopeContext): Promise<T>;
 export function calculateSafeChunkSize(knexInstance: unknown, columnCount?: number, requestedChunkSize?: number | null): number;
@@ -7440,7 +7765,6 @@ export function apiResult<TData = unknown>(
 export function isApiResultEnvelope(value: unknown): value is ApiResultEnvelope;
 export function sendApiResult(req: any, res: any, envelope: ApiResultEnvelope): void;
 export function createControllerRuntime(options?: Record<string, unknown>): Record<string, any>;
-export function onTransactionCommit(callback: () => void): void;
 
 export function createApiClient(options?: Record<string, unknown>): ClientApiClient;
 export function createFormHandle(formEl: HTMLFormElement, options?: Record<string, unknown>): ClientFormHandle;
