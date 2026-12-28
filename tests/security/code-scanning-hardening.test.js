@@ -12,11 +12,21 @@
  * - Polynomial ReDoS in client-gen pathToSegments (Alert #183)
  * - Polynomial ReDoS in ORM Postgres constraint error extraction (Alert #184)
  * - Polynomial ReDoS in ORM QueryBuilder withCount alias parsing (Alert #185)
+ * - Polynomial ReDoS in AssetManager prefix trailing slash trimming (Alert #186)
+ * - CORS credential leak prevention when origin: true / '*' with credentials: true (Alert #187)
+ * - Scrypt KDF key derivation for OAuth encrypted state tokens (Alerts #188, #189)
+ * - Complete URL scheme blocking (javascript:, vbscript:, data:) in Datastar bindings (Alert #190)
  */
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import express from 'express';
+import request from 'supertest';
 import { deriveControllerNameFromPath } from '../../core/client/controller';
 import { isSafeRedirectUrl, createFormHandle } from '../../core/client/forms';
+import { createDatastarAdapter } from '../../core/client/adapter/datastar';
+import { createSignedState, verifySignedState, OAuthError } from '../../core/auth/oauth';
+import corsPlugin from '../../plugins/cors';
+import { AssetManager } from '../../src/helpers';
 import { normalizeDbError } from '../../core/orm/errors';
 import { QueryBuilder } from '../../core/orm/query-builder';
 import { pathToSegments } from '../../src/dev/client-gen';
@@ -249,6 +259,113 @@ describe('Code Scanning Security Hardening', () => {
       qb.withCount(malicious);
       const elapsed = Date.now() - start;
       expect(elapsed).toBeLessThan(100);
+    });
+  });
+
+  describe('CodeQL Alerts #186 - #190 Security Hardening', () => {
+    it('AssetManager.resolve trims trailing slashes on prefix in linear time (Alert #186)', () => {
+      const am = new AssetManager({ prefix: 'https://cdn.example.com///' });
+      am.manifest = { 'app.js': { file: 'assets/app-123.js' } };
+      expect(am.resolve('app.js')).toBe('https://cdn.example.com/assets/app-123.js');
+
+      const pathologicalPrefix = '/'.repeat(50000) + 'a';
+      const amAttack = new AssetManager({ prefix: pathologicalPrefix });
+      amAttack.manifest = { 'app.js': { file: 'assets/app-123.js' } };
+
+      const start = Date.now();
+      const resolved = amAttack.resolve('app.js');
+      const elapsed = Date.now() - start;
+      expect(elapsed).toBeLessThan(100);
+      expect(resolved).toBe(pathologicalPrefix + '/assets/app-123.js');
+    });
+
+    it('CORS middleware never reflects arbitrary origins or * with credentials: true (Alert #187)', async () => {
+      const appTrue = express();
+      appTrue.use(corsPlugin.createCorsMiddleware({ origin: true, credentials: true }));
+      appTrue.get('/secret', (_req, res) => res.json({ ok: true }));
+
+      const resTrue = await request(appTrue).get('/secret').set('Origin', 'https://evil.example');
+      expect(resTrue.headers['access-control-allow-origin']).toBeUndefined();
+      expect(resTrue.headers['access-control-allow-credentials']).toBeUndefined();
+
+      const appWild = express();
+      appWild.use(corsPlugin.createCorsMiddleware({ origin: '*', credentials: true }));
+      appWild.get('/secret', (_req, res) => res.json({ ok: true }));
+
+      const resWild = await request(appWild).get('/secret').set('Origin', 'https://evil.example');
+      expect(resWild.headers['access-control-allow-origin']).toBeUndefined();
+      expect(resWild.headers['access-control-allow-credentials']).toBeUndefined();
+
+      const appAllowlist = express();
+      appAllowlist.use(corsPlugin.createCorsMiddleware({ origin: ['https://trusted.example'], credentials: true }));
+      appAllowlist.get('/secret', (_req, res) => res.json({ ok: true }));
+
+      const resAllowed = await request(appAllowlist).get('/secret').set('Origin', 'https://trusted.example');
+      expect(resAllowed.headers['access-control-allow-origin']).toBe('https://trusted.example');
+      expect(resAllowed.headers['access-control-allow-credentials']).toBe('true');
+    });
+
+    it('OAuth state encryption derives AES-256-GCM key via scrypt KDF and verifies round-trip (Alerts #188, #189)', () => {
+      const secret = 'super-strong-oauth-secret-key-for-kdf-testing-12345';
+      const token = createSignedState({ provider: 'github', codeVerifier: 'pkce-verifier-xyz' }, secret);
+
+      expect(token.startsWith('v1.')).toBe(true);
+      expect(token.split('.')).toHaveLength(4);
+      // Plaintext codeVerifier must never appear in the encrypted state token
+      expect(token).not.toContain('pkce-verifier-xyz');
+
+      const decoded = verifySignedState(token, secret);
+      expect(decoded.provider).toBe('github');
+      expect(decoded.codeVerifier).toBe('pkce-verifier-xyz');
+
+      expect(() => verifySignedState(token, 'wrong-secret-key-99999')).toThrow(OAuthError);
+    });
+
+    it('Datastar URL attribute binding blocks all data:, javascript:, and vbscript: schemes (Alert #190)', () => {
+      const domEnv = createMiniDomEnvironment();
+      const doc = domEnv.document;
+      const root = doc.createElement('div');
+
+      const cases = [
+        ['aDataPlain', 'a', 'href', 'data:text/plain;base64,SGVsbG8='],
+        ['aDataHtml', 'a', 'href', '  DaTa:text/html,<script>alert(1)</script>'],
+        ['aDataGeneric', 'a', 'href', 'data:;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=='],
+        ['aJsCtrl', 'a', 'href', '\t\n JaVaScRiPt:alert(1)'],
+        ['aVbs', 'a', 'href', 'vbscript:msgbox(1)'],
+        ['aSafeHttps', 'a', 'href', 'https://webspresso.dev/docs'],
+        ['aSafeRel', 'a', 'href', '/dashboard?tab=security'],
+      ];
+
+      const initialState = {};
+      const elements = {};
+      for (const [key, tag, attr, value] of cases) {
+        initialState[key] = value;
+        const el = doc.createElement(tag);
+        el.setAttribute(`data-w-attr:${attr}`, key);
+        root.appendChild(el);
+        elements[key] = el;
+      }
+      doc.body.appendChild(root);
+
+      const adapter = createDatastarAdapter();
+      const { state } = adapter.createIsolatedControllerState('codeql:190', initialState);
+      const cleanup = adapter.bindControllerDom({
+        instanceId: 'codeql:190',
+        rootEl: root,
+        state,
+        isConnected: () => true,
+        invokeAction: () => {},
+      });
+
+      expect(elements.aDataPlain.getAttribute('href')).toBeNull();
+      expect(elements.aDataHtml.getAttribute('href')).toBeNull();
+      expect(elements.aDataGeneric.getAttribute('href')).toBeNull();
+      expect(elements.aJsCtrl.getAttribute('href')).toBeNull();
+      expect(elements.aVbs.getAttribute('href')).toBeNull();
+      expect(elements.aSafeHttps.getAttribute('href')).toBe('https://webspresso.dev/docs');
+      expect(elements.aSafeRel.getAttribute('href')).toBe('/dashboard?tab=security');
+
+      if (typeof cleanup === 'function') cleanup();
     });
   });
 });

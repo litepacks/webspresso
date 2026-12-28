@@ -2006,9 +2006,7 @@ function createDatastarAdapter(options = {}) {
                 if (
                   normalizedUrl.startsWith('javascript:') ||
                   normalizedUrl.startsWith('vbscript:') ||
-                  normalizedUrl.startsWith('data:text/html') ||
-                  normalizedUrl.startsWith('data:image/svg+xml') ||
-                  normalizedUrl.startsWith('data:application/xhtml+xml')
+                  normalizedUrl.startsWith('data:')
                 ) {
                   el.removeAttribute(attrName);
                   return;

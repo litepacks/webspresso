@@ -121,6 +121,33 @@ function generatePKCE() {
   };
 }
 
+const OAUTH_STATE_KDF_SALT = 'webspresso:oauth-state:v1';
+const OAUTH_STATE_KEY_CACHE = new Map();
+const MAX_STATE_KEY_CACHE_SIZE = 16;
+
+/**
+ * Derive a 256-bit AES-GCM key from the OAuth state secret using scrypt KDF.
+ * Uses a small bounded in-memory cache so repeated state operations with the
+ * same application secret do not repeatedly pay the scrypt CPU cost.
+ * @param {string} secret
+ * @returns {Buffer}
+ */
+function deriveStateKey(secret) {
+  const secretStr = String(secret);
+  const cached = OAUTH_STATE_KEY_CACHE.get(secretStr);
+  if (cached) {
+    return cached;
+  }
+
+  const key = crypto.scryptSync(secretStr, OAUTH_STATE_KDF_SALT, 32);
+  if (OAUTH_STATE_KEY_CACHE.size >= MAX_STATE_KEY_CACHE_SIZE) {
+    const oldestKey = OAUTH_STATE_KEY_CACHE.keys().next().value;
+    OAUTH_STATE_KEY_CACHE.delete(oldestKey);
+  }
+  OAUTH_STATE_KEY_CACHE.set(secretStr, key);
+  return key;
+}
+
 /**
  * Create an HMAC-signed state parameter with embedded payload (tamper-proof, anti-CSRF)
  * @param {Object} payload
@@ -139,7 +166,7 @@ function createSignedState(payload, secret) {
   };
 
   // Encrypt & authenticate state with AES-256-GCM so PKCE codeVerifier is never exposed in plaintext URLs
-  const key = crypto.createHash('sha256').update(String(secret)).digest();
+  const key = deriveStateKey(secret);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const encrypted = Buffer.concat([cipher.update(JSON.stringify(dataWithMeta), 'utf8'), cipher.final()]);
@@ -165,7 +192,7 @@ function verifySignedState(stateString, secret, maxAgeMs = 10 * 60 * 1000) {
 
   if (parts.length === 4 && parts[0] === 'v1') {
     try {
-      const key = crypto.createHash('sha256').update(String(secret)).digest();
+      const key = deriveStateKey(secret);
       const iv = Buffer.from(parts[1], 'base64url');
       const ciphertext = Buffer.from(parts[2], 'base64url');
       const authTag = Buffer.from(parts[3], 'base64url');

@@ -52,7 +52,7 @@ describe('CORS Plugin', () => {
       expect(res3.headers['access-control-allow-origin']).toBeUndefined();
     });
 
-    it('should support credentials: true and echo origin when origin is true', async () => {
+    it('should refuse reflecting arbitrary origin when origin is true with credentials: true', async () => {
       const app = express();
       const corsMiddleware = corsPlugin.createCorsMiddleware({
         origin: true,
@@ -62,8 +62,22 @@ describe('CORS Plugin', () => {
       app.get('/test', (req, res) => res.json({ ok: true }));
 
       const res = await request(app).get('/test').set('Origin', 'https://myclient.com');
-      expect(res.headers['access-control-allow-credentials']).toBe('true');
+      expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+      expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    });
+
+    it('should echo validated http/https origin when origin is true without credentials', async () => {
+      const app = express();
+      const corsMiddleware = corsPlugin.createCorsMiddleware({
+        origin: true,
+        credentials: false,
+      });
+      app.use(corsMiddleware);
+      app.get('/test', (req, res) => res.json({ ok: true }));
+
+      const res = await request(app).get('/test').set('Origin', 'https://myclient.com');
       expect(res.headers['access-control-allow-origin']).toBe('https://myclient.com');
+      expect(res.headers['access-control-allow-credentials']).toBeUndefined();
     });
 
     it('should respond to OPTIONS preflight requests with 204 No Content', async () => {

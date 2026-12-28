@@ -72,4 +72,48 @@ describe('Security: CORS Plugin Security', () => {
 
     expect(resUntrusted.headers['access-control-allow-origin']).toBeUndefined();
   });
+
+  it('should not reflect arbitrary origins when origin: true is combined with credentials: true', async () => {
+    const app = express();
+    const plugin = corsPlugin({
+      origin: true,
+      credentials: true,
+    });
+
+    plugin.register({ app, addMiddleware: (fn) => app.use(fn) });
+    app.get('/api/data', (req, res) => res.json({ secret: 'data' }));
+
+    const res = await request(app)
+      .get('/api/data')
+      .set('Origin', 'https://attacker.com')
+      .expect(200);
+
+    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    expect(res.headers['access-control-allow-credentials']).toBeUndefined();
+  });
+
+  it('should support explicit validator function with credentials: true', async () => {
+    const app = express();
+    const plugin = corsPlugin({
+      origin: (orig, cb) => cb(null, orig === 'https://partner.example.com'),
+      credentials: true,
+    });
+
+    plugin.register({ app, addMiddleware: (fn) => app.use(fn) });
+    app.get('/api/data', (req, res) => res.json({ secret: 'data' }));
+
+    const allowed = await request(app)
+      .get('/api/data')
+      .set('Origin', 'https://partner.example.com')
+      .expect(200);
+    expect(allowed.headers['access-control-allow-origin']).toBe('https://partner.example.com');
+    expect(allowed.headers['access-control-allow-credentials']).toBe('true');
+
+    const denied = await request(app)
+      .get('/api/data')
+      .set('Origin', 'https://attacker.com')
+      .expect(200);
+    expect(denied.headers['access-control-allow-origin']).toBeUndefined();
+    expect(denied.headers['access-control-allow-credentials']).toBeUndefined();
+  });
 });

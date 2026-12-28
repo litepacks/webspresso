@@ -84,6 +84,14 @@ const MAX_DISK_CACHE = 2000;
 
 const MAX_ASSET_CACHE = 2000;
 
+function trimTrailingSlashes(str) {
+  let end = str.length;
+  while (end > 0 && str.charCodeAt(end - 1) === 47 /* '/' */) {
+    end--;
+  }
+  return end === str.length ? str : str.slice(0, end);
+}
+
 function cachedExistsSync(filePath) {
   const cached = lruGet(diskExistenceCache, filePath);
   if (cached !== undefined) return cached;
@@ -255,7 +263,7 @@ class AssetManager {
             normalized = normalized.slice(pubBase.length + 1);
           }
           const file = normalized.startsWith('/') ? normalized : '/' + normalized;
-          result = this.prefix ? this.prefix.replace(/\/+$/, '') + file : file;
+          result = this.prefix ? trimTrailingSlashes(this.prefix) + file : file;
         }
         if (result !== undefined) {
           lruSet(this._resolveCache, assetPath, result, MAX_ASSET_CACHE);
