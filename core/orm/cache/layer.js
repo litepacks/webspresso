@@ -100,9 +100,8 @@ function cloneForCache(value, depth = 0) {
   const proto = Object.getPrototypeOf(value);
   if (proto === Object.prototype || proto === null) {
     const out = proto === null ? Object.create(null) : {};
-    const keys = Object.keys(value);
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
+    for (const k in value) {
+      if (proto !== null && !Object.prototype.hasOwnProperty.call(value, k)) continue;
       const v = value[k];
       out[k] = v !== null && typeof v === 'object' ? cloneForCache(v, depth + 1) : v;
     }

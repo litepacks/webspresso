@@ -1901,18 +1901,17 @@ function mountPages(app, options) {
         req.res = res;
         if (db && !req.db) req.db = db;
         if (!req.service) req.service = ctx.service;
-        
-        // Execute hooks: onRequest
-        let hookPromise = runHooks(globalHooks, routeHooks, 'onRequest', ctx);
-        if (hookPromise) await hookPromise;
-        
-        // Execute hooks: onRoute
-        hookPromise = runHooks(globalHooks, routeHooks, 'onRoute', ctx);
-        if (hookPromise) await hookPromise;
-        
-        // Execute hooks: beforeMiddleware
-        hookPromise = runHooks(globalHooks, routeHooks, 'beforeMiddleware', ctx);
-        if (hookPromise) await hookPromise;
+
+        const hasAnyHooks = Boolean(globalHooks || routeHooks);
+        let hookPromise;
+        if (hasAnyHooks) {
+          hookPromise = runHooks(globalHooks, routeHooks, 'onRequest', ctx);
+          if (hookPromise) await hookPromise;
+          hookPromise = runHooks(globalHooks, routeHooks, 'onRoute', ctx);
+          if (hookPromise) await hookPromise;
+          hookPromise = runHooks(globalHooks, routeHooks, 'beforeMiddleware', ctx);
+          if (hookPromise) await hookPromise;
+        }
         
         // Run cascading folder middlewares (_middleware.js)
         const cascadingMw = loadCascadingMiddlewares(absolutePagesDir, route.file, middlewares, isDev);
@@ -1927,9 +1926,10 @@ function mountPages(app, options) {
           if (res.headersSent) return;
         }
         
-        // Execute hooks: afterMiddleware
-        hookPromise = runHooks(globalHooks, routeHooks, 'afterMiddleware', ctx);
-        if (hookPromise) await hookPromise;
+        if (hasAnyHooks) {
+          hookPromise = runHooks(globalHooks, routeHooks, 'afterMiddleware', ctx);
+          if (hookPromise) await hookPromise;
+        }
         
         // Execute hooks: beforeLoad
         if (pluginManager && db) {
@@ -1938,8 +1938,10 @@ function mountPages(app, options) {
             ctx.content = contentApi.getContentService(db);
           }
         }
-        hookPromise = runHooks(globalHooks, routeHooks, 'beforeLoad', ctx);
-        if (hookPromise) await hookPromise;
+        if (hasAnyHooks) {
+          hookPromise = runHooks(globalHooks, routeHooks, 'beforeLoad', ctx);
+          if (hookPromise) await hookPromise;
+        }
         
         // Find cascading layouts (_layout.njk)
         const cascadingLayouts = findCascadingLayouts(absolutePagesDir, route.file, isDev);
@@ -1957,9 +1959,10 @@ function mountPages(app, options) {
           }
         }
         
-        // Execute hooks: afterLoad
-        hookPromise = runHooks(globalHooks, routeHooks, 'afterLoad', ctx);
-        if (hookPromise) await hookPromise;
+        if (hasAnyHooks) {
+          hookPromise = runHooks(globalHooks, routeHooks, 'afterLoad', ctx);
+          if (hookPromise) await hookPromise;
+        }
         
         // Run meta function
         if (config?.meta && typeof config.meta === 'function') {
@@ -1969,9 +1972,10 @@ function mountPages(app, options) {
           }
         }
         
-        // Execute hooks: beforeRender
-        hookPromise = runHooks(globalHooks, routeHooks, 'beforeRender', ctx);
-        if (hookPromise) await hookPromise;
+        if (hasAnyHooks) {
+          hookPromise = runHooks(globalHooks, routeHooks, 'beforeRender', ctx);
+          if (hookPromise) await hookPromise;
+        }
         
         const pageAssetBundle = applyPageAssetsToTemplateData(
           pageAssetsResolved,
@@ -2093,8 +2097,10 @@ function mountPages(app, options) {
         
         // Execute hooks: afterRender
         ctx.html = html;
-        hookPromise = runHooks(globalHooks, routeHooks, 'afterRender', ctx);
-        if (hookPromise) await hookPromise;
+        if (hasAnyHooks) {
+          hookPromise = runHooks(globalHooks, routeHooks, 'afterRender', ctx);
+          if (hookPromise) await hookPromise;
+        }
         
         if (route.routePath === '/404' || route.file === '404.njk') {
           res.status(404);

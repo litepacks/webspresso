@@ -1218,9 +1218,13 @@ function createApp(options = {}) {
   for (const method of HTTP_METHODS) {
     const origMethod = app[method];
     if (typeof origMethod === 'function') {
-      app[method] = function(path, ...handlers) {
-        if (handlers.length === 0) {
-          return origMethod.call(this, path);
+      app[method] = function(path) {
+        if (arguments.length === 1) {
+          return method === 'get' ? this.settings[path] : origMethod.call(this, path);
+        }
+        const handlers = new Array(arguments.length - 1);
+        for (let i = 1; i < arguments.length; i++) {
+          handlers[i - 1] = arguments[i];
         }
         const wrappedHandlers = handlers.flat().map((h) => wrapAsync(h));
         const registeredEntries = [];
