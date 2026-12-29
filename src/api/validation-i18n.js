@@ -43,8 +43,10 @@ function getTranslatorForRequest(req, options = {}) {
   const locale = (req && req.locale) ? req.locale : (req ? detectLocale(req) : defaultLocale);
 
   const rawPagesDir = options.pagesDir || (req?.app?.get?.('pagesDir')) || 'pages';
-  const pagesDir = path.resolve(rawPagesDir);
-  const routeDir = options.routeDir ? path.resolve(options.routeDir) : '';
+  const pagesDir = path.isAbsolute(rawPagesDir) ? rawPagesDir : path.resolve(rawPagesDir);
+  const routeDir = options.routeDir
+    ? (path.isAbsolute(options.routeDir) ? options.routeDir : path.resolve(options.routeDir))
+    : '';
   const isDev = options.isDev !== undefined ? options.isDev : process.env.NODE_ENV !== 'production';
 
   let t;

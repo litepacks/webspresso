@@ -1630,15 +1630,20 @@ function createApp(options = {}) {
     app.flags = flagManager;
     app.use(flagManager.middleware());
   } else {
-    app.use((req, res, next) => {
-      req.hasFeature = () => false;
-      req.getVariant = () => null;
-      req.flags = {
-        isEnabled: () => false,
-        getVariant: () => null,
-        evaluate: () => ({ enabled: false, variant: null, reason: 'no_flags_configured' }),
-        all: () => ({}),
-      };
+    const noopHasFeature = () => false;
+    const noopGetVariant = () => null;
+    const noopFlagsEval = Object.freeze({ enabled: false, variant: null, reason: 'no_flags_configured' });
+    const noopEmptyObj = Object.freeze({});
+    const noopFlags = Object.freeze({
+      isEnabled: noopHasFeature,
+      getVariant: noopGetVariant,
+      evaluate: () => noopFlagsEval,
+      all: () => noopEmptyObj,
+    });
+    app.use((req, _res, next) => {
+      req.hasFeature = noopHasFeature;
+      req.getVariant = noopGetVariant;
+      req.flags = noopFlags;
       next();
     });
   }

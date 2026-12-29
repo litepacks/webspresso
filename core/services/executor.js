@@ -186,6 +186,10 @@ async function checkServiceAuth(serviceDef, ctx, options = {}) {
   );
 }
 
+function getDefaultBreaker(bName, bOpts) {
+  return circuitBreakerRegistry.getBreaker(bName, bOpts);
+}
+
 /**
  * Execute a service with schema validation, auth checks, and error boundary
  * @param {ServiceRegistry} registry - Service registry instance
@@ -256,23 +260,40 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
 
   const executionContext = Object.create(baseCtx);
   executionContext[SERVICE_CALL_STACK_SYMBOL] = [...activeStack, name];
-  executionContext.service = (subName, subInput, subOpts) =>
-    executeService(registry, subName, subInput, (subOpts && subOpts.ctx) || executionContext, subOpts);
-  executionContext.service._registry = registry;
-  executionContext.service.call = executionContext.service;
-  executionContext.service.execute = executionContext.service;
-  executionContext.service.invalidate = (subName, subInput, subCtx) =>
-    registry.invalidate(subName, subInput, subCtx || executionContext);
-  executionContext.service.clearCache = (subName) =>
-    registry.clearCache(subName);
-  executionContext.service.invalidateByTag = (tag, serviceName) =>
-    registry.invalidateByTag(tag, serviceName);
-  executionContext.service.invalidateByTags = (tags, serviceName) =>
-    registry.invalidateByTags(tags, serviceName);
-  executionContext.service.invalidateTag = executionContext.service.invalidateByTag;
-  executionContext.service.invalidateTags = executionContext.service.invalidateByTags;
-  executionContext.breaker = (bName, bOpts) =>
-    circuitBreakerRegistry.getBreaker(bName, bOpts);
+  Object.defineProperty(executionContext, 'service', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      const serviceCaller = (subName, subInput, subOpts) =>
+        executeService(registry, subName, subInput, (subOpts && subOpts.ctx) || executionContext, subOpts);
+      serviceCaller._registry = registry;
+      serviceCaller.call = serviceCaller;
+      serviceCaller.execute = serviceCaller;
+      serviceCaller.invalidate = (subName, subInput, subCtx) =>
+        registry.invalidate(subName, subInput, subCtx || executionContext);
+      serviceCaller.clearCache = (subName) => registry.clearCache(subName);
+      serviceCaller.invalidateByTag = (tag, serviceName) => registry.invalidateByTag(tag, serviceName);
+      serviceCaller.invalidateByTags = (tags, serviceName) => registry.invalidateByTags(tags, serviceName);
+      serviceCaller.invalidateTag = serviceCaller.invalidateByTag;
+      serviceCaller.invalidateTags = serviceCaller.invalidateByTags;
+      Object.defineProperty(executionContext, 'service', {
+        value: serviceCaller,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+      return serviceCaller;
+    },
+    set(val) {
+      Object.defineProperty(executionContext, 'service', {
+        value: val,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+    },
+  });
+  executionContext.breaker = getDefaultBreaker;
   executionContext.retry = retry;
 
   let validatedInput = input;
