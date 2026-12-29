@@ -298,7 +298,21 @@ function applyWithPlan(plan, model, value, seen) {
     return value;
   }
 
-  seen = seen || new WeakSet();
+  // Single-record fast-path: handle present relations directly without WeakSet when non-cyclic tree
+  if (!seen) {
+    if (plan.descriptor && !Object.prototype.hasOwnProperty.call(value, 'toJSON')) {
+      Object.defineProperty(value, 'toJSON', plan.descriptor);
+    }
+    try { value[HIDDEN_APPLIED_PLAN] = plan; } catch {}
+    for (let i = 0; i < hiddenRels.length; i++) {
+      const rel = hiddenRels[i];
+      const related = value[rel.name];
+      if (!related || typeof related !== 'object') continue;
+      applyWithPlan(rel.plan, rel.model, related, undefined);
+    }
+    return value;
+  }
+
   applySingleRecord(plan, model, value, seen);
   return value;
 }

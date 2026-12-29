@@ -200,6 +200,19 @@ async function handleDirectoryErrorBoundary({
 }
 const EMPTY_ARRAY = Object.freeze([]);
 
+function sharedCtxSse(sourceOrOptions, maybeOptions) {
+  return this.res && typeof this.res.sse === 'function' ? this.res.sse(sourceOrOptions, maybeOptions) : null;
+}
+function sharedCtxStreamText(sourceOrCallback, maybeOptions) {
+  return this.res && typeof this.res.streamText === 'function' ? this.res.streamText(sourceOrCallback, maybeOptions) : null;
+}
+function sharedCtxStreamJson(sourceOrCallback, maybeOptions) {
+  return this.res && typeof this.res.streamJson === 'function' ? this.res.streamJson(sourceOrCallback, maybeOptions) : null;
+}
+function sharedFileRouterResApiResult(data, meta) {
+  return sendApiResult(this.req, this, apiResult(data, meta));
+}
+
 /**
  * Zero-allocation bounded Map LRU helpers
  */
@@ -1297,20 +1310,26 @@ function runHooks(globalHooks, routeHooks, hookName, ctx, ...extra) {
  * @returns {string} Locale code
  */
 function detectLocale(req, supported = parseSupportedLocaleSet(), def = getDefaultLocale(supported)) {
-  if (req && req.query && req.query.lang != null && req.query.lang !== '') {
-    const q = normalizeLocaleCandidate(String(req.query.lang));
-    const hit = pickMatchingLocale(q, supported);
-    if (hit) {
-      return hit;
+  if (req) {
+    const rawUrl = req.url;
+    // Skip triggering Express req.query getter when URL has no query string
+    if (!rawUrl || rawUrl.indexOf('?') !== -1) {
+      const qLang = req.query && req.query.lang;
+      if (qLang != null && qLang !== '') {
+        const q = normalizeLocaleCandidate(String(qLang));
+        const hit = pickMatchingLocale(q, supported);
+        if (hit) {
+          return hit;
+        }
+      }
     }
   }
 
-  // Strict BCP-47 validation for explicit client locale header (`X-Webspresso-Locale`)
-  const explicitLocaleHeader = req
-    ? (typeof req.get === 'function'
-        ? req.get('X-Webspresso-Locale')
-        : (req.headers && (req.headers['x-webspresso-locale'] || req.headers['X-Webspresso-Locale'])))
-    : null;
+  // Fast direct header read on Node IncomingMessage (avoids 2x req.get() + toLowerCase() per request)
+  const hdrs = req && req.headers;
+  const explicitLocaleHeader = hdrs
+    ? (hdrs['x-webspresso-locale'] || hdrs['X-Webspresso-Locale'])
+    : (req && typeof req.get === 'function' ? req.get('X-Webspresso-Locale') : null);
   if (explicitLocaleHeader && isValidBcp47Locale(String(explicitLocaleHeader))) {
     const normalized = normalizeLocaleCandidate(String(explicitLocaleHeader));
     const hit = pickMatchingLocale(normalized, supported);
@@ -1319,11 +1338,9 @@ function detectLocale(req, supported = parseSupportedLocaleSet(), def = getDefau
     }
   }
 
-  const acceptLanguage = req
-    ? (typeof req.get === 'function'
-        ? req.get('Accept-Language')
-        : (req.headers && (req.headers['accept-language'] || req.headers['Accept-Language'])))
-    : null;
+  const acceptLanguage = hdrs
+    ? (hdrs['accept-language'] || hdrs['Accept-Language'])
+    : (req && typeof req.get === 'function' ? req.get('Accept-Language') : null);
   if (acceptLanguage) {
     const candidates = String(acceptLanguage)
       .split(',')
@@ -1720,16 +1737,16 @@ function mountPages(app, options) {
             t: tr.t,
             service: req.service,
             db,
-            sse: (sourceOrOptions, maybeOptions) => (res && typeof res.sse === 'function' ? res.sse(sourceOrOptions, maybeOptions) : null),
-            streamText: (sourceOrCallback, maybeOptions) => (res && typeof res.streamText === 'function' ? res.streamText(sourceOrCallback, maybeOptions) : null),
-            streamJson: (sourceOrCallback, maybeOptions) => (res && typeof res.streamJson === 'function' ? res.streamJson(sourceOrCallback, maybeOptions) : null),
-            result: (data, meta) => apiResult(data, meta),
-            apiResult: (data, meta) => apiResult(data, meta),
+            sse: sharedCtxSse,
+            streamText: sharedCtxStreamText,
+            streamJson: sharedCtxStreamJson,
+            result: apiResult,
+            apiResult,
           });
 
           ensureRequestMemo(req, apiCtx);
-          if (res) {
-            res.apiResult = (data, meta) => sendApiResult(req, res, apiResult(data, meta));
+          if (res && !res.apiResult) {
+            res.apiResult = sharedFileRouterResApiResult;
           }
 
           const result = await fn(req, res, apiCtx);
