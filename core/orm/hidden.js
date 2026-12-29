@@ -58,6 +58,7 @@ function getPlan(model) {
     relations,
     isNoop,
     hasHiddenInGraph: isNoop ? false : (descriptor ? true : null),
+    hiddenRelations: isNoop ? [] : null,
     relationMap: new Map(),
     registryVersion: regVersion,
     manualVersion: manualPlanVersion,
@@ -157,20 +158,44 @@ function hasHiddenInGraph(model) {
   return false;
 }
 
+function getHiddenRelations(plan, model) {
+  if (plan.hiddenRelations !== null) {
+    return plan.hiddenRelations;
+  }
+  const rels = plan.relations;
+  if (rels.length === 0) {
+    plan.hiddenRelations = [];
+    return plan.hiddenRelations;
+  }
+  const list = [];
+  let allResolved = true;
+  for (let i = 0; i < rels.length; i++) {
+    const name = rels[i];
+    const relatedModel = resolveRelated(plan, model, name);
+    if (!relatedModel) {
+      allResolved = false;
+      continue;
+    }
+    if (hasHiddenInGraph(relatedModel)) {
+      list.push({ name, model: relatedModel, plan: getPlan(relatedModel) });
+    }
+  }
+  if (allResolved) {
+    plan.hiddenRelations = list;
+  }
+  return list;
+}
+
 function applySingleRecord(plan, model, value, seen) {
   if (seen.has(value)) return;
   seen.add(value);
 
-  if (plan.relations.length > 0) {
-    for (let i = 0; i < plan.relations.length; i++) {
-      const name = plan.relations[i];
-      const related = value[name];
-      if (!related || typeof related !== 'object') continue;
-      const relatedModel = resolveRelated(plan, model, name);
-      if (relatedModel && hasHiddenInGraph(relatedModel)) {
-        applyHiddenSerialization(relatedModel, related, seen);
-      }
-    }
+  const hiddenRels = plan.hiddenRelations !== null ? plan.hiddenRelations : getHiddenRelations(plan, model);
+  for (let i = 0; i < hiddenRels.length; i++) {
+    const rel = hiddenRels[i];
+    const related = value[rel.name];
+    if (!related || typeof related !== 'object') continue;
+    applyWithPlan(rel.plan, rel.model, related, seen);
   }
 
   if (plan.descriptor && !Object.prototype.hasOwnProperty.call(value, 'toJSON')) {
@@ -178,29 +203,17 @@ function applySingleRecord(plan, model, value, seen) {
   }
 }
 
-/**
- * Attach hidden-column serialization to a record, an array of records, or a paginated
- * result (`{ data: [...] }`), recursing into loaded relations with their own models.
- * Mutates and returns the given value.
- * @param {import('./types').ModelDefinition} model
- * @param {*} value
- * @param {WeakSet<object>} [seen] - Guards against cycles in loaded relation graphs
- * @returns {*}
- */
-function applyHiddenSerialization(model, value, seen) {
-  if (!model || !value || typeof value !== 'object' || value instanceof Date || Buffer.isBuffer(value)) {
+function applyWithPlan(plan, model, value, seen) {
+  if (value instanceof Date || Buffer.isBuffer(value)) {
     return value;
   }
-
-  const plan = getPlan(model);
-  if (plan.isNoop || !hasHiddenInGraph(model)) return value;
 
   if (Array.isArray(value)) {
     const len = value.length;
     if (len === 0) return value;
 
-    // Fast path: plain rows with no relations to walk
-    if (plan.relations.length === 0) {
+    const hiddenRels = plan.hiddenRelations !== null ? plan.hiddenRelations : getHiddenRelations(plan, model);
+    if (hiddenRels.length === 0) {
       if (plan.descriptor) {
         for (let i = 0; i < len; i++) {
           const item = value[i];
@@ -224,13 +237,41 @@ function applyHiddenSerialization(model, value, seen) {
 
   // Paginated result: { data: [...], total, page, ... }
   if (Array.isArray(value.data) && 'total' in value) {
-    applyHiddenSerialization(model, value.data, seen);
+    applyWithPlan(plan, model, value.data, seen);
+    return value;
+  }
+
+  const hiddenRels = plan.hiddenRelations !== null ? plan.hiddenRelations : getHiddenRelations(plan, model);
+  if (hiddenRels.length === 0) {
+    if (plan.descriptor && !Object.prototype.hasOwnProperty.call(value, 'toJSON')) {
+      Object.defineProperty(value, 'toJSON', plan.descriptor);
+    }
     return value;
   }
 
   seen = seen || new WeakSet();
   applySingleRecord(plan, model, value, seen);
   return value;
+}
+
+/**
+ * Attach hidden-column serialization to a record, an array of records, or a paginated
+ * result (`{ data: [...] }`), recursing into loaded relations with their own models.
+ * Mutates and returns the given value.
+ * @param {import('./types').ModelDefinition} model
+ * @param {*} value
+ * @param {WeakSet<object>} [seen] - Guards against cycles in loaded relation graphs
+ * @returns {*}
+ */
+function applyHiddenSerialization(model, value, seen) {
+  if (!model || !value || typeof value !== 'object' || value instanceof Date || Buffer.isBuffer(value)) {
+    return value;
+  }
+
+  const plan = getPlan(model);
+  if (plan.isNoop || !hasHiddenInGraph(model)) return value;
+
+  return applyWithPlan(plan, model, value, seen);
 }
 
 /**

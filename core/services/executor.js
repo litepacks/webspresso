@@ -674,12 +674,59 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
       afterHooks.length === 0 &&
       !retryConfig &&
       !breaker &&
-      !(timeoutMs && timeoutMs > 0) &&
       !shouldUseTxFast &&
       !hasEventListeners
     ) {
-      // Flat fast-path: skips 5 nested async closures & 4+ extra microtask hops on common services
-      finalResult = await runWithContext(executionContext, () => serviceDef.handler(validatedInput, executionContext));
+      // Flat fast-path: skips 5 nested async closures & eager AbortControllers on common services
+      if (!(timeoutMs && timeoutMs > 0)) {
+        finalResult = await runWithContext(executionContext, () => serviceDef.handler(validatedInput, executionContext));
+      } else {
+        let timerId;
+        let lazyController = null;
+        const attemptContext = executionContext.signal ? executionContext : Object.create(executionContext);
+        if (!executionContext.signal && typeof AbortController !== 'undefined') {
+          Object.defineProperty(attemptContext, 'signal', {
+            configurable: true,
+            enumerable: true,
+            get() {
+              if (!lazyController) lazyController = new AbortController();
+              return lazyController.signal;
+            },
+          });
+        }
+        const handlerPromise = runWithContext(attemptContext, () => serviceDef.handler(validatedInput, attemptContext));
+        if (handlerPromise && typeof handlerPromise.then === 'function') {
+          handlerPromise.catch(() => {});
+          finalResult = await new Promise((resolve, reject) => {
+            timerId = setTimeout(() => {
+              timerId = null;
+              const timeoutErr = new WebspressoError(`Service '${name}' timed out after ${timeoutMs}ms`);
+              timeoutErr.code = 'SERVICE_TIMEOUT';
+              timeoutErr.statusCode = 504;
+              timeoutErr.service = name;
+              if (lazyController) {
+                try { lazyController.abort(timeoutErr); } catch (_) {}
+              }
+              reject(timeoutErr);
+            }, timeoutMs);
+            if (timerId && typeof timerId.unref === 'function') {
+              timerId.unref();
+            }
+            handlerPromise.then(
+              (res) => {
+                if (timerId) { clearTimeout(timerId); timerId = null; }
+                resolve(res);
+              },
+              (err) => {
+                if (timerId) { clearTimeout(timerId); timerId = null; }
+                reject(err);
+              }
+            );
+          });
+        } else {
+          finalResult = handlerPromise;
+        }
+      }
     } else if (allMiddlewares.length === 0) {
       finalResult = await runCoreOperation(validatedInput);
     } else {

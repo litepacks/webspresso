@@ -59,17 +59,24 @@ function createAuthMiddleware(authManager) {
   /**
    * Cookie parser middleware (needed for signed cookies / remember me)
    */
-  const baseCookieMiddleware = cookieParser(config.session?.secret);
+  const sessionSecret = config.session?.secret;
+  const baseCookieMiddleware = cookieParser(sessionSecret);
   const cookieMiddleware = (req, res, next) => {
+    if (!req.headers || !req.headers.cookie) {
+      if (!req.cookies) req.cookies = {};
+      if (!req.signedCookies) req.signedCookies = {};
+      if (sessionSecret && !req.secret) req.secret = sessionSecret;
+      return next();
+    }
     if (!req.cookies) {
       return baseCookieMiddleware(req, res, next);
     }
-    if (config.session?.secret) {
+    if (sessionSecret) {
       if (!req.secret) {
-        req.secret = config.session.secret;
+        req.secret = sessionSecret;
       }
       if (!req.signedCookies || Object.keys(req.signedCookies).length === 0) {
-        req.signedCookies = cookieParser.signedCookies(req.cookies, config.session.secret);
+        req.signedCookies = cookieParser.signedCookies(req.cookies, sessionSecret);
       }
     }
     next();
