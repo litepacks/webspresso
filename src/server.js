@@ -864,23 +864,26 @@ function createApp(options = {}) {
   const { runWithContext, getContext } = require('../core/context/request');
   app.use((req, res, next) => {
     // 1. Request draining check during graceful shutdown (allow health/readiness probes through)
-    const isHealthEndpoint = req.path === '/healthz' || req.path === '/readyz' || req.path === '/health' ||
-      Boolean(app.healthManager?.config && (req.path === app.healthManager.config.path || req.path === app.healthManager.config.readyPath || req.path === app.healthManager.config.combinedPath));
-    if (shutdownManager.isShuttingDown && !isHealthEndpoint) {
-      res.set('Connection', 'close');
-      if (!res.headersSent) {
-        if (preferJsonErrorResponse(req)) {
-          return res.status(503).json({ error: 'Service Unavailable', message: 'Server is shutting down', status: 503 });
-        }
-        return res.status(503).send('Server is shutting down');
-      }
-      res.on('finish', () => {
-        try {
-          if (req.socket && !req.socket.destroyed) {
-            req.socket.end();
+    // Check `isShuttingDown` first so normal requests avoid calling Express's `req.path` URL getter.
+    if (shutdownManager.isShuttingDown) {
+      const isHealthEndpoint = req.path === '/healthz' || req.path === '/readyz' || req.path === '/health' ||
+        Boolean(app.healthManager?.config && (req.path === app.healthManager.config.path || req.path === app.healthManager.config.readyPath || req.path === app.healthManager.config.combinedPath));
+      if (!isHealthEndpoint) {
+        res.set('Connection', 'close');
+        if (!res.headersSent) {
+          if (preferJsonErrorResponse(req)) {
+            return res.status(503).json({ error: 'Service Unavailable', message: 'Server is shutting down', status: 503 });
           }
-        } catch (e) {}
-      });
+          return res.status(503).send('Server is shutting down');
+        }
+        res.on('finish', () => {
+          try {
+            if (req.socket && !req.socket.destroyed) {
+              req.socket.end();
+            }
+          } catch (e) {}
+        });
+      }
     }
 
     // 2. Correlation Request ID (validate and bound incoming header to prevent header/log injection)

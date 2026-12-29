@@ -214,8 +214,10 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
 
   const inputCtx = ctx && typeof ctx === 'object' ? ctx : {};
 
-  // Check authorization requirements
-  await checkServiceAuth(serviceDef, inputCtx, options);
+  // Check authorization requirements (skip async hop when no auth guard is configured)
+  if (serviceDef.auth || options.auth) {
+    await checkServiceAuth(serviceDef, inputCtx, options);
+  }
 
   // Check call stack depth for circular service invocations
   const activeStack = Array.isArray(inputCtx[SERVICE_CALL_STACK_SYMBOL])
@@ -306,14 +308,30 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
     ? null
     : (options.retry !== undefined ? options.retry : serviceDef.retry);
 
-  // Compose middlewares and hooks
-  const globalMiddlewares = registry.middlewares || [];
-  const serviceMiddlewares = serviceDef.middleware || [];
-  const allMiddlewares = [...globalMiddlewares, ...serviceMiddlewares];
+  // Compose middlewares and hooks (avoid array spread allocations when empty)
+  const globalMiddlewares = registry.middlewares;
+  const serviceMiddlewares = serviceDef.middleware;
+  const allMiddlewares = (globalMiddlewares && globalMiddlewares.length)
+    ? ((serviceMiddlewares && serviceMiddlewares.length) ? [...globalMiddlewares, ...serviceMiddlewares] : globalMiddlewares)
+    : (serviceMiddlewares || []);
 
-  const beforeHooks = [...(registry.beforeHooks || []), ...(serviceDef.before || [])];
-  const afterHooks = [...(serviceDef.after || []), ...(registry.afterHooks || [])];
-  const onErrorHooks = [...(serviceDef.onError || []), ...(registry.onErrorHooks || [])];
+  const regBefore = registry.beforeHooks;
+  const svcBefore = serviceDef.before;
+  const beforeHooks = (regBefore && regBefore.length)
+    ? ((svcBefore && svcBefore.length) ? [...regBefore, ...svcBefore] : regBefore)
+    : (svcBefore || []);
+
+  const svcAfter = serviceDef.after;
+  const regAfter = registry.afterHooks;
+  const afterHooks = (svcAfter && svcAfter.length)
+    ? ((regAfter && regAfter.length) ? [...svcAfter, ...regAfter] : svcAfter)
+    : (regAfter || []);
+
+  const svcOnError = serviceDef.onError;
+  const regOnError = registry.onErrorHooks;
+  const onErrorHooks = (svcOnError && svcOnError.length)
+    ? ((regOnError && regOnError.length) ? [...svcOnError, ...regOnError] : svcOnError)
+    : (regOnError || []);
   const eventDispatcher = registry.events || executionContext.events || ctx.events || null;
 
   const runWithRetry = async (fn) => {

@@ -277,6 +277,8 @@ function createFlashMiddleware(options = {}) {
    * @param {any} [value]
    * @returns {any}
    */
+  const EMPTY_FLASH = Object.freeze(Object.create(null));
+
   function flash(key, value) {
     if (arguments.length === 0) {
       return this.__flash;
@@ -284,6 +286,7 @@ function createFlashMiddleware(options = {}) {
     if (arguments.length === 1) {
       return this.__flash[key];
     }
+    if (!this.__outgoingFlash) this.__outgoingFlash = {};
     this.__outgoingFlash[key] = value;
     saveOutgoingFlash(this, this.res);
     return value;
@@ -318,6 +321,7 @@ function createFlashMiddleware(options = {}) {
       true
     );
 
+    if (!req.__outgoingFlash) req.__outgoingFlash = {};
     req.__outgoingFlash.old = sanitized;
     saveOutgoingFlash(req, this);
     return this;
@@ -330,6 +334,7 @@ function createFlashMiddleware(options = {}) {
    * @returns {import('express').Response}
    */
   function withErrors(errors) {
+    if (!this.req.__outgoingFlash) this.req.__outgoingFlash = {};
     this.req.__outgoingFlash.errors = normalizeErrors(errors);
     saveOutgoingFlash(this.req, this);
     return this;
@@ -343,6 +348,7 @@ function createFlashMiddleware(options = {}) {
    * @returns {import('express').Response}
    */
   function withFlash(key, message) {
+    if (!this.req.__outgoingFlash) this.req.__outgoingFlash = {};
     this.req.__outgoingFlash[key] = message;
     saveOutgoingFlash(this.req, this);
     return this;
@@ -353,41 +359,45 @@ function createFlashMiddleware(options = {}) {
       req.secret = options.secret;
     }
 
-    // 1. Load incoming flash messages from session or cookie
-    let incomingFlash = {};
+    // Fast-path: most requests (APIs, probes, static/initial page loads) carry no flash state
+    const hasSessionFlash = Boolean(req.session && req.session[FLASH_SESSION_KEY]);
+    const hasSignedCookie = Boolean(req.signedCookies && cookieName in req.signedCookies);
+    const hasPlainCookie = Boolean(req.cookies && req.cookies[cookieName]);
 
-    const shouldSign = options.signed !== undefined
-      ? Boolean(options.signed)
-      : Boolean(req.secret || options.secret);
+    let incomingFlash = EMPTY_FLASH;
 
-    const isSecure = options.secure !== undefined
-      ? Boolean(options.secure)
-      : Boolean(req.secure || process.env.NODE_ENV === 'production');
-    const clearOpts = {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: isSecure,
-    };
-
-    if (req.session && req.session[FLASH_SESSION_KEY]) {
-      incomingFlash = sanitizeFlashValue(req.session[FLASH_SESSION_KEY]) || {};
+    if (hasSessionFlash) {
+      incomingFlash = sanitizeFlashValue(req.session[FLASH_SESSION_KEY]) || EMPTY_FLASH;
       // Delete from session for next request (consume)
       delete req.session[FLASH_SESSION_KEY];
-    } else if (req.signedCookies && cookieName in req.signedCookies) {
-      const signedVal = req.signedCookies[cookieName];
-      incomingFlash = (signedVal && typeof signedVal === 'string') ? (decodeFlashCookie(signedVal) || {}) : {};
-      // Clear cookie immediately
-      res.clearCookie(cookieName, clearOpts);
-    } else if (!shouldSign && req.cookies && req.cookies[cookieName]) {
-      incomingFlash = decodeFlashCookie(req.cookies[cookieName]) || {};
-      // Clear cookie immediately
-      res.clearCookie(cookieName, clearOpts);
+    } else if (hasSignedCookie || hasPlainCookie) {
+      const shouldSign = options.signed !== undefined
+        ? Boolean(options.signed)
+        : Boolean(req.secret || options.secret);
+
+      const isSecure = options.secure !== undefined
+        ? Boolean(options.secure)
+        : Boolean(req.secure || process.env.NODE_ENV === 'production');
+      const clearOpts = {
+        path: '/',
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: isSecure,
+      };
+
+      if (hasSignedCookie) {
+        const signedVal = req.signedCookies[cookieName];
+        incomingFlash = (signedVal && typeof signedVal === 'string') ? (decodeFlashCookie(signedVal) || EMPTY_FLASH) : EMPTY_FLASH;
+        res.clearCookie(cookieName, clearOpts);
+      } else if (!shouldSign && hasPlainCookie) {
+        incomingFlash = decodeFlashCookie(req.cookies[cookieName]) || EMPTY_FLASH;
+        res.clearCookie(cookieName, clearOpts);
+      }
     }
 
-    // Attach to request context for Nunjucks helpers; outgoing state is persisted for the NEXT request
+    // Attach to request context for Nunjucks helpers; outgoing state is lazily allocated on write
     req.__flash = incomingFlash;
-    req.__outgoingFlash = {};
+    req.__outgoingFlash = null;
     if (!res.req) res.req = req;
     if (!req.res) req.res = res;
 

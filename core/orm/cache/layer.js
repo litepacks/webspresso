@@ -482,6 +482,19 @@ class OrmCacheLayer {
     });
   }
 
+  _simpleScopeKeyPrefix(opTag, model, scopeContext) {
+    const ctx = scopeContext || {};
+    const tPart = ctx.tenantId === undefined
+      ? 'u'
+      : (ctx.tenantId === null ? 'n' : `v:${String(ctx.tenantId)}`);
+    const flags =
+      (ctx.withTrashed ? 1 : 0) |
+      (ctx.onlyTrashed ? 2 : 0) |
+      (ctx.rlsDisabled ? 4 : 0) |
+      (ctx.tenantDisabled ? 8 : 0);
+    return `${opTag}|${model.name}|${model.table}|${model.primaryKey}|${tPart}|${flags}`;
+  }
+
   /**
    * @param {import('../model').ModelDefinition} model
    * @param {import('../types').ScopeContext} scopeContext
@@ -495,16 +508,7 @@ class OrmCacheLayer {
       (!withs || withs.length === 0) &&
       isSimpleScopeContext(scopeContext)
     ) {
-      const ctx = scopeContext || {};
-      const tPart = ctx.tenantId === undefined
-        ? 'u'
-        : (ctx.tenantId === null ? 'n' : `v:${String(ctx.tenantId)}`);
-      const flags =
-        (ctx.withTrashed ? 1 : 0) |
-        (ctx.onlyTrashed ? 2 : 0) |
-        (ctx.rlsDisabled ? 4 : 0) |
-        (ctx.tenantDisabled ? 8 : 0);
-      return `pk|${model.name}|${model.table}|${model.primaryKey}|${tPart}|${flags}|${String(id)}`;
+      return `${this._simpleScopeKeyPrefix('pk', model, scopeContext)}|${String(id)}`;
     }
     return hashKey(model, scopeContext, {
       op: 'findById',
@@ -522,6 +526,23 @@ class OrmCacheLayer {
    * @param {string[]} [withs]
    */
   findOneFingerprint(model, scopeContext, conditions, select = [], withs = []) {
+    if (
+      (!select || select.length === 0) &&
+      (!withs || withs.length === 0) &&
+      conditions &&
+      typeof conditions === 'object' &&
+      isSimpleScopeContext(scopeContext)
+    ) {
+      const keys = Object.keys(conditions);
+      if (keys.length === 1) {
+        const k = keys[0];
+        const v = conditions[k];
+        const vt = typeof v;
+        if (vt === 'string' || vt === 'number' || vt === 'boolean') {
+          return `${this._simpleScopeKeyPrefix('fo', model, scopeContext)}|${k}=${vt[0]}:${String(v)}`;
+        }
+      }
+    }
     return hashKey(model, scopeContext, {
       op: 'findOne',
       conditions: Object.keys(conditions)
@@ -541,6 +562,13 @@ class OrmCacheLayer {
    * @param {string[]} [select]
    */
   findAllFingerprint(model, scopeContext, select = [], withs = []) {
+    if (
+      (!select || select.length === 0) &&
+      (!withs || withs.length === 0) &&
+      isSimpleScopeContext(scopeContext)
+    ) {
+      return this._simpleScopeKeyPrefix('fa', model, scopeContext);
+    }
     return hashKey(model, scopeContext, {
       op: 'findAll',
       select: [...select].sort(),

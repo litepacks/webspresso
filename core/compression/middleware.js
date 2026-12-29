@@ -80,6 +80,16 @@ function createCompressionMiddleware(options = {}) {
       return next();
     }
 
+    // Fast-path: skip wrapping res.write/end/writeHead/setHeader when client accepts no supported encoding
+    const initialAcceptEncoding = req.headers && req.headers['accept-encoding'];
+    if (!initialAcceptEncoding) {
+      return next();
+    }
+    const negotiatedEncoding = selectEncoding(initialAcceptEncoding, supportedEncodings);
+    if (!negotiatedEncoding || negotiatedEncoding === 'identity') {
+      return next();
+    }
+
     const _write = res.write;
     const _end = res.end;
     const _writeHead = res.writeHead;
