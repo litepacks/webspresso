@@ -254,7 +254,7 @@ function applyWithPlan(plan, model, value, seen) {
       return value;
     }
 
-    // Ultra-fast flat path: check only relations actually present on rows without WeakSet/recursion when leaf
+    // Ultra-fast flat path: check only relations actually present on rows without recursion when loaded sub-objects have no loaded nested hidden relations
     const rLen = hiddenRels.length;
     if (!plan.descriptor && rLen > 0) {
       let allPresentAreLeaves = true;
@@ -267,19 +267,33 @@ function applyWithPlan(plan, model, value, seen) {
           if (!related || typeof related !== 'object') continue;
           const relPlan = rel.plan;
           const relSubRels = relPlan.hiddenRelations !== null ? relPlan.hiddenRelations : getHiddenRelations(relPlan, rel.model);
-          if (relSubRels.length > 0) {
-            allPresentAreLeaves = false;
-            break;
-          }
-          if (relPlan.descriptor) {
-            if (Array.isArray(related)) {
+          if (Array.isArray(related)) {
+            if (relSubRels.length > 0) {
+              allPresentAreLeaves = false;
+              break;
+            }
+            if (relPlan.descriptor) {
               for (let j = 0; j < related.length; j++) {
                 const child = related[j];
                 if (child && typeof child === 'object' && !Object.prototype.hasOwnProperty.call(child, 'toJSON')) {
                   Object.defineProperty(child, 'toJSON', relPlan.descriptor);
                 }
               }
-            } else if (!Object.prototype.hasOwnProperty.call(related, 'toJSON')) {
+            }
+          } else {
+            let hasLoadedSub = false;
+            for (let s = 0; s < relSubRels.length; s++) {
+              const subVal = related[relSubRels[s].name];
+              if (subVal && typeof subVal === 'object') {
+                hasLoadedSub = true;
+                break;
+              }
+            }
+            if (hasLoadedSub) {
+              allPresentAreLeaves = false;
+              break;
+            }
+            if (relPlan.descriptor && !Object.prototype.hasOwnProperty.call(related, 'toJSON')) {
               Object.defineProperty(related, 'toJSON', relPlan.descriptor);
             }
           }
@@ -305,13 +319,23 @@ function applyWithPlan(plan, model, value, seen) {
         if (!related || typeof related !== 'object') continue;
         const relPlan = rel.plan;
         const relSubRels = relPlan.hiddenRelations !== null ? relPlan.hiddenRelations : getHiddenRelations(relPlan, rel.model);
-        if (relSubRels.length === 0 && relPlan.descriptor && !Array.isArray(related)) {
-          if (!Object.prototype.hasOwnProperty.call(related, 'toJSON')) {
-            Object.defineProperty(related, 'toJSON', relPlan.descriptor);
+        if (!Array.isArray(related)) {
+          let hasLoadedSub = false;
+          for (let s = 0; s < relSubRels.length; s++) {
+            const subVal = related[relSubRels[s].name];
+            if (subVal && typeof subVal === 'object') {
+              hasLoadedSub = true;
+              break;
+            }
           }
-        } else {
-          applyWithPlan(relPlan, rel.model, related, seen);
+          if (!hasLoadedSub) {
+            if (relPlan.descriptor && !Object.prototype.hasOwnProperty.call(related, 'toJSON')) {
+              Object.defineProperty(related, 'toJSON', relPlan.descriptor);
+            }
+            continue;
+          }
         }
+        applyWithPlan(relPlan, rel.model, related, seen);
       }
     }
     try { value[HIDDEN_APPLIED_PLAN] = plan; } catch {}
@@ -345,13 +369,23 @@ function applyWithPlan(plan, model, value, seen) {
       if (!related || typeof related !== 'object') continue;
       const relPlan = rel.plan;
       const relSubRels = relPlan.hiddenRelations !== null ? relPlan.hiddenRelations : getHiddenRelations(relPlan, rel.model);
-      if (relSubRels.length === 0 && relPlan.descriptor && !Array.isArray(related)) {
-        if (!Object.prototype.hasOwnProperty.call(related, 'toJSON')) {
-          Object.defineProperty(related, 'toJSON', relPlan.descriptor);
+      if (!Array.isArray(related)) {
+        let hasLoadedSub = false;
+        for (let s = 0; s < relSubRels.length; s++) {
+          const subVal = related[relSubRels[s].name];
+          if (subVal && typeof subVal === 'object') {
+            hasLoadedSub = true;
+            break;
+          }
         }
-      } else {
-        applyWithPlan(relPlan, rel.model, related, undefined);
+        if (!hasLoadedSub) {
+          if (relPlan.descriptor && !Object.prototype.hasOwnProperty.call(related, 'toJSON')) {
+            Object.defineProperty(related, 'toJSON', relPlan.descriptor);
+          }
+          continue;
+        }
       }
+      applyWithPlan(relPlan, rel.model, related, undefined);
     }
     return value;
   }
