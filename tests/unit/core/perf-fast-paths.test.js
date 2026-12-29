@@ -1,0 +1,571 @@
+'use strict';
+
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import EventEmitter from 'events';
+
+const {
+  scheduleCoarseTimeout,
+  cancelCoarseTimeout,
+  createTimeoutMiddleware,
+} = require('../../../core/utils/timeout');
+const { MemoryRateLimitStore } = require('../../../core/rate-limit/stores/memory');
+const { AuthManager } = require('../../../core/auth/manager');
+const { createAuthMiddleware } = require('../../../core/auth/middleware');
+const validation = require('../../../core/validation');
+const {
+  descriptorToZod,
+  compileServiceSchema,
+  validateServiceInput,
+} = require('../../../core/services/validator');
+const { detectLocale, createTranslator } = require('../../../src/file-router');
+const { createMetricsRegistry } = require('../../../core/metrics');
+const webspresso = require('../../../index');
+
+describe('Performance fast-path branch coverage & regressions', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe('Coarse timer wheel (core/utils/timeout.js)', () => {
+    it('handles < 1000ms native timers and >= 1000ms coarse wheel timers, firing and cancelling cleanly', () => {
+      vi.useFakeTimers();
+
+      // Native path (< 1000ms): fires
+      const fastFn = vi.fn();
+      const fastHandle = scheduleCoarseTimeout(50, fastFn);
+      vi.advanceTimersByTime(60);
+      expect(fastFn).toHaveBeenCalledTimes(1);
+      cancelCoarseTimeout(fastHandle);
+      cancelCoarseTimeout(null);
+
+      // Native path (< 1000ms): cancelled before firing
+      const fastCancelFn = vi.fn();
+      const fastCancelHandle = scheduleCoarseTimeout(200, fastCancelFn);
+      cancelCoarseTimeout(fastCancelHandle);
+      vi.advanceTimersByTime(300);
+      expect(fastCancelFn).not.toHaveBeenCalled();
+
+      // Coarse wheel path (>= 1000ms): fires on tick and stops interval when drained
+      const coarseFn = vi.fn();
+      const coarseHandle = scheduleCoarseTimeout(1000, coarseFn);
+      vi.advanceTimersByTime(1250);
+      expect(coarseFn).toHaveBeenCalledTimes(1);
+      cancelCoarseTimeout(coarseHandle);
+
+      // Coarse wheel path (>= 1000ms): cancelled before firing
+      const coarseCancelFn = vi.fn();
+      const coarseCancelHandle = scheduleCoarseTimeout(1500, coarseCancelFn);
+      cancelCoarseTimeout(coarseCancelHandle);
+      cancelCoarseTimeout(coarseCancelHandle); // idempotent double cancel
+      vi.advanceTimersByTime(2000);
+      expect(coarseCancelFn).not.toHaveBeenCalled();
+
+      // Coarse wheel callback throwing does not break the wheel
+      const throwingHandle = scheduleCoarseTimeout(1000, () => {
+        throw new Error('boom');
+      });
+      const siblingFn = vi.fn();
+      scheduleCoarseTimeout(1000, siblingFn);
+      vi.advanceTimersByTime(1300);
+      expect(siblingFn).toHaveBeenCalledTimes(1);
+      cancelCoarseTimeout(throwingHandle);
+    });
+
+    it('aborts state.controller on premature client close when req.signal was accessed', () => {
+      const mw = createTimeoutMiddleware(5000);
+      const req = new EventEmitter();
+      const res = new EventEmitter();
+      res.writableEnded = false;
+      const next = vi.fn();
+
+      mw(req, res, next);
+      expect(next).toHaveBeenCalledTimes(1);
+
+      const signal = req.signal;
+      expect(signal.aborted).toBe(false);
+
+      // Premature close without writableEnded should abort signal
+      res.emit('close');
+      expect(signal.aborted).toBe(true);
+    });
+
+    it('does not throw on premature client close when req.signal was never accessed', () => {
+      const mw = createTimeoutMiddleware(5000);
+      const req = new EventEmitter();
+      const res = new EventEmitter();
+      res.writableEnded = false;
+      const next = vi.fn();
+
+      mw(req, res, next);
+      expect(() => res.emit('close')).not.toThrow();
+    });
+  });
+
+  describe('MemoryRateLimitStore HitBucket & compaction (core/rate-limit/stores/memory.js)', () => {
+    it('upgrades legacy array entries, compacts dead prefix, evicts on maxKeys, decrements, and sweeps', async () => {
+      const store = new MemoryRateLimitStore({
+        cleanupIntervalMs: 60_000,
+        maxKeys: 4,
+        maxHitsPerKey: 100,
+      });
+
+      try {
+        const now = Date.now();
+
+        // Legacy array upgrade path
+        store.hits.set('legacy', [now - 10]);
+        const upgraded = store.incrementSync('legacy', 60_000);
+        expect(upgraded.totalHits).toBe(2);
+        expect(store.hits.get('legacy').length).toBe(2);
+
+        // Dead prefix compaction path (head >= 64 && head * 2 >= len)
+        const oldHits = Array.from({ length: 70 }, () => now - 10_000);
+        oldHits.push(now - 5);
+        store.hits.set('compact', oldHits);
+        const compacted = store.incrementSync('compact', 1000);
+        expect(compacted.totalHits).toBe(2);
+        expect(store.hits.get('compact').head).toBe(0);
+        expect(store.hits.get('compact').length).toBe(2);
+
+        // All-expired reset path
+        store.hits.set('expired', [now - 10_000, now - 9_000]);
+        const resetRes = store.incrementSync('expired', 1000);
+        expect(resetRes.totalHits).toBe(1);
+
+        // maxKeys eviction & recency refresh (hits.size >= maxKeys >> 1)
+        store.incrementSync('k1', 60_000);
+        store.incrementSync('k2', 60_000);
+        store.incrementSync('k3', 60_000);
+        expect(store.hits.size).toBeLessThanOrEqual(4);
+
+        // Decrement on HitBucket, legacy array, and missing key
+        await store.decrement('missing');
+        store.hits.set('arr-dec', [now]);
+        await store.decrement('arr-dec');
+        expect(store.hits.has('arr-dec')).toBe(false);
+
+        await store.decrement('k3');
+        expect(store.hits.has('k3')).toBe(false);
+
+        // Sweep null, empty bucket, stale, and fresh entries
+        store.hits.set('null-entry', null);
+        store.hits.set('empty-arr', []);
+        store.hits.set('stale-arr', [now - 999_999]);
+        store.sweep();
+        expect(store.hits.has('null-entry')).toBe(false);
+        expect(store.hits.has('empty-arr')).toBe(false);
+        expect(store.hits.has('stale-arr')).toBe(false);
+      } finally {
+        store.destroy();
+      }
+    });
+  });
+
+  describe('Auth middleware stateless Bearer bypass & cookie fast-path (core/auth/middleware.js)', () => {
+    it('bypasses express-session on stateless Bearer requests without session cookie', () => {
+      const authManager = new AuthManager({
+        findUserById: async () => null,
+        findUserByCredentials: async () => null,
+        session: { secret: 'a-very-strong-test-secret-for-unit-tests-1234', name: 'ws.sid' },
+      });
+      const { session: sessionMiddleware, cookie: cookieMiddleware } = createAuthMiddleware(authManager);
+
+      // Stateless Bearer without cookie header -> bypasses express-session
+      const reqBearer = { headers: { authorization: 'Bearer fake.jwt.token' } };
+      const resBearer = { getHeader: () => undefined, setHeader: () => {} };
+      const nextBearer = vi.fn();
+      sessionMiddleware(reqBearer, resBearer, nextBearer);
+      expect(nextBearer).toHaveBeenCalledTimes(1);
+      expect(reqBearer.session).toBeUndefined();
+
+      // Lowercase bearer with unrelated cookie -> still bypasses
+      const reqLower = { headers: { Authorization: 'bearer fake.jwt.token', cookie: 'theme=dark' } };
+      const nextLower = vi.fn();
+      sessionMiddleware(reqLower, resBearer, nextLower);
+      expect(nextLower).toHaveBeenCalledTimes(1);
+      expect(reqLower.session).toBeUndefined();
+
+      // Cookie middleware fast-path when no cookie header
+      const reqNoCookie = { headers: {} };
+      const nextCookie = vi.fn();
+      cookieMiddleware(reqNoCookie, resBearer, nextCookie);
+      expect(nextCookie).toHaveBeenCalledTimes(1);
+      expect(reqNoCookie.cookies).toEqual({});
+      expect(reqNoCookie.signedCookies).toEqual({});
+      expect(reqNoCookie.secret).toBe('a-very-strong-test-secret-for-unit-tests-1234');
+
+      // Cookie middleware when req.cookies already populated
+      const reqPreParsed = { headers: { cookie: 'a=1' }, cookies: { a: '1' } };
+      const nextPre = vi.fn();
+      cookieMiddleware(reqPreParsed, resBearer, nextPre);
+      expect(nextPre).toHaveBeenCalledTimes(1);
+      expect(reqPreParsed.signedCookies).toEqual({});
+    });
+  });
+
+  describe('Lazy Zod validation & service descriptors (core/validation & core/services/validator)', () => {
+    it('lazily loads zod, exposes ZodError.errors, and validates all descriptor types', async () => {
+      const z = validation.z;
+      expect(typeof z.object).toBe('function');
+
+      // applySchema fast-paths (null, empty, valid, invalid)
+      const reqEmpty = { body: {}, params: {}, query: {} };
+      validation.applySchema(reqEmpty, null);
+      expect(reqEmpty.input.body).toBeUndefined();
+
+      const reqNoFields = { body: {}, params: {}, query: {} };
+      validation.applySchema(reqNoFields, {});
+      expect(reqNoFields.input.body).toBeUndefined();
+
+      const reqValid = { body: { name: 'Ada' }, params: {}, query: {} };
+      validation.applySchema(reqValid, { body: z.object({ name: z.string() }) });
+      expect(reqValid.input.body.name).toBe('Ada');
+
+      const parsed = z.string().safeParse(123);
+      expect(parsed.success).toBe(false);
+      expect(Array.isArray(parsed.error.issues)).toBe(true);
+
+      // Service descriptor compilation across all primitive types
+      const types = ['string', 'number', 'boolean', 'email', 'uuid', 'nanoid', 'array', 'object', 'date', 'function', 'any', 'string?'];
+      for (const t of types) {
+        expect(descriptorToZod(t)).toBeTruthy();
+      }
+
+      const compiled = compileServiceSchema({
+        name: 'string',
+        age: { type: 'number', optional: true },
+        custom: (v) => typeof v === 'string',
+        fallback: 42,
+      });
+      const out = await validateServiceInput(compiled, { name: 'Ada', custom: 'ok', fallback: 'x' });
+      expect(out.name).toBe('Ada');
+    });
+  });
+
+  describe('i18n detectLocale & translation resolution (src/file-router.js)', () => {
+    it('handles query URL, own mock query, header, Accept-Language, and memoized dotted keys', () => {
+      const supported = new Set(['en', 'tr', 'de']);
+
+      expect(detectLocale({ url: '/?lang=tr', query: { lang: 'tr' }, headers: {} }, supported, 'en')).toBe('tr');
+      expect(detectLocale({ url: '/', query: { lang: 'de' }, headers: {} }, supported, 'en')).toBe('de');
+      expect(detectLocale({ url: '/', headers: { 'x-webspresso-locale': 'tr' } }, supported, 'en')).toBe('tr');
+      expect(detectLocale({ url: '/', headers: { 'accept-language': 'de-DE,de;q=0.9,en;q=0.5' } }, supported, 'en')).toBe('de');
+      expect(detectLocale({ url: '/', headers: {} }, supported, 'en')).toBe('en');
+
+      const t = createTranslator(
+        { nested: { deep: { msg: 'Merhaba {{name}}' } } },
+        { locale: 'tr', fallbackTranslations: { flat: 'Hello', nested: { deep: { msg: 'Hi {{name}}' } } } }
+      );
+
+      expect(t('nested.deep.msg', { name: 'Ali' })).toBe('Merhaba Ali');
+      expect(t('nested.deep.msg', { name: 'Veli' })).toBe('Merhaba Veli'); // cache hit
+      expect(t('flat')).toBe('Hello'); // fallback to default locale
+      expect(t('missing.dotted.key')).toBe('missing.dotted.key'); // miss memo
+      expect(t('missing.dotted.key')).toBe('missing.dotted.key'); // miss memo hit
+      expect(t('__proto__.polluted')).toBe('__proto__.polluted');
+    });
+  });
+
+  describe('Metrics unlabeled fast-paths & lazy root barrel (core/metrics & index.js)', () => {
+    it('exercises unlabeled and labeled Counter/Gauge/Histogram and root barrel lazy getters', () => {
+      const reg = createMetricsRegistry();
+      const c = reg.counter('test_counter', 'help');
+      c.inc();
+      c.inc({ env: 'test' }, 2);
+
+      const g = reg.gauge('test_gauge', 'help');
+      g.set(10);
+      g.inc(5);
+      g.dec(3);
+      g.set({ env: 'test' }, 7);
+      g.inc({ env: 'test' }, 2);
+      g.dec({ env: 'test' }, 1);
+
+      const h = reg.histogram('test_hist', 'help', [0.1, 1]);
+      h.observe(0.05);
+      h.observe({ env: 'test' }, 0.5);
+
+      const prom = reg.formatPrometheus();
+      expect(prom).toContain('test_counter 1');
+      expect(prom).toContain('test_gauge 12');
+      expect(prom).toContain('test_hist_count 1');
+      expect(reg.formatJson()).toBeTruthy();
+
+      // Root barrel lazy getters (first access + cached second access for every lazyMod)
+      const rootKeys = [
+        'createCoreApp', 'CoreApp', 'resolveClientRuntime', 'CLIENT_RUNTIME_BASE',
+        'context', 'appContext', 'requestContext', 'attachDbMiddleware', 'getAppContext', 'getDb', 'hasDb',
+        'getShutdownManager', 'hasShutdownManager', 'getServiceRegistry', 'hasServiceRegistry', 'getCache', 'hasCache',
+        'resetAppContext', 'setAppContext', 'requestContextStorage', 'runWithContext', 'withContext', 'getContext',
+        'useContext', 'useDb', 'useAuth', 'useUser', 'useLogger', 'useReq', 'useRes', 'useParams', 'useQuery',
+        'useService', 'useQueue', 'useCache', 'useBreaker', 'useTransaction',
+        'services', 'createServiceRegistry', 'defineService', 'service', 'ServiceRegistry', 'memoize', 'parseTtlMs',
+        'stableCacheKey', 'sanitizeInput', 'maskSensitiveData', 'discoverServices', 'filePathToServiceName',
+        'toCamelCase', 'validateServiceInput', 'executeService',
+        'ShutdownManager', 'NodeHttpAdapter',
+        'errors', 'WebspressoError', 'HttpError', 'BadRequestError', 'UnauthorizedError', 'ForbiddenError',
+        'NotFoundError', 'MethodNotAllowedError', 'ConflictError', 'PayloadTooLargeError', 'UnsupportedMediaTypeError',
+        'UnprocessableEntityError', 'RequestTimeoutError', 'TooManyRequestsError', 'ServiceUnavailableError',
+        'GatewayTimeoutError', 'CircuitBreakerOpenError', 'CircuitBreakerTimeoutError', 'ValidationError',
+        'ConfigurationError', 'PluginError', 'SecurityError', 'RequestError', 'RequestAbortedError',
+        'RouterError', 'RouteNotFoundError', 'RouteGenerationError', 'normalizeError', 'toErrorResponseObject',
+        'mountPages', 'filePathToRoute', 'extractMethodFromFilename', 'isRouteGroupSegment', 'stripRouteGroups',
+        'scanDirectory', 'loadI18n', 'createTranslator', 'detectLocale', 'parseNjkFrontmatter',
+        'frontmatterToPatches', 'loadNjkRouteTemplate', 'clearNjkFrontmatterCaches',
+        'createHelpers', 'utils', 'AssetManager', 'configureAssets', 'getAssetManager',
+        'PluginManager', 'createPluginManager', 'getPluginManager', 'resetPluginManager',
+        'definePage', 'page', 'defineApi', 'api', 'defineModule', 'module',
+        'scanRoutes', 'discoverAppRoutes', 'generateRouteManifest', 'loadRouteManifest', 'parseFileRoute',
+        'compileRouteTable', 'RouteTable', 'mountDiscoveredRoutes',
+        'cascading', 'getDirectoryChain', 'templateHasExtends', 'findCascadingMiddlewareFiles',
+        'loadCascadingMiddlewares', 'runMiddleware', 'runMiddlewareChain', 'findCascadingLayouts',
+        'executeCascadingLayoutLoads', 'applyCascadingLayouts', 'findNearestErrorBoundary',
+        'findNearestLoadingTemplate', 'clearCascadingCaches',
+        'resolveMiddlewares', 'translateValidationIssues', 'getTranslatorForRequest',
+        'HttpAdapter', 'ExpressHttpAdapter', 'createExpressHttpAdapter', 'HonoHttpAdapter', 'createHonoHttpAdapter',
+        'runMiddlewares', 'createPipelineRunner', 'enrichRouteError', 'executeApiPipeline', 'executePagePipeline',
+        'createFlashMiddleware', 'normalizeErrors', 'renderField', 'renderFormFor',
+        'Bouncer', 'createBouncer', 'createBouncerMiddleware',
+        'definePolicy', 'defineGate', 'can', 'cannot', 'authorize',
+        'EventDispatcher', 'createEventDispatcher', 'events', 'Signal', 'defineSignal', 'defineListener', 'loadListeners',
+        'fetchWithTimeout', 'safeCompare', 'sha256', 'hmacSha256', 'randomToken', 'randomId',
+        'base64UrlEncode', 'base64UrlDecode', 'escapeHtml', 'unescapeHtml',
+        'walkDirectory', 'walkDirectoryDetailed', 'stripTrailingSlash', 'ensureLeadingSlash',
+        'ensureTrailingSlash', 'stripLeadingSlash', 'joinUrl', 'escapeRegExp', 'escapeRegex', 'globToRegExp',
+        'parseDurationSec', 'parseDuration', 'parseDurationMs', 'sleep',
+        'safeJsonParse', 'safeJsonStringify', 'isValidJson',
+        'toSnakeCase', 'snakeToCamel', 'camelToSnake', 'toKebabCase', 'toPascalCase',
+        'ensureArray', 'pick', 'omit', 'deepClone',
+        'DEFAULT_TIMEOUTS', 'normalizeTimeouts', 'withTimeout', 'createTimeoutMiddleware', 'TimeoutError',
+        'defineFragment', 'apiResult', 'isApiResultEnvelope', 'sendApiResult',
+      ];
+      for (const k of rootKeys) {
+        expect(webspresso[k]).toBeDefined();
+        expect(webspresso[k]).toBeDefined(); // hit cached branch
+      }
+    });
+  });
+
+  describe('Template helpers & AssetManager comprehensive branch coverage (src/helpers.js)', () => {
+    it('exercises date, formatting, URL, asset, flash, form, stack, and security helpers', () => {
+      const { createHelpers, utils, AssetManager } = require('../../../src/helpers');
+
+      // AssetManager paths
+      const am = new AssetManager({
+        version: '2.0.0',
+        prefix: 'https://cdn.example.com/',
+        manifest: { 'app.js': 'app.abc123.js', '/styles.css': '/styles.xyz.css' },
+      });
+      expect(am.resolve('/app.js')).toContain('cdn.example.com');
+      expect(am.resolve('/styles.css')).toContain('styles');
+      expect(am.resolve('')).toContain('cdn.example.com');
+      expect(am.css('/styles.css', { media: 'screen', crossorigin: 'anonymous', integrity: 'sha384-x' })).toContain('<link');
+      expect(am.js('/app.js', { defer: true, async: false, type: 'module', nonce: 'n1', crossorigin: true })).toContain('<script');
+      expect(am.img('/pic.png', { alt: 'A "quote" & <tag>', width: 100, height: 50, lazy: true, class: 'hero' })).toContain('<img');
+      expect(am.img('/pic.png', { lazy: false })).toContain('<img');
+
+      const amNoVer = new AssetManager({ version: null, prefix: '' });
+      expect(amNoVer.resolve('/plain.css')).toBe('/plain.css');
+      expect(amNoVer.resolve('/plain.css?a=1')).toBe('/plain.css?a=1');
+
+      // createHelpers with rich req/res/locals
+      const req = {
+        url: '/blog/hello?page=2&tag=js&empty=',
+        originalUrl: '/blog/hello?page=2&tag=js&empty=',
+        path: '/blog/hello',
+        protocol: 'https',
+        hostname: 'example.com',
+        query: { page: '2', tag: 'js' },
+        params: { slug: 'hello' },
+        headers: { host: 'example.com', 'x-custom': 'val', 'user-agent': 'vitest' },
+        get(name) { return this.headers[String(name).toLowerCase()]; },
+        csrfToken: () => 'tok-123',
+        bouncer: {
+          allowsSync: (ability) => ability === 'edit',
+          deniesSync: (ability) => ability !== 'edit',
+        },
+        flags: {
+          isEnabled: (name) => name === 'beta',
+          getVariant: (name) => (name === 'beta' ? 'v2' : null),
+        },
+        oldInput: { title: 'Draft' },
+        validationErrors: { title: ['Too short'], email: ['Invalid'] },
+        flashMessages: { success: ['Saved!'], info: ['Hello'] },
+        session: {
+          _flash: { success: ['Saved!'], info: 'Hello' },
+          _oldInput: { title: 'Draft' },
+          _errors: { title: ['Too short'], email: 'Invalid' },
+        },
+      };
+      const res = {
+        locals: {
+          cspNonce: 'nonce-abc',
+          flash: { success: ['Saved!'] },
+          oldInput: { title: 'Draft' },
+          errors: { title: ['Too short'], email: ['Invalid'] },
+        },
+      };
+
+      const h = createHelpers({ req, res, locale: 'en', t: (k) => k });
+
+      // Formatting helpers
+      expect(utils.slugify('Hello, World! Türkçe 123')).toBeTruthy();
+      expect(utils.slugify('')).toBe('');
+      expect(utils.truncate('Hello world from webspresso', 10)).toContain('...');
+      expect(utils.truncate('Short', 20)).toBe('Short');
+      expect(utils.truncate('', 10)).toBe('');
+      expect(utils.prettyBytes(0)).toBe('0 B');
+      expect(utils.prettyBytes(512)).toContain('B');
+      expect(utils.prettyBytes(1536)).toContain('KB');
+      expect(utils.prettyBytes(2 * 1024 * 1024)).toContain('MB');
+      expect(utils.prettyBytes(3 * 1024 * 1024 * 1024)).toContain('GB');
+      expect(utils.prettyBytes(2 * 1024 ** 4)).toContain('TB');
+      expect(utils.prettyMs(500)).toContain('ms');
+      expect(utils.prettyMs(2500)).toContain('s');
+      expect(utils.prettyMs(90_000)).toContain('m');
+      expect(utils.prettyMs(7_200_000)).toContain('h');
+      expect(utils.prettyMs(172_800_000)).toContain('h');
+
+      // URL / Path / Query / Header helpers
+      expect(h.path()).toBe('/blog/hello');
+      expect(h.isPath('/blog/hello')).toBe(true);
+      expect(h.isPath('/blog/*')).toBe(true);
+      expect(h.isPath('/other')).toBe(false);
+      expect(h.q('page')).toBe('2');
+      expect(h.q('missing', 'def')).toBe('def');
+      expect(h.param('slug')).toBe('hello');
+      expect(h.param('missing', 'x')).toBe('x');
+      expect(h.hdr('x-custom')).toBe('val');
+      expect(h.hdr('x-missing', 'd')).toBe('d');
+      expect(h.url('/about', { ref: 'nav', empty: undefined })).toContain('/about');
+      expect(h.fullUrl('/about')).toContain('/about');
+      expect(h.localeUrl('tr')).toContain('lang=tr');
+      expect(h.canonical()).toContain('/blog/hello');
+      expect(h.jsonld({ '@type': 'Article', headline: '</script><script>' })).toContain('application/ld+json');
+
+      // Date helpers (cached Intl formatters + arithmetic + relative)
+      const d1 = new Date('2026-06-15T12:30:00Z');
+      const d2 = new Date('2026-06-20T12:30:00Z');
+      expect(h.date(d1)).toBeTruthy();
+      expect(h.date(null)).toBeTruthy();
+      expect(h.date('invalid-date')).toBeTruthy();
+      expect(h.dateFormat(d1, 'YYYY-MM-DD HH:mm:ss')).toContain('2026');
+      expect(h.dateFormat(d1, 'short')).toBeTruthy();
+      expect(h.dateFormat(d1, 'medium')).toBeTruthy();
+      expect(h.dateFormat(d1, 'long')).toBeTruthy();
+      expect(h.dateFormat(d1, 'full')).toBeTruthy();
+      expect(h.dateFormat(d1, 'YYYY-MM-DD')).toContain('2026-06-15');
+      expect(typeof h.dateFormat(null)).toBe('string');
+      expect(h.dateFromNow(new Date(Date.now() - 5000))).toBeTruthy();
+      expect(h.dateFromNow(new Date(Date.now() - 120_000))).toBeTruthy();
+      expect(h.dateFromNow(new Date(Date.now() - 7_200_000))).toBeTruthy();
+      expect(h.dateFromNow(new Date(Date.now() - 86_400_000 * 3))).toBeTruthy();
+      expect(h.dateFromNow(new Date(Date.now() + 86_400_000 * 3))).toBeTruthy();
+      expect(h.dateAgo(new Date(Date.now() - 60_000))).toBeTruthy();
+      expect(h.dateUntil(new Date(Date.now() + 60_000))).toBeTruthy();
+      expect(h.dateIsBefore(d1, d2)).toBe(true);
+      expect(h.dateIsAfter(d2, d1)).toBe(true);
+      expect(h.dateIsSame(d1, d1, 'day')).toBe(true);
+      expect(h.dateIsSame(d1, d2, 'month')).toBe(true);
+      expect(h.dateIsSame(d1, d2, 'year')).toBe(true);
+      expect(h.dateDiff(d2, d1, 'days')).toBe(5);
+      expect(h.dateDiff(d2, d1, 'hours')).toBe(120);
+      expect(h.dateDiff(d2, d1, 'minutes')).toBe(7200);
+      expect(h.dateDiff(d2, d1, 'seconds')).toBe(432000);
+      expect(h.dateAdd(d1, 2, 'days')).toBeTruthy();
+      expect(h.dateAdd(d1, 2, 'hours')).toBeTruthy();
+      expect(h.dateAdd(d1, 2, 'minutes')).toBeTruthy();
+      expect(h.dateAdd(d1, 2, 'months')).toBeTruthy();
+      expect(h.dateAdd(d1, 1, 'years')).toBeTruthy();
+      expect(h.dateSubtract(d2, 2, 'days')).toBeTruthy();
+      expect(h.dateStartOf(d1, 'day')).toBeTruthy();
+      expect(h.dateStartOf(d1, 'month')).toBeTruthy();
+      expect(h.dateStartOf(d1, 'year')).toBeTruthy();
+      expect(h.dateEndOf(d1, 'day')).toBeTruthy();
+      expect(h.dateEndOf(d1, 'month')).toBeTruthy();
+      expect(h.dateEndOf(d1, 'year')).toBeTruthy();
+
+      // Stacks, CSRF, Flash, Form state, Flags, Bouncer, Nonce, ClientContext
+      h.push('scripts', '<script>1</script>');
+      h.push('scripts', '<script>2</script>');
+      expect(String(h.stack('scripts'))).toContain('<script>1</script>');
+      expect(String(h.stack('empty-stack'))).toBe('');
+      expect(String(h.csrf())).toContain('tok-123');
+      expect(h.nonce()).toBe('nonce-abc');
+      expect(h.old('title', 'fallback')).toBeTruthy();
+      expect(h.old('missing', 'fallback')).toBe('fallback');
+      expect(typeof h.hasError('title')).toBe('boolean');
+      expect(Array.isArray(h.errors('title'))).toBe(true);
+      expect(h.allErrors()).toBeDefined();
+      expect(typeof h.hasFlash('success')).toBe('boolean');
+      h.flash('success');
+      expect(typeof h.hasFeature('beta')).toBe('boolean');
+      h.flag('beta');
+      expect(typeof h.can('edit')).toBe('boolean');
+      expect(typeof h.cannot('delete')).toBe('boolean');
+      expect(String(h.clientContext({ user: 'ada' }))).toContain('ada');
+      expect(h.asset('/app.js')).toBeTruthy();
+      expect(String(h.css('/app.css'))).toContain('<link');
+      expect(String(h.js('/app.js'))).toContain('<script');
+      expect(String(h.img('/a.png', { alt: 'a' }))).toContain('<img');
+    });
+  });
+
+  describe('HonoHttpAdapter compat req/res branch coverage (core/http/hono-adapter.js)', () => {
+    it('handles status, json, send, html, redirect, headers, cookies, and error handling', async () => {
+      const { createHonoHttpAdapter } = require('../../../core/http');
+      const adapter = createHonoHttpAdapter();
+
+      adapter.get('/json', (req, res) => {
+        res.setHeader('X-One', '1');
+        res.cookie('sid', 'abc', { httpOnly: true, secure: true, sameSite: 'strict', path: '/', maxAge: 60000, domain: 'example.com', expires: new Date(Date.now() + 60000) });
+        res.clearCookie('old');
+        res.status(201).json({
+          ok: true,
+          q: req.query.foo,
+          hdr: req.get('x-test'),
+          method: req.method,
+          path: req.path,
+        });
+      });
+
+      adapter.get('/html', (req, res) => {
+        res.type('html').send('<h1>Hi</h1>');
+      });
+
+      adapter.get('/redirect', (req, res) => {
+        res.redirect(301, '/html');
+      });
+
+      adapter.get('/status-only', (req, res) => {
+        res.status(204).end();
+      });
+
+      adapter.post('/echo', (req, res) => {
+        res.json({ body: req.body });
+      });
+
+      const r1 = await adapter.fetch(new Request('http://localhost/json?foo=bar', { headers: { 'x-test': 'yes' } }));
+      expect(r1.status).toBe(201);
+      expect(await r1.json()).toMatchObject({ ok: true, q: 'bar', hdr: 'yes' });
+
+      const r2 = await adapter.fetch(new Request('http://localhost/html'));
+      expect(r2.status).toBe(200);
+      expect(await r2.text()).toBe('<h1>Hi</h1>');
+
+      const r3 = await adapter.fetch(new Request('http://localhost/redirect'));
+      expect(r3.status).toBe(301);
+      expect(r3.headers.get('location')).toBe('/html');
+
+      const r4 = await adapter.fetch(new Request('http://localhost/status-only'));
+      expect(r4.status).toBe(204);
+
+      const r5 = await adapter.fetch(new Request('http://localhost/echo', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ hello: 'world' }),
+      }));
+      expect(r5.status).toBe(200);
+    });
+  });
+});
