@@ -23,6 +23,7 @@ function createQueueServices(options = {}) {
 
   return {
     'queue.stats': {
+      auth: 'admin',
       schema: z.object({}).optional(),
       async handler() {
         return queueManager.getStats();
@@ -30,6 +31,7 @@ function createQueueServices(options = {}) {
     },
 
     'queue.list': {
+      auth: 'admin',
       schema: z.object({
         status: z.string().optional(),
         name: z.string().optional(),
@@ -45,6 +47,7 @@ function createQueueServices(options = {}) {
     },
 
     'queue.get': {
+      auth: 'admin',
       schema: z.object({
         id: z.union([z.string(), z.number()]),
       }),
@@ -54,6 +57,7 @@ function createQueueServices(options = {}) {
     },
 
     'queue.retry': {
+      auth: 'admin',
       schema: z.object({
         id: z.union([z.string(), z.number()]),
         delayMs: z.number().optional(),
@@ -65,6 +69,7 @@ function createQueueServices(options = {}) {
     },
 
     'queue.bulk-retry': {
+      auth: 'admin',
       schema: z.object({
         ids: z.array(z.union([z.string(), z.number()])),
         delayMs: z.number().optional(),
@@ -108,6 +113,7 @@ function createQueueServices(options = {}) {
     },
 
     'queue.dispatch': {
+      auth: 'admin',
       schema: z.object({
         name: z.string().min(1, 'Job name is required'),
         data: z.any().optional(),

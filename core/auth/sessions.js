@@ -426,6 +426,31 @@ function createKvSessionTracker(kv, options = {}) {
     }
   };
 
+  const kvListAll = async (listPrefix) => {
+    if (typeof kv.list !== 'function') return [];
+    const allKeys = [];
+    let cursor;
+    const seenCursors = new Set();
+
+    while (true) {
+      const listOpts = cursor !== undefined ? { prefix: listPrefix, cursor } : { prefix: listPrefix };
+      const listRes = await kv.list(listOpts);
+      if (listRes && Array.isArray(listRes.keys)) {
+        allKeys.push(...listRes.keys);
+      }
+      if (!listRes || listRes.list_complete === true || !listRes.cursor) {
+        break;
+      }
+      if (seenCursors.has(listRes.cursor)) {
+        break;
+      }
+      seenCursors.add(listRes.cursor);
+      cursor = listRes.cursor;
+    }
+
+    return allKeys;
+  };
+
   return {
     track: async (sessionId, userId, metadata = {}) => {
       if (!sessionId || !userId) return null;
@@ -484,8 +509,7 @@ function createKvSessionTracker(kv, options = {}) {
     list: async (userId, currentSessionId = null) => {
       if (!userId) return [];
       if (typeof kv.list !== 'function') return [];
-      const listRes = await kv.list({ prefix });
-      const keys = listRes.keys || [];
+      const keys = await kvListAll(prefix);
       const items = await Promise.all(
         keys.map((k) => kvGet(k.name).catch(() => null))
       );
@@ -508,8 +532,7 @@ function createKvSessionTracker(kv, options = {}) {
      */
     listUserSessions: async (userId) => {
       if (!userId || typeof kv.list !== 'function') return [];
-      const listRes = await kv.list({ prefix });
-      const keys = listRes.keys || [];
+      const keys = await kvListAll(prefix);
       const items = await Promise.all(
         keys.map((k) => kvGet(k.name).catch(() => null))
       );
@@ -563,8 +586,7 @@ function createKvSessionTracker(kv, options = {}) {
      */
     revokeOthers: async (userId, currentSessionId) => {
       if (!userId || typeof kv.list !== 'function') return 0;
-      const listRes = await kv.list({ prefix });
-      const keys = listRes.keys || [];
+      const keys = await kvListAll(prefix);
       const items = await Promise.all(
         keys.map((k) => kvGet(k.name).then((item) => ({ key: k.name, item })).catch(() => null))
       );
@@ -587,8 +609,7 @@ function createKvSessionTracker(kv, options = {}) {
      */
     revokeAll: async (userId) => {
       if (!userId || typeof kv.list !== 'function') return 0;
-      const listRes = await kv.list({ prefix });
-      const keys = listRes.keys || [];
+      const keys = await kvListAll(prefix);
       const items = await Promise.all(
         keys.map((k) => kvGet(k.name).then((item) => ({ key: k.name, item })).catch(() => null))
       );

@@ -119,8 +119,27 @@ class EventDispatcher extends EventEmitter {
       this.exactListeners.get(event).push(listenerRecord);
     }
 
-    // Return unsubscribe function
-    return () => this.off(event, handler);
+    // Return unsubscribe function bound to this specific listener id
+    return () => this._removeById(event, id);
+  }
+
+  /**
+   * Remove a specific listener registration by its unique id
+   * @private
+   * @param {string} event
+   * @param {number} id
+   */
+  _removeById(event, id) {
+    if (event.includes('*') || event.includes('?')) {
+      this.wildcardListeners = this.wildcardListeners.filter((l) => l.id !== id);
+    } else if (this.exactListeners.has(event)) {
+      const list = this.exactListeners.get(event).filter((l) => l.id !== id);
+      if (list.length === 0) {
+        this.exactListeners.delete(event);
+      } else {
+        this.exactListeners.set(event, list);
+      }
+    }
   }
 
   /**
@@ -135,22 +154,31 @@ class EventDispatcher extends EventEmitter {
   }
 
   /**
-   * Remove an event listener
+   * Remove an event listener by handler function or numeric listener id
    * @param {string} event
-   * @param {Function} handler
+   * @param {Function|number} handlerOrId
    * @returns {this}
    */
-  off(event, handler) {
-    if (typeof event !== 'string' || typeof handler !== 'function') {
+  off(event, handlerOrId) {
+    if (typeof event !== 'string') {
+      return this;
+    }
+
+    if (typeof handlerOrId === 'number') {
+      this._removeById(event, handlerOrId);
+      return this;
+    }
+
+    if (typeof handlerOrId !== 'function') {
       return this;
     }
 
     if (event.includes('*') || event.includes('?')) {
       this.wildcardListeners = this.wildcardListeners.filter(
-        (l) => !(l.pattern === event && l.handler === handler)
+        (l) => !(l.pattern === event && l.handler === handlerOrId)
       );
     } else if (this.exactListeners.has(event)) {
-      const list = this.exactListeners.get(event).filter((l) => l.handler !== handler);
+      const list = this.exactListeners.get(event).filter((l) => l.handler !== handlerOrId);
       if (list.length === 0) {
         this.exactListeners.delete(event);
       } else {
@@ -334,6 +362,18 @@ class EventDispatcher extends EventEmitter {
   }
 
   /**
+   * Route listener errors to explicit 'error' listeners or logger without crashing
+   * @private
+   */
+  _handleListenerError(event, err) {
+    if (event !== 'error' && (this.exactListeners.get('error')?.length || 0) > 0) {
+      this.emit('error', err);
+    } else if (this.logger && typeof this.logger.error === 'function') {
+      this.logger.error(`[EventDispatcher] Error in listener for event "${event}":`, err);
+    }
+  }
+
+  /**
    * Synchronous / fire-and-forget emit
    * @param {string|Object} eventOrInstance - Event name or Event class instance
    * @param {any} [data] - Event payload
@@ -357,18 +397,16 @@ class EventDispatcher extends EventEmitter {
 
     for (const listener of listeners) {
       try {
-        if (listener.isAny) {
-          listener.handler(event, payload, meta);
-        } else {
-          listener.handler(payload, meta);
+        const res = listener.isAny
+          ? listener.handler(event, payload, meta)
+          : listener.handler(payload, meta);
+        if (res && typeof res.then === 'function') {
+          res.catch((err) => {
+            this._handleListenerError(event, err);
+          });
         }
       } catch (err) {
-        // Emit error on dispatcher only if event is not already 'error' and an explicit 'error' listener exists
-        if (event !== 'error' && (this.exactListeners.get('error')?.length || 0) > 0) {
-          this.emit('error', err);
-        } else if (this.logger && typeof this.logger.error === 'function') {
-          this.logger.error(`[EventDispatcher] Error in listener for event "${event}":`, err);
-        }
+        this._handleListenerError(event, err);
       }
     }
 
@@ -628,7 +666,7 @@ class EventDispatcher extends EventEmitter {
       }
       const dispatchPromise = this.queue.dispatch(jobName, data, queueOptions);
       if (dispatchPromise && typeof dispatchPromise.catch === 'function') {
-        dispatchPromise.catch((dispatchErr) => {
+        return dispatchPromise.catch((dispatchErr) => {
           if (this.listenerCount('error') > 0) {
             this.emit('error', dispatchErr);
           } else if (this.logger && typeof this.logger.error === 'function') {
@@ -641,8 +679,10 @@ class EventDispatcher extends EventEmitter {
   }
 
   /**
-   * Bridge Django-style ORM lifecycle events (ModelEvents) into application dispatcher
-   * Emits 'model:created', 'model:updated', 'model:deleted'
+   * Bridge Django-style ORM lifecycle events (ModelEvents) into application dispatcher.
+   * Emits 'model:created', 'model:updated', 'model:deleted'.
+   * When invoked inside an ambient DB transaction, emission is deferred via onTransactionCommit()
+   * so rolled-back mutations never emit phantom domain events.
    * @param {import('../orm/events').ModelEventsClass} [modelEvents]
    * @returns {Function} Detach function
    */
@@ -651,18 +691,34 @@ class EventDispatcher extends EventEmitter {
       return () => {};
     }
 
+    let onTransactionCommit = null;
+    try {
+      onTransactionCommit = require('../orm/transaction').onTransactionCommit;
+    } catch (_) {
+      onTransactionCommit = null;
+    }
+
+    const emitOrDefer = (eventName, modelEventName, record, ctx) => {
+      const dispatch = () => {
+        this.emit(eventName, record, { sender: ctx.model, trx: ctx.trx });
+        this.emit(modelEventName, record, { sender: ctx.model, trx: ctx.trx });
+      };
+      if (typeof onTransactionCommit === 'function') {
+        onTransactionCommit(dispatch);
+      } else {
+        dispatch();
+      }
+    };
+
     const unsubs = [
       modelEvents.on('*.afterCreate', (record, ctx) => {
-        this.emit('model:created', record, { sender: ctx.model, trx: ctx.trx });
-        this.emit(`${ctx.model.toLowerCase()}:created`, record, { sender: ctx.model, trx: ctx.trx });
+        emitOrDefer('model:created', `${ctx.model.toLowerCase()}:created`, record, ctx);
       }),
       modelEvents.on('*.afterUpdate', (record, ctx) => {
-        this.emit('model:updated', record, { sender: ctx.model, trx: ctx.trx });
-        this.emit(`${ctx.model.toLowerCase()}:updated`, record, { sender: ctx.model, trx: ctx.trx });
+        emitOrDefer('model:updated', `${ctx.model.toLowerCase()}:updated`, record, ctx);
       }),
       modelEvents.on('*.afterDelete', (record, ctx) => {
-        this.emit('model:deleted', record, { sender: ctx.model, trx: ctx.trx });
-        this.emit(`${ctx.model.toLowerCase()}:deleted`, record, { sender: ctx.model, trx: ctx.trx });
+        emitOrDefer('model:deleted', `${ctx.model.toLowerCase()}:deleted`, record, ctx);
       }),
     ];
 

@@ -16,6 +16,52 @@ function getExpress() {
 }
 const { normalizeLimits } = require('./normalize');
 
+const MAX_PATH_REGEX_CACHE = 500;
+const _paramPathRegexCache = new Map();
+
+/**
+ * Escapes RegExp metacharacters in a literal path segment.
+ * @param {string} segment
+ * @returns {string}
+ */
+function escapeRegExpSegment(segment) {
+  return segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Compiles and caches an Express-style parameterized path pattern (e.g. /api/users/:id/upload)
+ * with regex metacharacters safely escaped.
+ *
+ * @param {string} pattern
+ * @returns {RegExp|null}
+ */
+function compileParamPathRegex(pattern) {
+  if (_paramPathRegexCache.has(pattern)) {
+    return _paramPathRegexCache.get(pattern);
+  }
+
+  const segments = pattern.split('/').map((seg) => {
+    if (seg.startsWith(':') && seg.length > 1) {
+      return '[^/]+';
+    }
+    return escapeRegExpSegment(seg);
+  });
+
+  let compiled = null;
+  try {
+    compiled = new RegExp(`^${segments.join('/')}$`);
+  } catch {
+    compiled = null;
+  }
+
+  if (_paramPathRegexCache.size >= MAX_PATH_REGEX_CACHE) {
+    const oldestKey = _paramPathRegexCache.keys().next().value;
+    _paramPathRegexCache.delete(oldestKey);
+  }
+  _paramPathRegexCache.set(pattern, compiled);
+  return compiled;
+}
+
 /**
  * Checks if a given URL pathname matches a path pattern (string, glob wildcard, or RegExp).
  *
@@ -55,12 +101,8 @@ function matchesPath(pattern, pathname) {
 
   // Parameterized express pattern: /api/users/:id/upload
   if (pattern.includes(':')) {
-    const regexPattern = '^' + pattern.replace(/\/:[^/]+/g, '/[^/]+') + '$';
-    try {
-      return new RegExp(regexPattern).test(pathname);
-    } catch {
-      return false;
-    }
+    const regex = compileParamPathRegex(pattern);
+    return regex ? regex.test(pathname) : false;
   }
 
   return false;

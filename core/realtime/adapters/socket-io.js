@@ -27,7 +27,18 @@ class SocketIoAdapter {
     this.socket = null;
     this._listeners = new Map();
     this._subscriptions = new Map();
+    this._socketHandlers = [];
     this._isOpen = false;
+    this._pendingConnectReject = null;
+  }
+
+  _detachSocketListener(sock, event, handler) {
+    if (!sock || !event || !handler) return;
+    if (typeof sock.off === 'function') {
+      sock.off(event, handler);
+    } else if (typeof sock.removeListener === 'function') {
+      sock.removeListener(event, handler);
+    }
   }
 
   isConnected() {
@@ -73,27 +84,37 @@ class SocketIoAdapter {
 
     return new Promise((resolve, reject) => {
       let isSettled = false;
+      const settleResolve = () => {
+        if (isSettled) return;
+        isSettled = true;
+        this._pendingConnectReject = null;
+        resolve();
+      };
+      const settleReject = (err) => {
+        if (isSettled) return;
+        isSettled = true;
+        this._pendingConnectReject = null;
+        reject(err);
+      };
+      this._pendingConnectReject = settleReject;
 
       try {
         this.socket = this.ioFactory(url, clientOpts);
       } catch (err) {
-        return reject(err);
+        return settleReject(err);
       }
 
-      this.socket.on('connect', () => {
+      const onConnect = () => {
         this._isOpen = true;
-        if (!isSettled) {
-          isSettled = true;
-          resolve();
-        }
-      });
+        settleResolve();
+      };
 
-      this.socket.on('disconnect', (reason) => {
+      const onDisconnect = (reason) => {
         this._isOpen = false;
         this._emit('disconnected', reason);
-      });
+      };
 
-      this.socket.on('connect_error', (err) => {
+      const onConnectError = (err) => {
         this._isOpen = false;
         const msg = err && err.message ? err.message.toLowerCase() : '';
         if (msg.includes('unauthorized') || msg.includes('forbidden') || msg.includes('auth')) {
@@ -102,11 +123,26 @@ class SocketIoAdapter {
           this._emit('error', err);
         }
 
-        if (!isSettled) {
-          isSettled = true;
-          reject(err);
+        settleReject(err);
+      };
+
+      const onUnscopedMessage = (data) => {
+        if (data && typeof data === 'object' && data.identifier && this._subscriptions.has(data.identifier)) {
+          return;
         }
-      });
+        this._emit('message', data);
+      };
+
+      this._socketHandlers = [
+        { event: 'connect', handler: onConnect },
+        { event: 'disconnect', handler: onDisconnect },
+        { event: 'connect_error', handler: onConnectError },
+        { event: 'message', handler: onUnscopedMessage },
+      ];
+
+      for (const { event, handler } of this._socketHandlers) {
+        this.socket.on(event, handler);
+      }
     });
   }
 
@@ -116,7 +152,11 @@ class SocketIoAdapter {
     }
 
     const subId = Symbol('socketio-sub');
-    this._subscriptions.get(identifier).set(subId, callbacks);
+    const eventHandler = (data) => {
+      callbacks.received?.(data);
+    };
+
+    this._subscriptions.get(identifier).set(subId, { callbacks, eventHandler });
 
     if (this.isConnected()) {
       this.socket.emit('subscribe', { identifier, params }, (response) => {
@@ -127,10 +167,6 @@ class SocketIoAdapter {
         }
       });
     }
-
-    const eventHandler = (data) => {
-      callbacks.received?.(data);
-    };
 
     if (this.socket) {
       this.socket.on(identifier, eventHandler);
@@ -145,11 +181,24 @@ class SocketIoAdapter {
 
   unsubscribe(identifier, params, subId, eventHandler) {
     if (this.socket && eventHandler) {
-      this.socket.off(identifier, eventHandler);
+      this._detachSocketListener(this.socket, identifier, eventHandler);
     }
     if (this._subscriptions.has(identifier)) {
       const subs = this._subscriptions.get(identifier);
-      if (subId) subs.delete(subId);
+      if (subId) {
+        const entry = subs.get(subId);
+        if (entry && entry.eventHandler && entry.eventHandler !== eventHandler && this.socket) {
+          this._detachSocketListener(this.socket, identifier, entry.eventHandler);
+        }
+        subs.delete(subId);
+      } else {
+        for (const entry of subs.values()) {
+          if (entry && entry.eventHandler && this.socket) {
+            this._detachSocketListener(this.socket, identifier, entry.eventHandler);
+          }
+        }
+        subs.clear();
+      }
       if (subs.size === 0 || !subId) {
         this._subscriptions.delete(identifier);
         if (this.socket) {
@@ -179,15 +228,31 @@ class SocketIoAdapter {
       const sock = this.socket;
       this.socket = null;
       try {
-        if (typeof sock.removeAllListeners === 'function') {
-          sock.removeAllListeners('disconnect');
-        } else if (typeof sock.off === 'function') {
-          sock.off('disconnect');
+        for (const { event, handler } of this._socketHandlers) {
+          this._detachSocketListener(sock, event, handler);
         }
+        this._socketHandlers = [];
+
+        for (const [identifier, subs] of this._subscriptions.entries()) {
+          for (const entry of subs.values()) {
+            if (entry && entry.eventHandler) {
+              this._detachSocketListener(sock, identifier, entry.eventHandler);
+            }
+          }
+        }
+        this._subscriptions.clear();
+
         sock.disconnect();
       } catch (e) {
         // Disconnected
       }
+    } else {
+      this._socketHandlers = [];
+    }
+    if (this._pendingConnectReject) {
+      const rejectPending = this._pendingConnectReject;
+      this._pendingConnectReject = null;
+      rejectPending(new Error('Socket.IO disconnected while connecting'));
     }
   }
 

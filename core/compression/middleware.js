@@ -90,6 +90,7 @@ function createCompressionMiddleware(options = {}) {
     let shouldCompress = false;
     let headersFlushed = false;
     let pendingWriteHead = null;
+    let downstreamPaused = false;
 
     // Prevent Content-Length header mismatch once compression starts
     res.setHeader = function(field, val) {
@@ -191,17 +192,19 @@ function createCompressionMiddleware(options = {}) {
 
       compressStream.on('data', (chunk) => {
         if (_write.call(res, chunk) === false) {
+          downstreamPaused = true;
           compressStream.pause();
-          res.once('drain', () => compressStream.resume());
+          res.once('drain', () => {
+            downstreamPaused = false;
+            if (compressStream && !compressStream.destroyed) {
+              compressStream.resume();
+            }
+          });
         }
       });
 
       compressStream.on('end', () => {
         _end.call(res);
-      });
-
-      compressStream.on('drain', () => {
-        res.emit('drain');
       });
 
       compressStream.on('error', () => {
@@ -300,7 +303,8 @@ function createCompressionMiddleware(options = {}) {
       if (!decided) {
         const ct = String(res.getHeader('Content-Type') || '').toLowerCase();
         const isStreamingContent = ct.includes('text/event-stream') || ct.includes('application/x-ndjson');
-        if (isStreamingContent || res.statusCode === 204 || res.statusCode === 304) {
+        const optedOut = Boolean(res._noCompression || res.locals?.compress === false || res.shouldCompress === false);
+        if (optedOut || isStreamingContent || res.statusCode === 204 || res.statusCode === 304) {
           decided = true;
           shouldCompress = false;
           flushHeaders(false);
@@ -323,7 +327,8 @@ function createCompressionMiddleware(options = {}) {
       }
 
       if (shouldCompress && compressStream) {
-        return compressStream.write(buf, callback);
+        compressStream.write(buf, callback);
+        return !downstreamPaused;
       } else {
         return _write.call(res, chunk, encoding, callback);
       }

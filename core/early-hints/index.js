@@ -166,8 +166,35 @@ function formatLinkHeader(links) {
 }
 
 /**
+ * Detects HTTP/1.0 (or older) clients where informational 1xx responses like 103 Early Hints
+ * are forbidden by RFC 8297 / RFC 9110.
+ *
+ * @param {import('http').IncomingMessage|Object} req
+ * @returns {boolean}
+ */
+function isHttp10OrOlder(req) {
+  if (!req || typeof req !== 'object') return false;
+  if (typeof req.httpVersionMajor === 'number') {
+    if (req.httpVersionMajor < 1) return true;
+    if (req.httpVersionMajor === 1 && typeof req.httpVersionMinor === 'number' && req.httpVersionMinor < 1) {
+      return true;
+    }
+    return false;
+  }
+  if (typeof req.httpVersion === 'string') {
+    const parts = req.httpVersion.split('.');
+    const maj = Number(parts[0]);
+    const min = Number(parts[1]);
+    if (Number.isFinite(maj) && (maj < 1 || (maj === 1 && Number.isFinite(min) && min < 1))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Safely sends HTTP 103 Early Hints before the final response is generated.
- * Handles Node.js runtime variations, headersSent state, and socket closure gracefully.
+ * Handles Node.js runtime variations, HTTP/1.0 clients, headersSent state, and socket closure gracefully.
  *
  * @param {import('http').ServerResponse} res - Node HTTP ServerResponse
  * @param {string|Object|Array<string|Object>} hints - Links or hints map
@@ -178,6 +205,11 @@ function sendEarlyHints(res, hints, callback) {
   const cb = typeof callback === 'function' ? callback : null;
 
   if (!res || typeof res.writeEarlyHints !== 'function') {
+    if (cb) process.nextTick(cb);
+    return false;
+  }
+
+  if (isHttp10OrOlder(res.req)) {
     if (cb) process.nextTick(cb);
     return false;
   }
@@ -255,11 +287,15 @@ function createEarlyHintsMiddleware(options = {}) {
     // Attach res.earlyHints helper (available regardless of whether global auto hints are active)
     if (!res.earlyHints) {
       res.earlyHints = function earlyHintsHelper(links, cb) {
+        if (isHttp10OrOlder(req)) {
+          if (typeof cb === 'function') process.nextTick(cb);
+          return false;
+        }
         return sendEarlyHints(res, links, cb);
       };
     }
 
-    if (enabled && defaultLinks && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (enabled && defaultLinks && !isHttp10OrOlder(req) && (req.method === 'GET' || req.method === 'HEAD')) {
       try {
         const linksToSend = typeof defaultLinks === 'function' ? defaultLinks(req) : defaultLinks;
         if (linksToSend) {

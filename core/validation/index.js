@@ -55,29 +55,43 @@ if (z.ZodError && z.ZodError.prototype && !Object.getOwnPropertyDescriptor(z.Zod
   });
 }
 
+const MAX_DEPTH = 64;
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
- * Check if an object contains dangerous prototype pollution keys
+ * Check if an object contains dangerous prototype pollution keys.
+ * Guarded by MAX_DEPTH and WeakSet cycle detection to prevent stack overflow.
  * @param {*} obj
+ * @param {number} [depth=0]
+ * @param {WeakSet<object>} [seen]
  * @returns {boolean}
  */
-function hasDangerousKeys(obj) {
+function hasDangerousKeys(obj, depth = 0, seen = new WeakSet()) {
   if (obj === null || typeof obj !== 'object') {
     return false;
   }
+  if (depth >= MAX_DEPTH) {
+    return false;
+  }
+  if (seen.has(obj)) {
+    return false;
+  }
+  seen.add(obj);
+
   if (Array.isArray(obj)) {
     const len = obj.length;
     for (let i = 0; i < len; i++) {
-      if (hasDangerousKeys(obj[i])) return true;
+      if (hasDangerousKeys(obj[i], depth + 1, seen)) return true;
     }
     return false;
   }
   for (const key in obj) {
     if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+    if (DANGEROUS_KEYS.has(key)) {
       return true;
     }
     const val = obj[key];
-    if (val !== null && typeof val === 'object' && hasDangerousKeys(val)) {
+    if (val !== null && typeof val === 'object' && hasDangerousKeys(val, depth + 1, seen)) {
       return true;
     }
   }
@@ -85,7 +99,47 @@ function hasDangerousKeys(obj) {
 }
 
 /**
- * Sanitize input payload against prototype pollution
+ * Internal recursive sanitizer with depth cap and cycle tracking.
+ * @param {*} input
+ * @param {number} depth
+ * @param {WeakMap<object, *>} seen
+ * @returns {*}
+ */
+function _sanitizeRecursive(input, depth, seen) {
+  if (input === null || typeof input !== 'object') {
+    return input;
+  }
+  if (input instanceof Date || input instanceof RegExp || Buffer.isBuffer(input)) {
+    return input;
+  }
+  if (depth >= MAX_DEPTH) {
+    return Array.isArray(input) ? [] : {};
+  }
+  if (seen.has(input)) {
+    return seen.get(input);
+  }
+  if (Array.isArray(input)) {
+    const cleanArr = new Array(input.length);
+    seen.set(input, cleanArr);
+    for (let i = 0; i < input.length; i++) {
+      cleanArr[i] = _sanitizeRecursive(input[i], depth + 1, seen);
+    }
+    return cleanArr;
+  }
+  const clean = {};
+  seen.set(input, clean);
+  for (const key of Object.keys(input)) {
+    if (DANGEROUS_KEYS.has(key)) {
+      continue;
+    }
+    clean[key] = _sanitizeRecursive(input[key], depth + 1, seen);
+  }
+  return clean;
+}
+
+/**
+ * Sanitize input payload against prototype pollution.
+ * Guarded by MAX_DEPTH and cycle detection so deeply nested or circular payloads cannot stack-overflow.
  * @param {*} input
  * @returns {*} Sanitized input
  */
@@ -96,17 +150,7 @@ function sanitizeInput(input) {
   if (!hasDangerousKeys(input)) {
     return input;
   }
-  if (Array.isArray(input)) {
-    return input.map(item => sanitizeInput(item));
-  }
-  const clean = {};
-  for (const key of Object.keys(input)) {
-    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
-      continue;
-    }
-    clean[key] = sanitizeInput(input[key]);
-  }
-  return clean;
+  return _sanitizeRecursive(input, 0, new WeakMap());
 }
 
 const validation = {
@@ -114,6 +158,7 @@ const validation = {
   extendZ,
   generateNanoid,
   zodNanoid,
+  MAX_DEPTH,
   hasDangerousKeys,
   sanitizeInput,
 };

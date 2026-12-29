@@ -7,21 +7,34 @@
 
 'use strict';
 
-const { createEventLoopMonitor } = require('../health/probes');
+const { acquireEventLoopMonitor } = require('../health/probes');
 
 let globalEventLoopMonitor = null;
 function getEventLoopMonitor() {
   if (!globalEventLoopMonitor) {
-    globalEventLoopMonitor = createEventLoopMonitor();
+    globalEventLoopMonitor = acquireEventLoopMonitor();
   }
   return globalEventLoopMonitor;
 }
 
 /**
+ * Releases the shared event loop monitor handle held by the standalone system metrics collector.
+ */
+function disposeCollectors() {
+  if (globalEventLoopMonitor) {
+    try {
+      globalEventLoopMonitor.destroy();
+    } catch (_) {}
+    globalEventLoopMonitor = null;
+  }
+}
+
+/**
  * Collect Node.js process and system health metrics
  * @param {import('./registry').MetricsRegistry} registry
+ * @param {Object} [eventLoopMonitor] - Optional lifecycle-managed event loop monitor handle
  */
-function collectSystemMetrics(registry) {
+function collectSystemMetrics(registry, eventLoopMonitor) {
   // 1. Process Uptime
   registry.gauge('process_uptime_seconds', 'The uptime of the process in seconds')
     .set(process.uptime());
@@ -47,7 +60,7 @@ function collectSystemMetrics(registry) {
   }
 
   // 4. Event Loop Lag
-  const monitor = getEventLoopMonitor();
+  const monitor = eventLoopMonitor !== undefined ? eventLoopMonitor : getEventLoopMonitor();
   if (monitor && typeof monitor.getStats === 'function') {
     const stats = monitor.getStats();
     const lagGauge = registry.gauge('nodejs_eventloop_lag_seconds', 'Event loop lag in seconds');
@@ -125,4 +138,5 @@ module.exports = {
   collectDatabaseMetrics,
   collectCacheMetrics,
   collectResilienceMetrics,
+  disposeCollectors,
 };

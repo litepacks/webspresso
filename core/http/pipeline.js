@@ -36,6 +36,52 @@ const {
   resolvePendingSsrFragments,
 } = require('../client/server-fragments');
 
+const MAX_TEMPLATE_EXISTS_CACHE = 2000;
+const _njkTemplateExistsCache = new Map();
+
+/**
+ * Checks whether a companion Nunjucks template exists without blocking the event loop.
+ * Uses a bounded in-memory cache in non-dev mode.
+ *
+ * @param {string} candidatePath
+ * @param {boolean} isDev
+ * @param {Object} [descriptor]
+ * @returns {Promise<boolean>}
+ */
+async function checkNjkTemplateExists(candidatePath, isDev, descriptor) {
+  if (!candidatePath) return false;
+
+  if (!isDev) {
+    if (descriptor && typeof descriptor._hasNjkTemplate === 'boolean') {
+      return descriptor._hasNjkTemplate;
+    }
+    if (_njkTemplateExistsCache.has(candidatePath)) {
+      const cached = _njkTemplateExistsCache.get(candidatePath);
+      if (descriptor) descriptor._hasNjkTemplate = cached;
+      return cached;
+    }
+  }
+
+  let exists = false;
+  try {
+    await fs.promises.access(candidatePath, fs.constants.F_OK);
+    exists = true;
+  } catch (_) {
+    exists = false;
+  }
+
+  if (!isDev) {
+    if (_njkTemplateExistsCache.size >= MAX_TEMPLATE_EXISTS_CACHE) {
+      const oldestKey = _njkTemplateExistsCache.keys().next().value;
+      _njkTemplateExistsCache.delete(oldestKey);
+    }
+    _njkTemplateExistsCache.set(candidatePath, exists);
+    if (descriptor) descriptor._hasNjkTemplate = exists;
+  }
+
+  return exists;
+}
+
 /**
  * Validates request input against compiled schema
  * @param {Object} req - Request object
@@ -90,22 +136,34 @@ async function runMiddlewares(middlewares, req, res) {
   for (const mw of middlewares) {
     if (typeof mw !== 'function') continue;
 
-    // Fast-path: if response already finished/flushed, stop executing chain
-    if (res && (res.headersSent || res.writableEnded || res.finished)) return;
+    // Fast-path: if response already finished/flushed/destroyed, stop executing chain
+    if (res && (res.headersSent || res.writableEnded || res.finished || res.destroyed)) return;
 
+    let closedEarly = false;
     await new Promise((resolve, reject) => {
       let settled = false;
       const prevEnd = typeof res?.end === 'function' ? res.end : null;
+      const onClose = () => {
+        closedEarly = true;
+        done();
+      };
 
       const done = (err) => {
         if (settled) return;
         settled = true;
+        if (res && typeof res.removeListener === 'function') {
+          res.removeListener('close', onClose);
+        }
         if (res && prevEnd && res.end !== prevEnd) {
           res.end = prevEnd;
         }
         if (err) reject(err);
         else resolve();
       };
+
+      if (res && typeof res.once === 'function') {
+        res.once('close', onClose);
+      }
 
       if (prevEnd) {
         res.end = function (...args) {
@@ -125,7 +183,7 @@ async function runMiddlewares(middlewares, req, res) {
           ret.then(
             () => {
               // Auto-advance for 2-arg async middlewares or when response was sent
-              if (mw.length < 3 || (res && (res.headersSent || res.writableEnded || res.finished))) {
+              if (mw.length < 3 || (res && (res.headersSent || res.writableEnded || res.finished || res.destroyed))) {
                 done();
               }
             },
@@ -134,7 +192,7 @@ async function runMiddlewares(middlewares, req, res) {
               done(asyncErr);
             }
           );
-        } else if (mw.length < 3 || (res && (res.headersSent || res.writableEnded || res.finished))) {
+        } else if (mw.length < 3 || (res && (res.headersSent || res.writableEnded || res.finished || res.destroyed))) {
           done();
         }
       } catch (syncErr) {
@@ -142,7 +200,7 @@ async function runMiddlewares(middlewares, req, res) {
       }
     });
 
-    if (res && (res.headersSent || res.writableEnded || res.finished)) return;
+    if (closedEarly || (res && (res.headersSent || res.writableEnded || res.finished || res.destroyed))) return;
   }
 }
 
@@ -242,6 +300,32 @@ async function executeApiPipeline(params) {
       req.service.invalidateTags = req.service.invalidateByTags;
     }
 
+    // 2. Run cascading (_middleware.js) & route middlewares BEFORE field/schema validation (auth & rate-limit guards first)
+    const pagesDir = context.pagesDir || appOptions.pagesDir || 'pages';
+    const routeDir = descriptor._routeDir !== undefined
+      ? descriptor._routeDir
+      : (descriptor._routeDir = descriptor.file ? path.dirname(descriptor.file) : '');
+
+    if (descriptor.file && pagesDir) {
+      let cascadingMw = [];
+      const absPagesDir = path.resolve(pagesDir);
+      const relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
+      if (relFile && !relFile.startsWith('..') && !path.isAbsolute(relFile)) {
+        cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
+      }
+
+      if (cascadingMw.length > 0) {
+        await runMiddlewares(cascadingMw, req, res);
+        if (res && (res.headersSent || res.writableEnded || res.finished || res.destroyed)) return;
+      }
+    }
+
+    if (middlewares.length > 0) {
+      await runMiddlewares(middlewares, req, res);
+      if (res && (res.headersSent || res.writableEnded || res.finished || res.destroyed)) return;
+    }
+
+    // 2.1 Post-auth field validation header check (never probe validation before auth middlewares run)
     const rawValidateHeader = req && req.headers ? req.headers['x-webspresso-validate-fields'] : null;
     const hasValidateHeader = Boolean(rawValidateHeader && String(rawValidateHeader).trim());
     if (hasValidateHeader && !(apiDef && apiDef.validateFields)) {
@@ -267,31 +351,6 @@ async function executeApiPipeline(params) {
         ? requestedValidateFields.filter((f) => apiDef.validateFields.includes(f))
         : requestedValidateFields;
     const fieldValidationErrors = {};
-
-    // 2. Run cascading (_middleware.js) & route middlewares BEFORE schema validation (auth & rate-limit guards first)
-    const pagesDir = context.pagesDir || appOptions.pagesDir || 'pages';
-    const routeDir = descriptor._routeDir !== undefined
-      ? descriptor._routeDir
-      : (descriptor._routeDir = descriptor.file ? path.dirname(descriptor.file) : '');
-
-    if (descriptor.file && pagesDir) {
-      let cascadingMw = [];
-      const absPagesDir = path.resolve(pagesDir);
-      const relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
-      if (relFile && !relFile.startsWith('..') && !path.isAbsolute(relFile)) {
-        cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
-      }
-
-      if (cascadingMw.length > 0) {
-        await runMiddlewares(cascadingMw, req, res);
-        if (res && (res.headersSent || res.writableEnded || res.finished)) return;
-      }
-    }
-
-    if (middlewares.length > 0) {
-      await runMiddlewares(middlewares, req, res);
-      if (res && (res.headersSent || res.writableEnded || res.finished)) return;
-    }
 
     // 2.2 Schema validation
 
@@ -734,10 +793,10 @@ async function executePagePipeline(params) {
         headData = (await pageDef.meta(req, { ...pageCtx, data: loadedData })) || {};
       }
 
-      // 7. Check for companion Nunjucks template
+      // 7. Check for companion Nunjucks template (non-blocking & cached in non-dev)
       const templateExists = hasNjkTemplate !== undefined && hasNjkTemplate !== null
-        ? hasNjkTemplate
-        : (njkCandidate ? fs.existsSync(njkCandidate) : false);
+        ? Boolean(hasNjkTemplate)
+        : (njkCandidate ? await checkNjkTemplateExists(njkCandidate, isDev, descriptor) : false);
 
       if (templateExists && nunjucks) {
         let pageHead = headData;
@@ -797,19 +856,6 @@ async function executePagePipeline(params) {
           loadedData.__defer
         );
 
-        if (isStreaming && res && !res.headersSent) {
-          const { renderStream } = require('../ssr/stream');
-          const streamDefer = loadedData.defer || loadedData.__defer || pageDef.defer || {};
-          return await renderStream(res, njkCandidate, templateData, {
-            env: nunjucks,
-            defer: streamDefer,
-            status: 200,
-            loadingTemplate: pageDef.loadingTemplate || descriptor.loadingTemplate,
-            layouts: pageDef.layouts || descriptor.layouts,
-            transformHtml: (html) => resolvePendingSsrFragments(html, req),
-          });
-        }
-
         const maybeInjectClientI18n = (html) => {
           if (pageDef && pageDef.clientI18n && typeof pageDef.clientI18n === 'object') {
             const clientMessages = selectClientTranslations(
@@ -826,6 +872,29 @@ async function executePagePipeline(params) {
           }
           return html;
         };
+
+        if (isStreaming && res && !res.headersSent) {
+          const { renderStream } = require('../ssr/stream');
+          const streamDefer = loadedData.defer || loadedData.__defer || pageDef.defer || {};
+          let clientI18nInjected = false;
+          return await renderStream(res, njkCandidate, templateData, {
+            env: nunjucks,
+            defer: streamDefer,
+            status: 200,
+            req,
+            signal: req?.signal,
+            loadingTemplate: pageDef.loadingTemplate || descriptor.loadingTemplate,
+            layouts: pageDef.layouts || descriptor.layouts,
+            transformHtml: async (html) => {
+              let resolved = await resolvePendingSsrFragments(html, req);
+              if (!clientI18nInjected) {
+                clientI18nInjected = true;
+                resolved = maybeInjectClientI18n(resolved);
+              }
+              return resolved;
+            },
+          });
+        }
 
         return new Promise((resolve, reject) => {
           nunjucks.render(njkCandidate, templateData, (err, rawHtml) => {

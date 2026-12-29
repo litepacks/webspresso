@@ -68,6 +68,85 @@ function checkEnvOverride(flagKey, prefix = 'FEATURE_') {
 }
 
 /**
+ * Resolve a variant from definition.variants for a given context.
+ * Returns `{ enabled: false, variant: null, reason: 'zero_variant_weights' }` when all weights are <= 0.
+ * @param {string} flagKey
+ * @param {Array<Object>} variants
+ * @param {Object} ctx
+ * @param {string} [matchReason='variant_match']
+ * @returns {{ enabled: boolean, variant: string|null, reason: string, bucket?: number }}
+ */
+function getVariantWeight(v) {
+  if (typeof v === 'string') return 1;
+  if (v && typeof v === 'object') {
+    if (v.weight === undefined) return 1;
+    return Math.max(0, Number(v.weight) || 0);
+  }
+  return 0;
+}
+
+function resolveVariants(flagKey, variants, ctx, matchReason = 'variant_match') {
+  const totalWeight = variants.reduce((acc, v) => acc + getVariantWeight(v), 0);
+  if (totalWeight <= 0) {
+    return {
+      enabled: false,
+      variant: null,
+      reason: 'zero_variant_weights',
+    };
+  }
+
+  const bucket = getBucket(`${flagKey}:variant`, ctx.distinctId);
+  let cumulative = 0;
+  let lastPositiveVariant = null;
+
+  for (const v of variants) {
+    const rawWeight = getVariantWeight(v);
+    if (rawWeight <= 0) continue;
+    const name = typeof v === 'string' ? v : (v.name || v.key || String(v));
+    lastPositiveVariant = name;
+    const weightPercent = (rawWeight / totalWeight) * 100;
+    cumulative += weightPercent;
+    if (bucket < cumulative) {
+      return {
+        enabled: true,
+        variant: name,
+        reason: matchReason,
+        bucket,
+      };
+    }
+  }
+
+  return {
+    enabled: true,
+    variant: lastPositiveVariant,
+    reason: matchReason === 'variant_match' ? 'variant_fallback' : matchReason,
+    bucket,
+  };
+}
+
+/**
+ * Resolve targeted match result, honoring explicit `definition.variant` or `definition.variants`.
+ * @private
+ */
+function resolveTargetedResult(flagKey, definition, ctx, reason) {
+  if (definition.variant !== undefined && definition.variant !== null) {
+    return {
+      enabled: true,
+      variant: definition.variant,
+      reason,
+    };
+  }
+  if (Array.isArray(definition.variants) && definition.variants.length > 0) {
+    return resolveVariants(flagKey, definition.variants, ctx, reason);
+  }
+  return {
+    enabled: true,
+    variant: null,
+    reason,
+  };
+}
+
+/**
  * Evaluates a flag against context
  * @param {string} flagKey
  * @param {Object|boolean} definition
@@ -124,11 +203,7 @@ function evaluateFlag(flagKey, definition, rawContext = {}, options = {}) {
         (u) => String(u) === ctx.distinctId || (ctx.email && String(u).toLowerCase() === ctx.email)
       );
       if (match) {
-        return {
-          enabled: true,
-          variant: definition.variant || null,
-          reason: 'targeted_user',
-        };
+        return resolveTargetedResult(flagKey, definition, ctx, 'targeted_user');
       }
     }
 
@@ -136,11 +211,7 @@ function evaluateFlag(flagKey, definition, rawContext = {}, options = {}) {
     if (Array.isArray(definition.roles) && definition.roles.length > 0) {
       const match = definition.roles.some((r) => ctx.roles.has(r));
       if (match) {
-        return {
-          enabled: true,
-          variant: definition.variant || null,
-          reason: 'targeted_role',
-        };
+        return resolveTargetedResult(flagKey, definition, ctx, 'targeted_role');
       }
     }
 
@@ -148,11 +219,7 @@ function evaluateFlag(flagKey, definition, rawContext = {}, options = {}) {
     if (Array.isArray(definition.emailDomains) && definition.emailDomains.length > 0 && ctx.emailDomain) {
       const match = definition.emailDomains.some((d) => d.toLowerCase().replace(/^@/, '') === ctx.emailDomain);
       if (match) {
-        return {
-          enabled: true,
-          variant: definition.variant || null,
-          reason: 'targeted_email_domain',
-        };
+        return resolveTargetedResult(flagKey, definition, ctx, 'targeted_email_domain');
       }
     }
 
@@ -161,11 +228,7 @@ function evaluateFlag(flagKey, definition, rawContext = {}, options = {}) {
       try {
         const condResult = Boolean(definition.condition(ctx));
         if (condResult) {
-          return {
-            enabled: true,
-            variant: definition.variant || null,
-            reason: 'condition_passed',
-          };
+          return resolveTargetedResult(flagKey, definition, ctx, 'condition_passed');
         }
       } catch (_) {
         // If condition throws, fallback
@@ -201,29 +264,7 @@ function evaluateFlag(flagKey, definition, rawContext = {}, options = {}) {
 
     // 4.6 Multivariate A/B testing variants
     if (Array.isArray(definition.variants) && definition.variants.length > 0) {
-      const bucket = getBucket(`${flagKey}:variant`, ctx.distinctId);
-      let cumulative = 0;
-      let totalWeight = definition.variants.reduce((acc, v) => acc + (Number(v.weight) || 0), 0);
-      if (totalWeight <= 0) totalWeight = 100;
-
-      for (const v of definition.variants) {
-        const weightPercent = ((Number(v.weight) || 0) / totalWeight) * 100;
-        cumulative += weightPercent;
-        if (bucket < cumulative) {
-          return {
-            enabled: true,
-            variant: v.name || v.key || String(v),
-            reason: 'variant_match',
-            bucket,
-          };
-        }
-      }
-      return {
-        enabled: true,
-        variant: definition.variants[0].name || null,
-        reason: 'variant_fallback',
-        bucket,
-      };
+      return resolveVariants(flagKey, definition.variants, ctx, 'variant_match');
     }
 
     // 4.7 Fallback default

@@ -7,11 +7,52 @@
 
 const fs = require('fs');
 const path = require('path');
-const { zodToJsonSchemaCompat, getZodTypeName } = require('../validation/zod-introspect');
+const {
+  zodToJsonSchemaCompat,
+  getZodTypeName,
+  getZodInner,
+  getZodObjectShape,
+  isZodSchema,
+} = require('../validation/zod-introspect');
 const { compileSchema } = require('../compileSchema');
 const { generateOrmOpenApiSchemas } = require('./orm-components');
 
 const OPENAPI_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
+
+const UNWRAPPABLE_PARAM_TYPES = new Set([
+  'ZodOptional',
+  'ZodDefault',
+  'ZodNullable',
+  'ZodEffects',
+  'ZodPipeline',
+  'ZodReadonly',
+  'ZodCatch',
+  'ZodNonOptional',
+  'ZodLazy',
+]);
+
+const STATUS_DESCRIPTIONS = Object.freeze({
+  200: 'OK',
+  201: 'Created',
+  202: 'Accepted',
+  204: 'No Content',
+  400: 'Bad Request',
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  404: 'Not Found',
+  409: 'Conflict',
+  422: 'Unprocessable Entity',
+  429: 'Too Many Requests',
+  500: 'Internal Server Error',
+});
+
+let _z = null;
+function getZ() {
+  if (!_z) {
+    _z = require('../validation').z;
+  }
+  return _z;
+}
 
 /**
  * Express route pattern → OpenAPI path (e.g. /users/:id → /users/{id})
@@ -95,19 +136,141 @@ function inferOperationTags(routePath, explicitTags) {
 }
 
 /**
- * @param {import('zod').ZodObject<any>} zodObj
+ * Unwraps Zod wrappers (optional, default, nullable, pipe/effects, readonly, catch, lazy)
+ * to reach an inner ZodObject schema, tracking whether any outer wrapper makes it optional.
+ * @param {import('zod').ZodTypeAny} schema
+ * @returns {{ objectSchema: object|null, outerOptional: boolean }}
+ */
+function unwrapToZodObject(schema) {
+  let current = schema;
+  let outerOptional = false;
+  const seen = new WeakSet();
+
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    const typeName = getZodTypeName(current);
+    if (typeName === 'ZodObject') {
+      return { objectSchema: current, outerOptional };
+    }
+    if (!UNWRAPPABLE_PARAM_TYPES.has(typeName)) {
+      return { objectSchema: null, outerOptional };
+    }
+    if (
+      typeName === 'ZodOptional' ||
+      typeName === 'ZodDefault' ||
+      typeName === 'ZodNullable' ||
+      typeName === 'ZodCatch'
+    ) {
+      outerOptional = true;
+    }
+    const inner = getZodInner(current);
+    if (!inner) {
+      return { objectSchema: null, outerOptional };
+    }
+    current = inner;
+  }
+
+  return { objectSchema: null, outerOptional };
+}
+
+/**
+ * @param {import('zod').ZodTypeAny} zodObj
  * @param {'path' | 'query'} where
  * @returns {object[]}
  */
 function expandZodObjectToParameters(zodObj, where) {
-  if (!zodObj || getZodTypeName(zodObj) !== 'ZodObject') return [];
-  const shape = zodObj.shape;
-  return Object.entries(shape).map(([name, zType]) => ({
-    name,
-    in: where,
-    required: where === 'path' ? true : !zType.isOptional(),
-    schema: zodToJsonSchemaCompat(zType, { target: 'openApi3', $refStrategy: 'none' }),
-  }));
+  const { objectSchema, outerOptional } = unwrapToZodObject(zodObj);
+  if (!objectSchema) return [];
+  const shape = getZodObjectShape(objectSchema);
+  return Object.entries(shape).map(([name, zType]) => {
+    const fieldOptional = typeof zType?.isOptional === 'function' ? zType.isOptional() : false;
+    return {
+      name,
+      in: where,
+      required: where === 'path' ? true : (!outerOptional && !fieldOptional),
+      schema: zodToJsonSchemaCompat(zType, { target: 'openApi3', $refStrategy: 'none' }),
+    };
+  });
+}
+
+/**
+ * Converts a single Zod schema or status-code response map into OpenAPI 3 responses.
+ * @param {*} responseSpec
+ * @returns {Record<string, object>|null}
+ */
+function normalizeResponseSpec(responseSpec) {
+  if (!responseSpec) return null;
+
+  let resolved = responseSpec;
+  if (typeof resolved === 'function') {
+    try {
+      resolved = resolved({ z: getZ() });
+    } catch {
+      return null;
+    }
+  }
+  if (!resolved || typeof resolved !== 'object') return null;
+
+  // Single Zod schema → 200 OK
+  if (isZodSchema(resolved)) {
+    return {
+      200: {
+        description: 'OK',
+        content: {
+          'application/json': {
+            schema: zodToJsonSchemaCompat(resolved, { target: 'openApi3', $refStrategy: 'none' }),
+          },
+        },
+      },
+    };
+  }
+
+  // Status-code map: { 200: schema, 201: schema, 204: null, 404: { description, schema } }
+  const entries = Object.entries(resolved).filter(([k]) => /^(?:[1-5]\d\d|default)$/.test(String(k)));
+  if (entries.length === 0) return null;
+
+  const responses = {};
+  for (const [statusKey, entry] of entries) {
+    const code = String(statusKey);
+    const defaultDesc = STATUS_DESCRIPTIONS[code] || 'Response';
+
+    if (isZodSchema(entry)) {
+      responses[code] = {
+        description: defaultDesc,
+        content: {
+          'application/json': {
+            schema: zodToJsonSchemaCompat(entry, { target: 'openApi3', $refStrategy: 'none' }),
+          },
+        },
+      };
+    } else if (entry && typeof entry === 'object') {
+      if (entry.content && typeof entry.content === 'object') {
+        responses[code] = {
+          description: entry.description || defaultDesc,
+          content: entry.content,
+        };
+      } else if (isZodSchema(entry.schema)) {
+        responses[code] = {
+          description: entry.description || defaultDesc,
+          content: {
+            [entry.contentType || 'application/json']: {
+              schema: zodToJsonSchemaCompat(entry.schema, { target: 'openApi3', $refStrategy: 'none' }),
+            },
+          },
+        };
+      } else {
+        responses[code] = {
+          description: entry.description || defaultDesc,
+        };
+      }
+    } else {
+      responses[code] = {
+        description: defaultDesc,
+      };
+    }
+  }
+
+  return responses;
 }
 
 /**
@@ -132,17 +295,33 @@ function buildOperation(route, compiled, mod = null) {
 
   const tags = inferOperationTags(routePath, (mod && (mod.tags || mod.openapi?.tags)) || route.tags);
 
-  const op = {
-    tags,
-    summary,
-    operationId: String(filePath || routePath)
-      .replace(/[^a-zA-Z0-9]+/g, '_')
-      .replace(/^_|_$/g, ''),
-    responses: {
+  const rawOpId = String(filePath || routePath)
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_|_$/g, '');
+  const explicitOpId = (mod && (mod.operationId || mod.openapi?.operationId)) || route.operationId;
+  const operationId = explicitOpId || (rawOpId ? `${method}_${rawOpId}` : method);
+
+  const compiledResponses = normalizeResponseSpec(compiled?.response);
+  const modResponses = normalizeResponseSpec(mod?.response);
+  let responses;
+  if (compiledResponses || modResponses) {
+    responses = {
+      ...(compiledResponses || {}),
+      ...(modResponses || {}),
+    };
+  } else {
+    responses = {
       200: {
         description: 'OK',
       },
-    },
+    };
+  }
+
+  const op = {
+    tags,
+    summary,
+    operationId,
+    responses,
   };
 
   if (mod && mod.description) {
@@ -162,17 +341,6 @@ function buildOperation(route, compiled, mod = null) {
   }
   if (security.length > 0) {
     op.security = security;
-  }
-
-  if (compiled?.response) {
-    op.responses['200'] = {
-      description: 'OK',
-      content: {
-        'application/json': {
-          schema: zodToJsonSchemaCompat(compiled.response, { target: 'openApi3', $refStrategy: 'none' }),
-        },
-      },
-    };
   }
 
   const parameters = [
@@ -216,6 +384,7 @@ function buildOpenApiDocument(opts = {}) {
     ormExclude = [],
     info = {},
     servers = [{ url: '/' }],
+    logger = console,
   } = opts;
 
   if (!pagesDir) {
@@ -238,14 +407,20 @@ function buildOpenApiDocument(opts = {}) {
     if (fullPath) {
       try {
         mod = require(fullPath);
-      } catch {
+      } catch (err) {
+        if (logger && typeof logger.warn === 'function') {
+          logger.warn(`[webspresso openapi] Failed to load API route "${fullPath}": ${err.message}`);
+        }
         mod = null;
       }
 
       if (mod) {
         try {
           compiled = compileSchema(fullPath, mod);
-        } catch {
+        } catch (err) {
+          if (logger && typeof logger.warn === 'function') {
+            logger.warn(`[webspresso openapi] Failed to compile schema for "${fullPath}": ${err.message}`);
+          }
           compiled = null;
         }
       }
@@ -304,6 +479,7 @@ module.exports = {
   resolveRouteFilePath,
   inferOperationSummary,
   inferOperationTags,
+  expandZodObjectToParameters,
   buildOperation,
   buildOpenApiDocument,
 };

@@ -37,6 +37,22 @@ const DEFAULT_SCRYPT_OPTIONS = {
 };
 
 /**
+ * Hard upper/lower bounds on stored scrypt parameters during verification
+ * to prevent CPU/memory DoS from maliciously crafted hash strings.
+ */
+const SCRYPT_LIMITS = {
+  minN: 2,
+  maxN: 1 << 20, // 1,048,576
+  minR: 1,
+  maxR: 32,
+  minP: 1,
+  maxP: 16,
+  maxMem: 128 * 1024 * 1024, // 128MB hard cap
+  maxSaltBytes: 128,
+  maxKeyBytes: 128,
+};
+
+/**
  * Hash a password using native crypto.scrypt (zero external dependencies)
  * @param {string} password - Plain text password
  * @param {Object} [options] - Scrypt options
@@ -85,7 +101,35 @@ async function verifyScrypt(password, hashedPassword) {
   const salt = Buffer.from(match[4], 'hex');
   const expectedKey = Buffer.from(match[5], 'hex');
 
-  const maxmem = Math.max(DEFAULT_SCRYPT_OPTIONS.maxmem, 128 * N * r * 2);
+  // Enforce strict bounds on stored scrypt parameters to prevent DoS
+  if (
+    !Number.isSafeInteger(N) ||
+    !Number.isSafeInteger(r) ||
+    !Number.isSafeInteger(p) ||
+    N < SCRYPT_LIMITS.minN ||
+    N > SCRYPT_LIMITS.maxN ||
+    (N & (N - 1)) !== 0 ||
+    r < SCRYPT_LIMITS.minR ||
+    r > SCRYPT_LIMITS.maxR ||
+    p < SCRYPT_LIMITS.minP ||
+    p > SCRYPT_LIMITS.maxP ||
+    salt.length === 0 ||
+    salt.length > SCRYPT_LIMITS.maxSaltBytes ||
+    expectedKey.length === 0 ||
+    expectedKey.length > SCRYPT_LIMITS.maxKeyBytes
+  ) {
+    return false;
+  }
+
+  const requiredMem = 128 * N * r;
+  if (!Number.isFinite(requiredMem) || requiredMem > SCRYPT_LIMITS.maxMem) {
+    return false;
+  }
+
+  const maxmem = Math.min(
+    SCRYPT_LIMITS.maxMem,
+    Math.max(DEFAULT_SCRYPT_OPTIONS.maxmem, requiredMem * 2)
+  );
 
   try {
     const derivedKey = await scryptAsync(password, salt, expectedKey.length, { N, r, p, maxmem });
@@ -244,6 +288,7 @@ module.exports = {
   hashScrypt,
   verifyScrypt,
   DEFAULT_SCRYPT_OPTIONS,
+  SCRYPT_LIMITS,
   generateToken,
   hashToken,
   DEFAULT_ROUNDS,

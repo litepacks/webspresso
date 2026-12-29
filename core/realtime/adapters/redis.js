@@ -100,14 +100,31 @@ class RedisAdapter {
 
     this.pubClient = options.pubClient || null;
     this.subClient = options.subClient || null;
+    this._clientType = options.clientType || null; // 'ioredis' | 'node-redis' | null (auto-detect)
     this._managedClients = false;
 
     this._isOpen = false;
     this._listeners = new Map();
     this._channelSubscriptions = new Map(); // fullChannelName -> Set<{ callbacks, params, identifier }>
+    this._nodeRedisListeners = new Map(); // fullChannelName -> listener fn (node-redis v4+)
     this._inMemoryBus = options.inMemoryBus || globalInMemoryBus;
     this._inMemoryUnsubscribers = new Map(); // fullChannelName -> unsubFn
     this._useInMemory = Boolean(options.inMemory || (!this.pubClient && !this.subClient && !options.redis));
+  }
+
+  /**
+   * Detect whether the active subClient follows node-redis v4+ API
+   * (subscribe(channel, listener)) vs ioredis / EventEmitter API (subscribe(channel) + on('message')).
+   * @returns {boolean}
+   */
+  _isNodeRedisClient() {
+    if (this._clientType === 'node-redis') return true;
+    if (this._clientType === 'ioredis') return false;
+    const client = this.subClient;
+    if (!client || typeof client !== 'object') return false;
+    if (typeof client.pSubscribe === 'function') return true;
+    if (typeof client.isOpen === 'boolean') return true;
+    return false;
   }
 
   get isInMemory() {
@@ -199,20 +216,27 @@ class RedisAdapter {
   _wireSubClient() {
     if (!this.subClient || this._subClientWired) return;
 
+    const isNodeRedis = this._isNodeRedisClient();
+
     this._onSubMessage = (channel, rawMessage) => {
       this._handleIncomingRawMessage(channel, rawMessage);
     };
     this._onSubError = (err) => this._emit('error', err);
-    this._onSubClose = () => {
+    this._onSubClose = (reason) => {
+      if (!this._isOpen) return;
       this._isOpen = false;
-      this._emit('close');
+      this._emit('disconnected', reason || { reason: 'redis_connection_closed' });
     };
 
-    // Standard EventEmitter / ioredis style (subClient.on('message'))
     if (typeof this.subClient.on === 'function') {
-      this.subClient.on('message', this._onSubMessage);
+      // Only attach EventEmitter 'message' listener for ioredis / standard clients.
+      // node-redis v4+ delivers messages via per-channel subscribe(channel, listener) callbacks.
+      if (!isNodeRedis) {
+        this.subClient.on('message', this._onSubMessage);
+      }
       this.subClient.on('error', this._onSubError);
       this.subClient.on('close', this._onSubClose);
+      this.subClient.on('end', this._onSubClose);
       this._subClientWired = true;
     }
   }
@@ -228,7 +252,10 @@ class RedisAdapter {
     if (offFn) {
       if (this._onSubMessage) offFn('message', this._onSubMessage);
       if (this._onSubError) offFn('error', this._onSubError);
-      if (this._onSubClose) offFn('close', this._onSubClose);
+      if (this._onSubClose) {
+        offFn('close', this._onSubClose);
+        offFn('end', this._onSubClose);
+      }
     }
     this._subClientWired = false;
   }
@@ -276,16 +303,23 @@ class RedisAdapter {
 
     // Unsubscribe from Redis
     if (this.subClient) {
+      const isNodeRedis = this._isNodeRedisClient();
       for (const channel of this._channelSubscriptions.keys()) {
         try {
           if (typeof this.subClient.unsubscribe === 'function') {
-            await this.subClient.unsubscribe(channel);
+            if (isNodeRedis) {
+              const listener = this._nodeRedisListeners.get(channel);
+              await this.subClient.unsubscribe(channel, listener);
+            } else {
+              await this.subClient.unsubscribe(channel);
+            }
           }
         } catch {}
       }
     }
 
     this._channelSubscriptions.clear();
+    this._nodeRedisListeners.clear();
 
     this._unwireSubClient();
 
@@ -297,7 +331,7 @@ class RedisAdapter {
       try { await this.pubClient.quit(); } catch {}
     }
 
-    this._emit('close');
+    this._emit('disconnected', { reason: 'client_disconnect', intentional: true });
   }
 
   async destroy() {
@@ -380,11 +414,18 @@ class RedisAdapter {
         this._inMemoryUnsubscribers.set(channel, unsub);
       } else if (this.subClient) {
         if (typeof this.subClient.subscribe === 'function') {
-          // Supports node-redis v4 callback style or ioredis promise
-          const res = this.subClient.subscribe(channel, (message) => {
-            // node-redis v4 listener
-            this._handleIncomingRawMessage(channel, message);
-          });
+          let res;
+          if (this._isNodeRedisClient()) {
+            // node-redis v4+: subscribe(channel, listener)
+            const listener = (message) => {
+              this._handleIncomingRawMessage(channel, message);
+            };
+            this._nodeRedisListeners.set(channel, listener);
+            res = this.subClient.subscribe(channel, listener);
+          } else {
+            // ioredis / EventEmitter: subscribe(channel) — messages arrive via subClient.on('message')
+            res = this.subClient.subscribe(channel);
+          }
           if (res && typeof res.catch === 'function') {
             res.catch((err) => this._emit('error', err));
           }
@@ -430,7 +471,14 @@ class RedisAdapter {
               }
             } else if (this.subClient && typeof this.subClient.unsubscribe === 'function') {
               try {
-                const unsubRes = this.subClient.unsubscribe(channel);
+                let unsubRes;
+                if (this._isNodeRedisClient()) {
+                  const listener = this._nodeRedisListeners.get(channel);
+                  this._nodeRedisListeners.delete(channel);
+                  unsubRes = this.subClient.unsubscribe(channel, listener);
+                } else {
+                  unsubRes = this.subClient.unsubscribe(channel);
+                }
                 if (unsubRes && typeof unsubRes.catch === 'function') {
                   unsubRes.catch(() => {});
                 }

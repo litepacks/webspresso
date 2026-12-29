@@ -1704,7 +1704,7 @@ function createApp(options = {}) {
     app.devReloadHub = devReloadHub;
     app.broadcastDevReload = (type, payload) => devReloadHub.broadcast(type, payload);
     if (shutdownManager) {
-      shutdownManager.registerDisposer('devReload', () => devReloadHub.close());
+      shutdownManager.registerDisposer('devReload', () => devReloadHub.close(), { phase: 'pre-drain' });
     }
   }
 

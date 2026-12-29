@@ -7,6 +7,27 @@
 
 const { Job } = require('../job');
 
+/**
+ * Atomic Lua script to claim a waiting job:
+ * Removes jobId from waiting sorted set, adds to active set, and persists updated job JSON in one atomic step.
+ * Returns 1 if claimed, 0 if another worker already claimed it.
+ */
+const ATOMIC_CLAIM_LUA = `
+local waitingKey = KEYS[1]
+local activeKey = KEYS[2]
+local jobKey = KEYS[3]
+local jobId = ARGV[1]
+local jobPayload = ARGV[2]
+
+local removed = redis.call('ZREM', waitingKey, jobId)
+if removed == 0 then
+  return 0
+end
+redis.call('SADD', activeKey, jobId)
+redis.call('SET', jobKey, jobPayload)
+return 1
+`;
+
 class RedisQueueAdapter {
   /**
    * @param {Object} options
@@ -110,7 +131,107 @@ class RedisQueueAdapter {
   }
 
   /**
-   * Dequeue next pending job
+   * Atomically claim a job from waiting -> active + update job JSON using Lua EVAL when supported,
+   * falling back to ZREM + SADD + SET for minimal mock clients.
+   * @private
+   */
+  async _atomicClaim(waitingKey, activeKey, jobKey, jobId, updatedPayload) {
+    if (typeof this.client.eval === 'function') {
+      const isNodeRedisV4 = typeof this.client.zAdd === 'function' && typeof this.client.zadd !== 'function';
+      const res = isNodeRedisV4
+        ? await this.client.eval(ATOMIC_CLAIM_LUA, {
+            keys: [waitingKey, activeKey, jobKey],
+            arguments: [String(jobId), updatedPayload],
+          })
+        : await this.client.eval(ATOMIC_CLAIM_LUA, 3, waitingKey, activeKey, jobKey, String(jobId), updatedPayload);
+      return Number(res) === 1;
+    }
+
+    // Fallback for clients without eval
+    let removed;
+    if (typeof this.client.zrem === 'function') {
+      removed = await this.client.zrem(waitingKey, String(jobId));
+    } else if (typeof this.client.zRem === 'function') {
+      removed = await this.client.zRem(waitingKey, String(jobId));
+    }
+    if (removed === 0 || removed === '0') {
+      return false;
+    }
+    if (typeof this.client.sadd === 'function') {
+      await this.client.sadd(activeKey, String(jobId));
+    } else if (typeof this.client.sAdd === 'function') {
+      await this.client.sAdd(activeKey, String(jobId));
+    }
+    if (typeof this.client.set === 'function') {
+      await this.client.set(jobKey, updatedPayload);
+    }
+    return true;
+  }
+
+  /**
+   * Scan members of a Redis Set using SSCAN in batches (falling back to SMEMBERS if unavailable).
+   * Callback can return `false` to stop scanning early.
+   * @private
+   */
+  async _scanSet(setKey, onBatch, batchSize = 100) {
+    if (typeof this.client.sscan === 'function') {
+      let cursor = '0';
+      do {
+        const res = await this.client.sscan(setKey, cursor, 'COUNT', batchSize);
+        let nextCursor = '0';
+        let members = [];
+        if (Array.isArray(res)) {
+          nextCursor = String(res[0] ?? '0');
+          members = Array.isArray(res[1]) ? res[1] : [];
+        } else if (res && typeof res === 'object') {
+          nextCursor = String(res.cursor ?? '0');
+          members = Array.isArray(res.members) ? res.members : [];
+        }
+        if (members.length > 0) {
+          const cont = await onBatch(members);
+          if (cont === false) return;
+        }
+        cursor = nextCursor;
+      } while (cursor !== '0');
+      return;
+    }
+
+    if (typeof this.client.sScan === 'function') {
+      let cursor = 0;
+      do {
+        const res = await this.client.sScan(setKey, cursor, { COUNT: batchSize });
+        let nextCursor = '0';
+        let members = [];
+        if (Array.isArray(res)) {
+          nextCursor = String(res[0] ?? '0');
+          members = Array.isArray(res[1]) ? res[1] : [];
+        } else if (res && typeof res === 'object') {
+          nextCursor = String(res.cursor ?? '0');
+          members = Array.isArray(res.members) ? res.members : [];
+        }
+        if (members.length > 0) {
+          const cont = await onBatch(members);
+          if (cont === false) return;
+        }
+        cursor = nextCursor;
+      } while (String(cursor) !== '0');
+      return;
+    }
+
+    // Fallback for minimal mock clients without SSCAN
+    let members = [];
+    if (typeof this.client.smembers === 'function') {
+      members = (await this.client.smembers(setKey)) || [];
+    } else if (typeof this.client.sMembers === 'function') {
+      members = (await this.client.sMembers(setKey)) || [];
+    }
+    if (members.length > 0) {
+      await onBatch(members);
+    }
+  }
+
+  /**
+   * Dequeue next pending job using paginated ZRANGE and atomic Lua claim
    * @param {string[]} [jobNames]
    * @returns {Promise<Job|null>}
    */
@@ -119,58 +240,60 @@ class RedisQueueAdapter {
 
     const waitingKey = this._key('waiting');
     const activeKey = this._key('active');
+    const pageSize = 50;
+    let offset = 0;
 
-    let ids = [];
-    if (typeof this.client.zrange === 'function') {
-      ids = await this.client.zrange(waitingKey, 0, 50);
-    } else if (typeof this.client.zRange === 'function') {
-      ids = await this.client.zRange(waitingKey, 0, 50);
+    while (true) {
+      let ids = [];
+      if (typeof this.client.zrange === 'function') {
+        ids = await this.client.zrange(waitingKey, offset, offset + pageSize - 1);
+      } else if (typeof this.client.zRange === 'function') {
+        ids = await this.client.zRange(waitingKey, offset, offset + pageSize - 1);
+      }
+
+      if (!ids || ids.length === 0) return null;
+
+      let removedFromPage = 0;
+
+      for (const id of ids) {
+        const job = await this.getJob(id);
+        if (!job) {
+          if (typeof this.client.zrem === 'function') await this.client.zrem(waitingKey, String(id));
+          else if (typeof this.client.zRem === 'function') await this.client.zRem(waitingKey, String(id));
+          removedFromPage++;
+          continue;
+        }
+
+        if (jobNames.length > 0 && !jobNames.includes(job.name)) {
+          continue;
+        }
+
+        job.status = 'running';
+        job.attempts += 1;
+        job.updatedAt = new Date();
+
+        const jobKey = this._key('job:' + job.id);
+        const claimed = await this._atomicClaim(
+          waitingKey,
+          activeKey,
+          jobKey,
+          job.id,
+          JSON.stringify(job.toJSON())
+        );
+
+        if (!claimed) {
+          removedFromPage++;
+          continue;
+        }
+
+        return job;
+      }
+
+      if (ids.length < pageSize) {
+        return null;
+      }
+      offset += Math.max(1, ids.length - removedFromPage);
     }
-
-    if (!ids || ids.length === 0) return null;
-
-    for (const id of ids) {
-      const job = await this.getJob(id);
-      if (!job) {
-        if (typeof this.client.zrem === 'function') await this.client.zrem(waitingKey, String(id));
-        else if (typeof this.client.zRem === 'function') await this.client.zRem(waitingKey, String(id));
-        continue;
-      }
-
-      if (jobNames.length > 0 && !jobNames.includes(job.name)) {
-        continue;
-      }
-
-      // Claim: ZREM is atomic, so only the worker whose ZREM removed the id owns the job.
-      // Concurrent workers read the same ids via ZRANGE; the losers get 0 and move on.
-      let removed;
-      if (typeof this.client.zrem === 'function') {
-        removed = await this.client.zrem(waitingKey, String(id));
-      } else if (typeof this.client.zRem === 'function') {
-        removed = await this.client.zRem(waitingKey, String(id));
-      }
-      if (removed === 0 || removed === '0') {
-        continue;
-      }
-      if (typeof this.client.sadd === 'function') {
-        await this.client.sadd(activeKey, String(id));
-      } else if (typeof this.client.sAdd === 'function') {
-        await this.client.sAdd(activeKey, String(id));
-      }
-
-      job.status = 'running';
-      job.attempts += 1;
-      job.updatedAt = new Date();
-
-      const jobKey = this._key('job:' + job.id);
-      if (typeof this.client.set === 'function') {
-        await this.client.set(jobKey, JSON.stringify(job.toJSON()));
-      }
-
-      return job;
-    }
-
-    return null;
   }
 
   /**
@@ -208,35 +331,33 @@ class RedisQueueAdapter {
     const activeKey = this._key('active');
     const now = Date.now();
 
-    let ids = [];
-    if (typeof this.client.smembers === 'function') ids = await this.client.smembers(activeKey);
-    else if (typeof this.client.sMembers === 'function') ids = await this.client.sMembers(activeKey);
-
     let recovered = 0;
-    for (const id of ids || []) {
-      if (exclude.has(String(id))) continue;
-      const job = await this.getJob(id);
-      if (!job) continue;
-      const timeout = Number(job.timeout);
-      const updatedAt = job.updatedAt ? new Date(job.updatedAt).getTime() : 0;
-      if (!timeout || timeout <= 0 || updatedAt + timeout + graceMs > now) continue;
+    await this._scanSet(activeKey, async (ids) => {
+      for (const id of ids) {
+        if (exclude.has(String(id))) continue;
+        const job = await this.getJob(id);
+        if (!job) continue;
+        const timeout = Number(job.timeout);
+        const updatedAt = job.updatedAt ? new Date(job.updatedAt).getTime() : 0;
+        if (!timeout || timeout <= 0 || updatedAt + timeout + graceMs > now) continue;
 
-      // SREM is atomic: only one recovering process wins the job
-      let removed;
-      if (typeof this.client.srem === 'function') removed = await this.client.srem(activeKey, String(id));
-      else if (typeof this.client.sRem === 'function') removed = await this.client.sRem(activeKey, String(id));
-      if (removed === 0 || removed === '0') continue;
+        // SREM is atomic: only one recovering process wins the job
+        let removed;
+        if (typeof this.client.srem === 'function') removed = await this.client.srem(activeKey, String(id));
+        else if (typeof this.client.sRem === 'function') removed = await this.client.sRem(activeKey, String(id));
+        if (removed === 0 || removed === '0') continue;
 
-      if (job.attempts >= job.maxAttempts) {
-        await this.fail(id, new Error('Worker stopped while processing job'));
-      } else {
-        job.status = 'pending';
-        job.runAt = new Date(now);
-        job.updatedAt = new Date(now);
-        await this.enqueue(job);
+        if (job.attempts >= job.maxAttempts) {
+          await this.fail(id, new Error('Worker stopped while processing job'));
+        } else {
+          job.status = 'pending';
+          job.runAt = new Date(now);
+          job.updatedAt = new Date(now);
+          await this.enqueue(job);
+        }
+        recovered++;
       }
-      recovered++;
-    }
+    });
     return recovered;
   }
 
@@ -304,6 +425,31 @@ class RedisQueueAdapter {
       await this.client.set(jobKey, JSON.stringify(job.toJSON()));
     }
 
+    return job;
+  }
+
+  /**
+   * Release an unstarted job back to waiting without burning a retry attempt
+   * @param {string|number} jobId
+   * @returns {Promise<Job|null>}
+   */
+  async release(jobId) {
+    const job = await this.getJob(jobId);
+    if (!job) return null;
+
+    const activeKey = this._key('active');
+    if (typeof this.client.srem === 'function') {
+      await this.client.srem(activeKey, String(jobId));
+    } else if (typeof this.client.sRem === 'function') {
+      await this.client.sRem(activeKey, String(jobId));
+    }
+
+    job.status = 'pending';
+    job.attempts = Math.max(0, (job.attempts || 1) - 1);
+    job.runAt = new Date();
+    job.updatedAt = new Date();
+
+    await this.enqueue(job);
     return job;
   }
 
@@ -448,32 +594,29 @@ class RedisQueueAdapter {
     const limit = typeof options.limit === 'number' && options.limit > 0 ? options.limit : Infinity;
 
     for (const status of statuses) {
+      if (deletedCount >= limit) break;
       const setKey = this._key(status);
-      let jobIds = [];
       try {
-        if (typeof this.client.smembers === 'function') {
-          jobIds = (await this.client.smembers(setKey)) || [];
-        } else if (typeof this.client.sMembers === 'function') {
-          jobIds = (await this.client.sMembers(setKey)) || [];
-        }
+        await this._scanSet(setKey, async (jobIds) => {
+          for (const id of jobIds) {
+            if (deletedCount >= limit) return false;
+            const job = await this.getJob(id);
+            const jobTime = job?.updatedAt ? new Date(job.updatedAt).getTime() : 0;
+            if (!job || jobTime < cutoffTime) {
+              if (typeof this.client.srem === 'function') {
+                await this.client.srem(setKey, id);
+              } else if (typeof this.client.sRem === 'function') {
+                await this.client.sRem(setKey, id);
+              }
+              if (typeof this.client.del === 'function') {
+                await this.client.del(this._key('job:' + id));
+              }
+              deletedCount++;
+            }
+          }
+          return deletedCount < limit;
+        });
       } catch {}
-
-      for (const id of jobIds) {
-        if (deletedCount >= limit) break;
-        const job = await this.getJob(id);
-        const jobTime = job?.updatedAt ? new Date(job.updatedAt).getTime() : 0;
-        if (!job || jobTime < cutoffTime) {
-          if (typeof this.client.srem === 'function') {
-            await this.client.srem(setKey, id);
-          } else if (typeof this.client.sRem === 'function') {
-            await this.client.sRem(setKey, id);
-          }
-          if (typeof this.client.del === 'function') {
-            await this.client.del(this._key('job:' + id));
-          }
-          deletedCount++;
-        }
-      }
     }
 
     return deletedCount;

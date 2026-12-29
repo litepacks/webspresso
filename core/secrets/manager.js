@@ -12,9 +12,14 @@ const { EnvSecretProvider } = require('./providers/env');
 const { MemorySecretProvider } = require('./providers/memory');
 const { GcpSecretProvider } = require('./providers/gcp');
 const { AwsSecretProvider } = require('./providers/aws');
+const { LruCache } = require('../cache/lru');
+const { parseDurationMs } = require('../utils/time');
+
+const SECRET_NOT_FOUND_SENTINEL = Symbol('SECRET_NOT_FOUND');
 
 /**
- * Parse human TTL string ('5m', '1h', '30s') or number to milliseconds
+ * Parse human TTL string ('5m', '1h', '30s') or number to milliseconds.
+ * Delegates to centralized `core/utils/time.parseDurationMs`.
  * @param {string|number} ttl
  * @returns {number}
  */
@@ -22,22 +27,9 @@ function parseTtlMs(ttl) {
   if (typeof ttl === 'number' && Number.isFinite(ttl)) {
     return Math.max(0, ttl);
   }
-  if (typeof ttl === 'string') {
-    const trimmed = ttl.trim().toLowerCase();
-    const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d)?$/);
-    if (!match) return 300_000;
-    const value = parseFloat(match[1]);
-    const unit = match[2] || 'ms';
-    switch (unit) {
-      case 'ms': return Math.round(value);
-      case 's': return Math.round(value * 1000);
-      case 'm': return Math.round(value * 60_000);
-      case 'h': return Math.round(value * 3_600_000);
-      case 'd': return Math.round(value * 86_400_000);
-      default: return 300_000;
-    }
-  }
-  return 300_000; // 5 minutes default
+  return Math.round(
+    parseDurationMs(ttl, 300_000, { defaultUnit: 'ms', allowZero: true, strict: true })
+  );
 }
 
 /**
@@ -89,7 +81,11 @@ class SecretManager {
     this.options = options;
     this.cacheEnabled = options.cache !== false;
     this.cacheTtlMs = parseTtlMs(options.cacheTtl ?? '5m');
-    this.cacheStore = new Map(); // key -> { value, expiresAt }
+    this.envFallback = options.envFallback === true;
+    this.cacheStore = new LruCache({
+      maxEntries: typeof options.maxCacheEntries === 'number' ? options.maxCacheEntries : 500,
+      defaultTtl: this.cacheTtlMs,
+    });
 
     let providerType = options.provider || 'auto';
     if (providerType === 'auto') {
@@ -152,22 +148,45 @@ class SecretManager {
       return options.fallback !== undefined ? options.fallback : null;
     }
 
-    const { fallback, required = false, parseJson = false, bypassCache = false } = options;
+    const {
+      fallback,
+      required = false,
+      parseJson = false,
+      bypassCache = false,
+      envFallback,
+    } = options;
+    const useEnvFallback = envFallback !== undefined ? envFallback === true : this.envFallback;
 
-    // Handle dot notation subkey (e.g. "prod/bundle.DB_PASSWORD")
+    // Handle dot notation subkey (e.g. "prod/bundle.DB_PASSWORD") with literal fallback
     if (secretName.includes('.') && !secretName.startsWith('.')) {
       const dotIndex = secretName.indexOf('.');
       const bundleName = secretName.substring(0, dotIndex);
       const subKey = secretName.substring(dotIndex + 1);
 
-      const bundleVal = await this.get(bundleName, { bypassCache });
-      if (bundleVal) {
+      const bundleVal = await this._resolveDirect(bundleName, { bypassCache, envFallback: useEnvFallback });
+      if (bundleVal !== null && bundleVal !== undefined) {
+        let parsed = null;
         try {
-          const parsed = typeof bundleVal === 'object' ? bundleVal : JSON.parse(bundleVal);
-          if (parsed && Object.prototype.hasOwnProperty.call(parsed, subKey)) {
-            return parsed[subKey];
+          parsed = typeof bundleVal === 'object' ? bundleVal : JSON.parse(bundleVal);
+        } catch (_) {
+          parsed = null;
+        }
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          if (Object.prototype.hasOwnProperty.call(parsed, subKey)) {
+            return this._formatResult(parsed[subKey], parseJson);
           }
-        } catch (_) {}
+          // Bundle existed as a JSON object but does not contain subKey
+          if (required) {
+            throw new SecretNotFoundError(secretName);
+          }
+          return fallback !== undefined ? fallback : null;
+        }
+      }
+
+      // No matching JSON bundle: fall back to literal dotted secret name lookup (e.g. "app.db.password")
+      const literalVal = await this._resolveDirect(secretName, { bypassCache, envFallback: useEnvFallback });
+      if (literalVal !== null && literalVal !== undefined) {
+        return this._formatResult(literalVal, parseJson);
       }
 
       if (required) {
@@ -176,43 +195,69 @@ class SecretManager {
       return fallback !== undefined ? fallback : null;
     }
 
-    // Check in-memory cache
-    if (this.cacheEnabled && !bypassCache) {
-      const cached = this.cacheStore.get(secretName);
-      if (cached && Date.now() < cached.expiresAt) {
-        return this._formatResult(cached.value, parseJson);
-      }
-    }
-
-    // Resolve via provider
-    let rawValue = null;
-    if (this.provider && typeof this.provider.get === 'function') {
-      rawValue = await this.provider.get(secretName);
-    }
-
-    if (rawValue === null || rawValue === undefined) {
-      // Fallback to process.env if cloud provider didn't have it
-      if (process.env[secretName] !== undefined) {
-        rawValue = process.env[secretName];
-      }
-    }
+    const rawValue = await this._resolveDirect(secretName, { bypassCache, envFallback: useEnvFallback });
 
     if (rawValue === null || rawValue === undefined) {
       if (required) {
         throw new SecretNotFoundError(secretName);
       }
       return fallback !== undefined ? fallback : null;
-    }
-
-    // Save to cache
-    if (this.cacheEnabled) {
-      this.cacheStore.set(secretName, {
-        value: rawValue,
-        expiresAt: Date.now() + this.cacheTtlMs,
-      });
     }
 
     return this._formatResult(rawValue, parseJson);
+  }
+
+  /**
+   * Resolve a single secret key directly from cache/provider with stampede protection
+   * @param {string} secretName
+   * @param {Object} opts
+   * @param {boolean} opts.bypassCache
+   * @param {boolean} opts.envFallback
+   * @returns {Promise<any>}
+   * @private
+   */
+  async _resolveDirect(secretName, { bypassCache = false, envFallback = false } = {}) {
+    const fetchValue = async () => {
+      let rawValue = null;
+      if (this.provider && typeof this.provider.get === 'function') {
+        rawValue = await this.provider.get(secretName);
+      }
+
+      if ((rawValue === null || rawValue === undefined) && envFallback) {
+        if (process.env[secretName] !== undefined) {
+          rawValue = process.env[secretName];
+        }
+      }
+
+      return rawValue;
+    };
+
+    if (this.cacheEnabled && !bypassCache && this.cacheTtlMs > 0) {
+      try {
+        return await this.cacheStore.getOrSet(
+          secretName,
+          async () => {
+            const val = await fetchValue();
+            if (val === null || val === undefined) {
+              throw SECRET_NOT_FOUND_SENTINEL;
+            }
+            return val;
+          },
+          { ttlMs: this.cacheTtlMs }
+        );
+      } catch (err) {
+        if (err === SECRET_NOT_FOUND_SENTINEL) {
+          return null;
+        }
+        throw err;
+      }
+    }
+
+    const rawValue = await fetchValue();
+    if (rawValue !== null && rawValue !== undefined && this.cacheEnabled && this.cacheTtlMs > 0) {
+      this.cacheStore.set(secretName, rawValue, { ttlMs: this.cacheTtlMs });
+    }
+    return rawValue ?? null;
   }
 
   /**

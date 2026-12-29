@@ -33,10 +33,14 @@ class RateLimiter {
     this.limit = options.limit || options.max || 60;
     this.windowMs = parseWindow(options.windowMs || options.window || 60000);
     this.store = options.store || new MemoryRateLimitStore();
-    this.trustProxy = options.trustProxy === true;
+    this.trustProxy = options.trustProxy;
+    this.trustedCdnHeader = options.trustedCdnHeader;
     this.keyGenerator = typeof options.keyGenerator === 'function'
       ? options.keyGenerator
-      : (req) => extractClientIp(req, { trustProxy: this.trustProxy });
+      : (req) => extractClientIp(req, {
+          trustProxy: this.trustProxy,
+          trustedCdnHeader: this.trustedCdnHeader,
+        });
     this.skip = typeof options.skip === 'function' ? options.skip : (() => false);
     this.standardHeaders = options.standardHeaders !== false;
     this.legacyHeaders = Boolean(options.legacyHeaders);
@@ -89,16 +93,21 @@ class RateLimiter {
       const c = reqOrC;
       const next = resOrNext;
 
-      const xff = c.req.header('x-forwarded-for');
-      const firstXff = xff ? xff.split(',')[0].trim() : '';
-      const honoIp = this.trustProxy
-        ? (c.req.header('cf-connecting-ip') || firstXff || c.req.header('x-real-ip') || c.env?.remoteAddr || '127.0.0.1')
-        : (c.env?.remoteAddr || '127.0.0.1');
-      const reqMock = {
-        ip: honoIp,
-        headers: c.req.header(),
+      const rawHeaders = typeof c.req.header === 'function' ? c.req.header() : undefined;
+      const honoReq = {
+        headers: rawHeaders && typeof rawHeaders === 'object' ? rawHeaders : {},
+        header: typeof c.req.header === 'function' ? (name) => c.req.header(name) : undefined,
+        socket: c.env?.remoteAddr ? { remoteAddress: c.env.remoteAddr } : undefined,
         path: c.req.path,
         method: c.req.method,
+      };
+      const honoIp = extractClientIp(honoReq, {
+        trustProxy: this.trustProxy,
+        trustedCdnHeader: this.trustedCdnHeader,
+      });
+      const reqMock = {
+        ...honoReq,
+        ip: honoIp,
       };
 
       if (this.skip(reqMock)) {
@@ -130,6 +139,33 @@ class RateLimiter {
           });
         }
         return c.json(typeof this.message === 'object' ? this.message : { message: this.message }, this.statusCode);
+      }
+
+      if (this.skipFailedRequests || this.skipSuccessfulRequests) {
+        let handlerError = null;
+        try {
+          await next();
+        } catch (err) {
+          handlerError = err;
+        }
+
+        const status = handlerError
+          ? (typeof handlerError.status === 'number'
+              ? handlerError.status
+              : (typeof handlerError.statusCode === 'number' ? handlerError.statusCode : 500))
+          : (c.res && typeof c.res.status === 'number' ? c.res.status : 200);
+        const isFailed = status >= 400;
+
+        if (isFailed && this.skipFailedRequests) {
+          await this.store.decrement(key).catch(() => {});
+        } else if (!isFailed && this.skipSuccessfulRequests) {
+          await this.store.decrement(key).catch(() => {});
+        }
+
+        if (handlerError) {
+          throw handlerError;
+        }
+        return;
       }
 
       return next();
@@ -206,12 +242,21 @@ class RateLimiter {
 
     return next();
   }
+
+  /**
+   * Destroy underlying store resources (e.g., MemoryRateLimitStore cleanup timer)
+   */
+  destroy() {
+    if (this.store && typeof this.store.destroy === 'function') {
+      this.store.destroy();
+    }
+  }
 }
 
 /**
  * Factory helper for creating rate limiter middleware
  * @param {Object} [options]
- * @returns {import('express').RequestHandler & { limiter: RateLimiter }}
+ * @returns {import('express').RequestHandler & { limiter: RateLimiter, destroy: () => void }}
  */
 function createRateLimiter(options = {}) {
   const limiter = new RateLimiter(options);
@@ -223,6 +268,7 @@ function createRateLimiter(options = {}) {
     return result;
   };
   mw.limiter = limiter;
+  mw.destroy = () => limiter.destroy();
   return mw;
 }
 

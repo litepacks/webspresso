@@ -213,7 +213,7 @@ class CircuitBreakerOpenError extends HttpError {
   constructor(breakerName = 'default', resetTimeoutMs = 0, options = {}) {
     super(503, `Circuit breaker '${breakerName}' is OPEN and failing fast`, {
       code: 'CIRCUIT_BREAKER_OPEN',
-      expose: true,
+      expose: false,
       ...options,
     });
     this.breakerName = breakerName;
@@ -236,7 +236,7 @@ class CircuitBreakerTimeoutError extends HttpError {
   constructor(breakerName = 'default', timeoutMs = 0, options = {}) {
     super(504, `Execution in circuit breaker '${breakerName}' timed out after ${timeoutMs}ms`, {
       code: 'CIRCUIT_BREAKER_TIMEOUT',
-      expose: true,
+      expose: false,
       ...options,
     });
     this.breakerName = breakerName;

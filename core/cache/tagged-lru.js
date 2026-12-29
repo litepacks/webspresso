@@ -8,7 +8,7 @@
  * @module core/cache/tagged-lru
  */
 
-const { LruCache } = require('./lru');
+const { LruCache, safeClone } = require('./lru');
 
 /**
  * Normalizes input tags into clean string array
@@ -33,6 +33,18 @@ class TaggedLruCache {
 
     /** @type {Map<string, Set<string>>} */
     this.keyToTags = new Map();
+
+    /** @type {Map<string, number>} Monotonic invalidation epoch per tag while getOrSet calls are in-flight */
+    this._tagEpochs = new Map();
+
+    /** @type {number} Global invalidation epoch incremented on clear() */
+    this._globalEpoch = 0;
+
+    /** @type {Map<string, { promise: Promise<*>, tagSnapshots: Array<[string, number]>|null, globalEpoch: number }>} */
+    this._inFlight = new Map();
+
+    /** @type {number} Count of active in-flight getOrSet executions */
+    this._activeInFlightCount = 0;
 
     const userOnEvict = options.onEvict;
 
@@ -165,6 +177,9 @@ class TaggedLruCache {
   set(key, value, options = {}) {
     const tags = normalizeTags(options.tags);
 
+    // Supersede any in-flight getOrSet for this key so stale results/tags cannot clobber this write
+    this._inFlight.delete(key);
+
     // Clear previous tags before lru.set so stale tags never survive if lru.set rejects (e.g. > maxBytes)
     if (this.keyToTags.has(key)) {
       this._removeKeyFromTags(key);
@@ -184,6 +199,7 @@ class TaggedLruCache {
    * Delete single key
    */
   delete(key) {
+    this._inFlight.delete(key);
     this._removeKeyFromTags(key);
     return this.lru.delete(key);
   }
@@ -202,16 +218,22 @@ class TaggedLruCache {
    * @returns {number} Count of invalidated keys
    */
   invalidateTag(tag) {
-    const keySet = this.tagToKeys.get(String(tag));
+    const tagStr = String(tag);
+    if (this._activeInFlightCount > 0) {
+      this._tagEpochs.set(tagStr, (this._tagEpochs.get(tagStr) || 0) + 1);
+    }
+
+    const keySet = this.tagToKeys.get(tagStr);
     if (!keySet || keySet.size === 0) return 0;
 
     // Copy keys to array to avoid mutating set during iteration
     const keys = Array.from(keySet);
     for (const key of keys) {
+      this._inFlight.delete(key);
       this.lru.delete(key);
     }
 
-    this.tagToKeys.delete(String(tag));
+    this.tagToKeys.delete(tagStr);
     return keys.length;
   }
 
@@ -225,6 +247,12 @@ class TaggedLruCache {
     const normalized = normalizeTags(tags);
     if (normalized.length === 0) return 0;
 
+    if (this._activeInFlightCount > 0) {
+      for (const t of normalized) {
+        this._tagEpochs.set(t, (this._tagEpochs.get(t) || 0) + 1);
+      }
+    }
+
     const toDelete = new Set();
     for (const t of normalized) {
       const keys = this.tagToKeys.get(t);
@@ -236,7 +264,12 @@ class TaggedLruCache {
     }
 
     for (const k of toDelete) {
+      this._inFlight.delete(k);
       this.lru.delete(k);
+    }
+
+    for (const t of normalized) {
+      this.tagToKeys.delete(t);
     }
 
     return toDelete.size;
@@ -266,6 +299,9 @@ class TaggedLruCache {
    * Purge everything
    */
   clear() {
+    this._globalEpoch++;
+    this._inFlight.clear();
+    this._tagEpochs.clear();
     this.tagToKeys.clear();
     this.keyToTags.clear();
     this.lru.clear();
@@ -280,7 +316,27 @@ class TaggedLruCache {
   }
 
   /**
-   * Thundering herd stampede protection with tagging support
+   * Check whether an in-flight getOrSet execution has been invalidated by clear() or tag invalidation.
+   * @private
+   */
+  _isInFlightStale(entry) {
+    if (this._globalEpoch !== entry.globalEpoch) {
+      return true;
+    }
+    if (entry.tagSnapshots) {
+      for (const [tag, epoch] of entry.tagSnapshots) {
+        if ((this._tagEpochs.get(tag) || 0) !== epoch) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Thundering herd stampede protection with tagging support and tag-invalidation epoch safety.
+   * Captures per-tag generation epochs before executing the loader; if any tag or the cache
+   * is invalidated or overwritten while in-flight, stale results/tags will not populate the cache.
    */
   async getOrSet(key, asyncFactory, options = {}) {
     const cached = this.get(key);
@@ -288,17 +344,57 @@ class TaggedLruCache {
       return cached;
     }
 
-    const val = await this.lru.getOrSet(key, asyncFactory, options);
-    if (options.tags) {
-      const tags = normalizeTags(options.tags);
-      if (this.keyToTags.has(key)) {
-        this._removeKeyFromTags(key);
+    const existing = this._inFlight.get(key);
+    if (existing && !this._isInFlightStale(existing)) {
+      const inFlightVal = await existing.promise;
+      return this.lru.clone ? safeClone(inFlightVal) : inFlightVal;
+    }
+
+    const tags = normalizeTags(options.tags);
+    const tagSnapshots = tags.length > 0
+      ? tags.map((t) => [t, this._tagEpochs.get(t) || 0])
+      : null;
+    const globalEpoch = this._globalEpoch;
+
+    this._activeInFlightCount++;
+    try {
+      const executionPromise = (async () => {
+        return await asyncFactory(key);
+      })();
+
+      const entry = {
+        promise: executionPromise,
+        tagSnapshots,
+        globalEpoch,
+      };
+      this._inFlight.set(key, entry);
+
+      let result;
+      try {
+        result = await executionPromise;
+      } catch (err) {
+        if (this._inFlight.get(key) === entry) {
+          this._inFlight.delete(key);
+        }
+        throw err;
       }
-      if (tags.length > 0 && this.lru.has(key)) {
-        this._addKeyToTags(key, tags);
+
+      const stillCurrent = this._inFlight.get(key) === entry;
+      if (stillCurrent) {
+        this._inFlight.delete(key);
+      }
+
+      if (stillCurrent && !this._isInFlightStale(entry)) {
+        this.set(key, result, options);
+      }
+
+      return this.lru.clone ? safeClone(result) : result;
+    } finally {
+      this._activeInFlightCount--;
+      if (this._activeInFlightCount === 0 && this._tagEpochs.size > 0) {
+        this._tagEpochs.clear();
       }
     }
-    return val;
   }
 
   /**

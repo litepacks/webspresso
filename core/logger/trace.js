@@ -8,6 +8,36 @@
 
 const crypto = require('crypto');
 
+const ALL_ZERO_TRACE_ID = '00000000000000000000000000000000';
+const ALL_ZERO_SPAN_ID = '0000000000000000';
+const W3C_TRACEPARENT_RE = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(?:-.*)?$/;
+const HEX_TRACE_ID_RE = /^[0-9a-f]{1,32}$/;
+const HEX_SPAN_ID_RE = /^[0-9a-f]{1,16}$/;
+
+/**
+ * Generate 32 lowercase hex characters (non-zero) for W3C trace-id
+ * @returns {string}
+ */
+function randomW3cTraceId() {
+  let hex = crypto.randomUUID().replace(/-/g, '').toLowerCase();
+  while (hex === ALL_ZERO_TRACE_ID) {
+    hex = crypto.randomUUID().replace(/-/g, '').toLowerCase();
+  }
+  return hex;
+}
+
+/**
+ * Generate 16 lowercase hex characters (non-zero) for W3C parent-id / span-id
+ * @returns {string}
+ */
+function randomW3cSpanId() {
+  let hex = crypto.randomUUID().replace(/-/g, '').slice(0, 16).toLowerCase();
+  while (hex === ALL_ZERO_SPAN_ID) {
+    hex = crypto.randomUUID().replace(/-/g, '').slice(0, 16).toLowerCase();
+  }
+  return hex;
+}
+
 /**
  * @typedef {Object} TraceContext
  * @property {string} traceId
@@ -68,24 +98,68 @@ function parseAwsTraceContext(header) {
 }
 
 /**
- * Parse W3C traceparent header
+ * Parse W3C traceparent header strictly per W3C Trace Context spec
  * Format: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+ * Rules:
+ * - Lowercase hex only ([0-9a-f])
+ * - Version 'ff' is invalid; version '00' must have exact 4 fields (length 55)
+ * - trace-id (32 hex) and parent-id (16 hex) must NOT be all zeros
+ * - trace-flags bit 0 determines sampled
  * @param {string} header
  * @returns {TraceContext|null}
  */
 function parseW3cTraceparent(header) {
   if (!header || typeof header !== 'string') return null;
 
-  const match = header.match(/^00-([a-f0-9]{32})-([a-f0-9]{16})-([a-f0-9]{2})$/i);
+  const trimmed = header.trim();
+  const match = trimmed.match(W3C_TRACEPARENT_RE);
   if (!match) return null;
 
+  const version = match[1];
+  const traceId = match[2];
+  const spanId = match[3];
+  const flagsHex = match[4];
+
+  if (version === 'ff') return null;
+  if (version === '00' && trimmed.length !== 55) return null;
+  if (traceId === ALL_ZERO_TRACE_ID || spanId === ALL_ZERO_SPAN_ID) return null;
+
+  const flags = parseInt(flagsHex, 16);
   return {
-    traceId: match[1],
-    spanId: match[2],
-    sampled: (parseInt(match[3], 16) & 1) === 1,
-    raw: header,
+    traceId,
+    spanId,
+    sampled: (flags & 1) === 1,
+    traceFlags: flagsHex,
+    raw: trimmed,
     platform: 'w3c',
   };
+}
+
+/**
+ * Format a valid W3C traceparent header value (version 00).
+ * Ensures strict lowercase hex and non-zero 32-char trace-id and 16-char parent-id.
+ * Invalid or all-zero IDs are replaced with freshly generated random hex IDs.
+ * @param {Object} params
+ * @param {string} [params.traceId]
+ * @param {string} [params.spanId]
+ * @param {boolean} [params.sampled=true]
+ * @returns {string}
+ */
+function formatW3cTraceparent({ traceId, spanId, sampled = true } = {}) {
+  const rawTrace = traceId != null ? String(traceId).trim().replace(/-/g, '').toLowerCase() : '';
+  let cleanTraceId = HEX_TRACE_ID_RE.test(rawTrace) ? rawTrace.padStart(32, '0') : '';
+  if (!cleanTraceId || cleanTraceId === ALL_ZERO_TRACE_ID) {
+    cleanTraceId = randomW3cTraceId();
+  }
+
+  const rawSpan = spanId != null ? String(spanId).trim().replace(/-/g, '').toLowerCase() : '';
+  let cleanSpanId = HEX_SPAN_ID_RE.test(rawSpan) ? rawSpan.padStart(16, '0') : '';
+  if (!cleanSpanId || cleanSpanId === ALL_ZERO_SPAN_ID) {
+    cleanSpanId = randomW3cSpanId();
+  }
+
+  const flags = sampled ? '01' : '00';
+  return `00-${cleanTraceId}-${cleanSpanId}-${flags}`;
 }
 
 /**
@@ -134,4 +208,5 @@ module.exports = {
   parseGcpTraceContext,
   parseAwsTraceContext,
   parseW3cTraceparent,
+  formatW3cTraceparent,
 };

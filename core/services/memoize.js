@@ -9,30 +9,64 @@ const { TaggedLruCache, normalizeTags } = require('../cache/tagged-lru');
 const parseTtlMs = parseDurationMs;
 
 /**
- * Safely deep clone an object or array to prevent cache mutation
+ * Safely deep clone an object or array to prevent cache mutation.
+ * Circular-reference safe even when structuredClone fails (e.g. objects with functions/symbols).
  * @param {*} value
+ * @param {WeakMap} [seen]
  * @returns {*} Cloned value
  */
-function safeClone(value) {
+function safeClone(value, seen = null) {
   if (value === null || typeof value !== 'object') {
     return value;
   }
-  if (typeof structuredClone === 'function') {
+  if (!seen && typeof structuredClone === 'function') {
     try {
       return structuredClone(value);
-    } catch (e) {
-      // Fallback for non-cloneable objects (buffers, functions, etc.)
+    } catch (_) {
+      // Fallback for non-cloneable objects (functions, symbols, etc.)
     }
   }
-  if (Array.isArray(value)) {
-    return value.map(item => safeClone(item));
+  const visited = seen || new WeakMap();
+  if (visited.has(value)) {
+    return visited.get(value);
+  }
+  if (Buffer.isBuffer(value)) {
+    return Buffer.from(value);
   }
   if (value instanceof Date) {
     return new Date(value.getTime());
   }
+  if (value instanceof RegExp) {
+    return new RegExp(value.source, value.flags);
+  }
+  if (Array.isArray(value)) {
+    const arr = [];
+    visited.set(value, arr);
+    for (let i = 0; i < value.length; i++) {
+      arr[i] = safeClone(value[i], visited);
+    }
+    return arr;
+  }
+  if (value instanceof Map) {
+    const map = new Map();
+    visited.set(value, map);
+    for (const [k, v] of value.entries()) {
+      map.set(safeClone(k, visited), safeClone(v, visited));
+    }
+    return map;
+  }
+  if (value instanceof Set) {
+    const set = new Set();
+    visited.set(value, set);
+    for (const item of value.values()) {
+      set.add(safeClone(item, visited));
+    }
+    return set;
+  }
   const cloned = {};
+  visited.set(value, cloned);
   for (const [k, v] of Object.entries(value)) {
-    cloned[k] = safeClone(v);
+    cloned[k] = safeClone(v, visited);
   }
   return cloned;
 }
@@ -208,19 +242,8 @@ function memoize(fn, options = {}) {
       return shouldClone ? safeClone(inFlightResult) : inFlightResult;
     }
 
-    // 2. Check Cache Hit
-    if (provider) {
-      const hit = await provider.get(key);
-      if (hit !== undefined && hit !== null) {
-        return shouldClone ? safeClone(hit) : hit;
-      }
-      if (typeof provider.has === 'function') {
-        const exists = await provider.has(key);
-        if (exists) {
-          return shouldClone ? safeClone(hit) : hit;
-        }
-      }
-    } else {
+    // 2. Synchronous fast-path for local cache
+    if (!provider) {
       const hit = localCache.get(key);
       if (hit !== undefined) {
         return shouldClone ? safeClone(hit) : hit;
@@ -230,11 +253,27 @@ function memoize(fn, options = {}) {
       }
     }
 
-    // 3. Execute underlying function with stampede protection
+    // 3. Execute cache lookup (for async provider) + underlying function inside inFlight
+    // so concurrent callers on a cold async provider do not stampede provider.get() or fn().
     let executionPromise;
     let wasInvalidated = false;
+    let fromProviderCache = false;
     executionPromise = (async () => {
       try {
+        if (provider) {
+          const hit = await provider.get(key);
+          if (hit !== undefined && hit !== null) {
+            fromProviderCache = true;
+            return hit;
+          }
+          if (typeof provider.has === 'function') {
+            const exists = await provider.has(key);
+            if (exists) {
+              fromProviderCache = true;
+              return hit;
+            }
+          }
+        }
         return await fn(input, ctx);
       } finally {
         if (inFlight.get(key) === executionPromise) {
@@ -255,8 +294,8 @@ function memoize(fn, options = {}) {
       throw execErr;
     }
 
-    // Skip caching if this key was invalidated while in-flight
-    if (wasInvalidated) {
+    // Skip caching if result came from provider cache or if this key was invalidated while in-flight
+    if (fromProviderCache || wasInvalidated) {
       return shouldClone ? safeClone(result) : result;
     }
 

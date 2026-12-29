@@ -7,6 +7,60 @@
  */
 
 /**
+ * Derive a flag key name from a CLI option definition string (e.g. "-d, --dry-run" -> "dryRun").
+ * @param {string} flagSpec
+ * @returns {{ camel: string, raw: string }|null}
+ */
+function parseOptionKey(flagSpec) {
+  if (typeof flagSpec !== 'string' || !flagSpec.trim()) return null;
+  // Prefer --long-flag if present
+  const longMatch = flagSpec.match(/--([a-zA-Z0-9][a-zA-Z0-9_-]*)/);
+  if (longMatch) {
+    const raw = longMatch[1];
+    const camel = raw.replace(/-([a-zA-Z0-9])/g, (_, ch) => ch.toUpperCase());
+    return { camel, raw };
+  }
+  // Fall back to -s short flag
+  const shortMatch = flagSpec.match(/(?:^|[\s,])\-([a-zA-Z0-9])/);
+  if (shortMatch) {
+    return { camel: shortMatch[1], raw: shortMatch[1] };
+  }
+  // Bare identifier
+  const bare = flagSpec.trim().split(/[\s<[]/)[0];
+  if (!bare) return null;
+  const camel = bare.replace(/-([a-zA-Z0-9])/g, (_, ch) => ch.toUpperCase());
+  return { camel, raw: bare };
+}
+
+/**
+ * Apply defaultValue from commandDef.options onto flags without mutating caller input.
+ * @param {Object} commandDef
+ * @param {Object} inputFlags
+ * @returns {Object}
+ */
+function applyOptionDefaults(commandDef, inputFlags) {
+  const resolved = inputFlags && typeof inputFlags === 'object' ? { ...inputFlags } : {};
+  if (!Array.isArray(commandDef.options)) return resolved;
+
+  for (const opt of commandDef.options) {
+    if (!opt || typeof opt !== 'object') continue;
+    const defaultVal = opt.defaultValue !== undefined ? opt.defaultValue : opt.default;
+    if (defaultVal === undefined) continue;
+
+    const keyInfo = parseOptionKey(opt.flags || opt.name || '');
+    if (!keyInfo) continue;
+
+    const hasCamel = resolved[keyInfo.camel] !== undefined;
+    const hasRaw = resolved[keyInfo.raw] !== undefined;
+    if (!hasCamel && !hasRaw) {
+      resolved[keyInfo.camel] = defaultVal;
+    }
+  }
+
+  return resolved;
+}
+
+/**
  * Execute a command definition with dependency injection
  * @param {Object} commandDef - Command specification returned by defineCommand
  * @param {Object} [executionOptions]
@@ -42,6 +96,7 @@ async function executeCommand(commandDef, executionOptions = {}) {
   } = executionOptions;
 
   const start = Date.now();
+  const resolvedFlags = applyOptionDefaults(commandDef, flags);
   const context = {
     db,
     queue,
@@ -50,7 +105,7 @@ async function executeCommand(commandDef, executionOptions = {}) {
     events,
     logger,
     args: Array.isArray(args) ? args : [],
-    flags: flags && typeof flags === 'object' ? flags : {},
+    flags: resolvedFlags,
   };
 
   try {
@@ -73,4 +128,6 @@ async function executeCommand(commandDef, executionOptions = {}) {
 
 module.exports = {
   executeCommand,
+  applyOptionDefaults,
+  parseOptionKey,
 };

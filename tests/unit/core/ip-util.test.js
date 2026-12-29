@@ -48,9 +48,14 @@ describe('Universal getClientIp Utility', () => {
   });
 
   describe('x-forwarded-for extraction', () => {
-    it('extracts single IP from x-forwarded-for header', () => {
+    it('ignores x-forwarded-for by default when trustProxy is not enabled (fail-closed)', () => {
       const req = { headers: { 'x-forwarded-for': '203.0.113.195' } };
-      expect(getClientIp(req)).toBe('203.0.113.195');
+      expect(getClientIp(req)).toBe('127.0.0.1');
+    });
+
+    it('extracts single IP from x-forwarded-for header when trustProxy is true', () => {
+      const req = { headers: { 'x-forwarded-for': '203.0.113.195' } };
+      expect(getClientIp(req, { trustProxy: true })).toBe('203.0.113.195');
     });
 
     it('extracts first IP from comma-separated x-forwarded-for header with whitespace trimming', () => {
@@ -59,7 +64,7 @@ describe('Universal getClientIp Utility', () => {
           'x-forwarded-for': '  203.0.113.195  , 70.41.3.18, 150.172.238.178',
         },
       };
-      expect(getClientIp(req)).toBe('203.0.113.195');
+      expect(getClientIp(req, { trustProxy: true })).toBe('203.0.113.195');
     });
 
     it('extracts first IP from array-format x-forwarded-for header', () => {
@@ -68,7 +73,7 @@ describe('Universal getClientIp Utility', () => {
           'x-forwarded-for': ['  198.51.100.1  ', '192.168.1.1'],
         },
       };
-      expect(getClientIp(req)).toBe('198.51.100.1');
+      expect(getClientIp(req, { trustProxy: true })).toBe('198.51.100.1');
     });
 
     it('supports uppercase X-Forwarded-For header', () => {
@@ -77,7 +82,7 @@ describe('Universal getClientIp Utility', () => {
           'X-Forwarded-For': '198.51.100.55',
         },
       };
-      expect(getClientIp(req)).toBe('198.51.100.55');
+      expect(getClientIp(req, { trustProxy: true })).toBe('198.51.100.55');
     });
 
     it('resolves via req.get() if header property is missing directly', () => {
@@ -89,12 +94,12 @@ describe('Universal getClientIp Utility', () => {
           return null;
         },
       };
-      expect(getClientIp(req)).toBe('198.51.100.99');
+      expect(getClientIp(req, { trustProxy: true })).toBe('198.51.100.99');
     });
   });
 
   describe('fallback chain precedence', () => {
-    it('prioritizes x-forwarded-for over x-real-ip, req.ip, and socket address', () => {
+    it('prioritizes x-forwarded-for over x-real-ip, req.ip, and socket address when trustProxy is true', () => {
       const req = {
         headers: {
           'x-forwarded-for': '203.0.113.1',
@@ -104,26 +109,29 @@ describe('Universal getClientIp Utility', () => {
         connection: { remoteAddress: '203.0.113.4' },
         socket: { remoteAddress: '203.0.113.5' },
       };
-      expect(getClientIp(req)).toBe('203.0.113.1');
+      expect(getClientIp(req, { trustProxy: true })).toBe('203.0.113.1');
+      expect(getClientIp(req)).toBe('203.0.113.3');
     });
 
-    it('falls back to x-real-ip when x-forwarded-for is missing', () => {
+    it('falls back to x-real-ip when x-forwarded-for is missing and trustProxy is true', () => {
       const req = {
         headers: {
           'x-real-ip': '192.168.1.10',
         },
         ip: '10.0.0.1',
       };
-      expect(getClientIp(req)).toBe('192.168.1.10');
+      expect(getClientIp(req, { trustProxy: true })).toBe('192.168.1.10');
+      expect(getClientIp(req)).toBe('10.0.0.1');
     });
 
-    it('supports uppercase X-Real-IP header', () => {
+    it('supports uppercase X-Real-IP header when trustProxy is true', () => {
       const req = {
         headers: {
           'X-Real-IP': '192.168.1.25',
         },
       };
-      expect(getClientIp(req)).toBe('192.168.1.25');
+      expect(getClientIp(req, { trustProxy: true })).toBe('192.168.1.25');
+      expect(getClientIp(req)).toBe('127.0.0.1');
     });
 
     it('falls back to req.ip when proxy headers are absent', () => {

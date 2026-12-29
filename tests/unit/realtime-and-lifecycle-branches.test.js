@@ -669,11 +669,16 @@ describe('Realtime Layer & Server Lifecycle Branch Coverage', () => {
       });
       expect(receivedData).toEqual({ message: 'hello' });
 
-      // Raw string message
+      // Raw unscoped string message emits on adapter 'message' instead of leaking into channel subscribers
+      let unscopedMessage = null;
+      adapter.on('message', (msg) => {
+        unscopedMessage = msg;
+      });
       adapter.eventSource.onmessage({
         data: 'raw text message',
       });
-      expect(receivedData).toBe('raw text message');
+      expect(unscopedMessage).toBe('raw text message');
+      expect(receivedData).toEqual({ message: 'hello' });
 
       sub.unsubscribe();
       adapter.disconnect();

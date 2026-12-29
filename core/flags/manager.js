@@ -9,6 +9,7 @@
 const { MemoryFlagStore } = require('./store');
 const { evaluateFlag } = require('./evaluator');
 const { NotFoundError, ForbiddenError } = require('../errors');
+const { getClientIp } = require('../utils/ip');
 
 class FeatureFlagManager {
   /**
@@ -21,6 +22,8 @@ class FeatureFlagManager {
   constructor(options = {}) {
     this.store = options.store || new MemoryFlagStore(options.flags);
     this.envPrefix = options.envPrefix || 'FEATURE_';
+    this.trustProxy = options.trustProxy;
+    this.trustedCdnHeader = options.trustedCdnHeader;
     this.identify = typeof options.identify === 'function'
       ? options.identify
       : ((req) => {
@@ -36,7 +39,10 @@ class FeatureFlagManager {
               || req?.raw?.headers?.get?.('x-user-id');
             if (headerVal) return headerVal;
           }
-          return req?.ip || 'anonymous';
+          return getClientIp(req, 'anonymous', {
+            trustProxy: this.trustProxy,
+            trustedCdnHeader: this.trustedCdnHeader,
+          });
         });
 
     // Bind methods for direct extraction
@@ -124,6 +130,60 @@ class FeatureFlagManager {
   }
 
   /**
+   * Build a normalized evaluation context from an Express/Node request
+   * @param {Object} req
+   * @returns {Object}
+   */
+  buildContext(req) {
+    const authUser = req?.auth
+      ? (typeof req.auth.user === 'function' ? req.auth.user() : req.auth.user)
+      : null;
+    const ip = getClientIp(req, '127.0.0.1', {
+      trustProxy: this.trustProxy,
+      trustedCdnHeader: this.trustedCdnHeader,
+    });
+    return {
+      user: req?.user || authUser || null,
+      session: req?.session || null,
+      ip,
+      distinctId: this.identify(req),
+      path: req?.path,
+      query: req?.query,
+    };
+  }
+
+  /**
+   * Build a normalized evaluation context from a Hono context
+   * @param {Object} c
+   * @returns {Object}
+   */
+  buildHonoContext(c) {
+    const user = c?.get?.('user') || c?.req?.user || null;
+    const rawHeaders = typeof c?.req?.header === 'function' ? c.req.header() : undefined;
+    const honoReq = {
+      headers: rawHeaders && typeof rawHeaders === 'object' ? rawHeaders : (c?.req?.headers || {}),
+      header: typeof c?.req?.header === 'function' ? (name) => c.req.header(name) : undefined,
+      socket: c?.env?.remoteAddr ? { remoteAddress: c.env.remoteAddr } : undefined,
+    };
+    const ip = getClientIp(honoReq, '127.0.0.1', {
+      trustProxy: this.trustProxy,
+      trustedCdnHeader: this.trustedCdnHeader,
+    });
+    const customId = this.identify ? this.identify({ ...c?.req, ...honoReq, user, ip }) : null;
+    const distinctId =
+      (customId && customId !== 'anonymous' ? customId : null) ||
+      user?.id ||
+      user?.email ||
+      undefined;
+    return {
+      user,
+      distinctId,
+      ip,
+      path: c?.req?.path || '/',
+    };
+  }
+
+  /**
    * Universal Express & Hono Middleware
    */
   middleware() {
@@ -135,30 +195,11 @@ class FeatureFlagManager {
         const c = reqOrC;
         const next = resOrNext;
 
-        const buildHonoContext = () => {
-          const user = c.get?.('user') || c.req?.user || null;
-          const ip = c.req?.header
-            ? (c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || '127.0.0.1')
-            : '127.0.0.1';
-          const customId = this.identify ? this.identify({ ...c.req, user, ip }) : null;
-          const distinctId =
-            (customId && customId !== 'anonymous' ? customId : null) ||
-            user?.id ||
-            user?.email ||
-            undefined;
-          return {
-            user,
-            distinctId,
-            ip,
-            path: c.req?.path || '/',
-          };
-        };
-
         const lazyFlags = {
-          isEnabled: (key, customCtx) => this.isEnabled(key, Object.assign(buildHonoContext(), customCtx)),
-          getVariant: (key, customCtx) => this.getVariant(key, Object.assign(buildHonoContext(), customCtx)),
-          evaluate: (key, customCtx) => this.evaluate(key, Object.assign(buildHonoContext(), customCtx)),
-          all: (customCtx) => this.getAllFlags(Object.assign(buildHonoContext(), customCtx)),
+          isEnabled: (key, customCtx) => this.isEnabled(key, Object.assign(this.buildHonoContext(c), customCtx)),
+          getVariant: (key, customCtx) => this.getVariant(key, Object.assign(this.buildHonoContext(c), customCtx)),
+          evaluate: (key, customCtx) => this.evaluate(key, Object.assign(this.buildHonoContext(c), customCtx)),
+          all: (customCtx) => this.getAllFlags(Object.assign(this.buildHonoContext(c), customCtx)),
         };
 
         if (typeof c.set === 'function') {
@@ -177,30 +218,16 @@ class FeatureFlagManager {
       const res = resOrNext;
       const next = maybeNext || (() => {});
 
-      const buildContext = () => {
-        const authUser = req.auth
-          ? (typeof req.auth.user === 'function' ? req.auth.user() : req.auth.user)
-          : null;
-        return {
-          user: req.user || authUser || null,
-          session: req.session || null,
-          ip: req.ip || req.connection?.remoteAddress || '127.0.0.1',
-          distinctId: this.identify(req),
-          path: req.path,
-          query: req.query,
-        };
-      };
-
       // Lazily evaluate context so route-level auth middleware (e.g. jwt/auth) is reflected
       const flagsContext = {
-        isEnabled: (key) => this.isEnabled(key, buildContext()),
-        getVariant: (key) => this.getVariant(key, buildContext()),
-        evaluate: (key) => this.evaluate(key, buildContext()),
-        all: () => this.getAllFlags(buildContext()),
+        isEnabled: (key) => this.isEnabled(key, this.buildContext(req)),
+        getVariant: (key) => this.getVariant(key, this.buildContext(req)),
+        evaluate: (key) => this.evaluate(key, this.buildContext(req)),
+        all: () => this.getAllFlags(this.buildContext(req)),
       };
       req.flags = flagsContext;
-      req.hasFeature = (key, customCtx) => this.isEnabled(key, Object.assign(buildContext(), customCtx));
-      req.getVariant = (key, customCtx) => this.getVariant(key, Object.assign(buildContext(), customCtx));
+      req.hasFeature = (key, customCtx) => this.isEnabled(key, Object.assign(this.buildContext(req), customCtx));
+      req.getVariant = (key, customCtx) => this.getVariant(key, Object.assign(this.buildContext(req), customCtx));
 
       if (res && res.locals) {
         res.locals.hasFeature = req.hasFeature;
@@ -232,7 +259,7 @@ class FeatureFlagManager {
         const next = resOrNext;
         const isEnabled = typeof c.get === 'function' && typeof c.get('hasFeature') === 'function'
           ? c.get('hasFeature')(flagKey)
-          : (typeof c.hasFeature === 'function' ? c.hasFeature(flagKey) : this.isEnabled(flagKey, c.req));
+          : (typeof c.hasFeature === 'function' ? c.hasFeature(flagKey) : this.isEnabled(flagKey, this.buildHonoContext(c)));
 
         if (isEnabled) {
           return next();
@@ -257,7 +284,7 @@ class FeatureFlagManager {
       const next = maybeNext || (() => {});
       const isEnabled = typeof req?.hasFeature === 'function'
         ? req.hasFeature(flagKey)
-        : this.isEnabled(flagKey, req);
+        : this.isEnabled(flagKey, this.buildContext(req));
 
       if (isEnabled) {
         return next();

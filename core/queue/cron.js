@@ -169,16 +169,12 @@ function parseField(field, min, max, nameMap = null, isDow = false) {
   return values;
 }
 
-/**
- * Helper to extract date components according to UTC, Timezone, or Local time
- * @param {Date} date
- * @param {boolean} utc
- * @param {string|null} timezone
- * @returns {{ year: number, month: number, dom: number, hour: number, minute: number, second: number, dow: number }}
- */
-function getDateParts(date, utc, timezone) {
-  if (timezone && timezone.toUpperCase() !== 'UTC') {
-    const dtf = new Intl.DateTimeFormat('en-US', {
+const dtfCache = new Map();
+
+function getTimezoneFormatter(timezone) {
+  let dtf = dtfCache.get(timezone);
+  if (!dtf) {
+    dtf = new Intl.DateTimeFormat('en-US', {
       timeZone: timezone,
       year: 'numeric',
       month: 'numeric',
@@ -189,14 +185,32 @@ function getDateParts(date, utc, timezone) {
       weekday: 'short',
       hourCycle: 'h23',
     });
+    if (dtfCache.size < 128) {
+      dtfCache.set(timezone, dtf);
+    }
+  }
+  return dtf;
+}
+
+/**
+ * Helper to extract date components according to UTC, Timezone, or Local time
+ * @param {Date} date
+ * @param {boolean} utc
+ * @param {string|null} timezone
+ * @returns {{ year: number, month: number, dom: number, hour: number, minute: number, second: number, dow: number }}
+ */
+function getDateParts(date, utc, timezone) {
+  if (timezone && timezone.toUpperCase() !== 'UTC') {
+    const dtf = getTimezoneFormatter(timezone);
     const parts = dtf.formatToParts(date);
     const map = {};
     for (const p of parts) map[p.type] = p.value;
+    const rawHour = parseInt(map.hour, 10);
     return {
       year: parseInt(map.year, 10),
       month: parseInt(map.month, 10),
       dom: parseInt(map.day, 10),
-      hour: parseInt(map.hour, 10),
+      hour: rawHour === 24 ? 0 : rawHour,
       minute: parseInt(map.minute, 10),
       second: parseInt(map.second, 10),
       dow: DAY_NAMES[map.weekday.toLowerCase()] ?? 0,
@@ -424,27 +438,32 @@ class CronExpression {
   }
 
   /**
-   * Timezone-aware next date solver
+   * Timezone-aware next date solver.
+   * Uses relative minute increments derived from local timezone parts so positive,
+   * negative, fractional (e.g. UTC+5:30, UTC+5:45), and DST-transitioning offsets
+   * never overshoot or corrupt local minutes/midnight boundaries.
    * @private
    */
   _getNextDateTimezone(fromDate) {
-    // Advance 1 minute from fromDate in UTC
+    // Advance 1 minute from fromDate (truncating seconds/ms)
     const d = new Date(fromDate.getTime());
     d.setUTCSeconds(0, 0);
-    d.setUTCMinutes(d.getUTCMinutes() + 1);
+    d.setTime(d.getTime() + 60_000);
 
     const initialParts = getDateParts(d, false, this.timezone);
     const startYear = initialParts.year;
     const maxYear = startYear + 5;
 
-    // Fast scan jumping through timezone parts
+    // Fast scan jumping through timezone parts using relative minute deltas
     while (true) {
       const parts = getDateParts(d, false, this.timezone);
       if (parts.year > maxYear) return null;
 
       if (!this.months.has(parts.month)) {
-        d.setUTCDate(d.getUTCDate() + 1);
-        d.setUTCHours(0, 0, 0, 0);
+        // Advance toward next local day 00:00 with a 60m DST safety buffer
+        const deltaMin = (24 - parts.hour) * 60 - parts.minute;
+        const stepMin = deltaMin > 60 ? deltaMin - 60 : Math.max(1, deltaMin);
+        d.setTime(d.getTime() + stepMin * 60_000);
         continue;
       }
 
@@ -457,18 +476,22 @@ class CronExpression {
         : (this.doms.has(parts.dom) || this.dows.has(parts.dow));
 
       if (!dayMatch) {
-        d.setUTCDate(d.getUTCDate() + 1);
-        d.setUTCHours(0, 0, 0, 0);
+        const deltaMin = (24 - parts.hour) * 60 - parts.minute;
+        const stepMin = deltaMin > 60 ? deltaMin - 60 : Math.max(1, deltaMin);
+        d.setTime(d.getTime() + stepMin * 60_000);
         continue;
       }
 
       if (!this.hours.has(parts.hour)) {
         const nextH = findNextInSet(this.hours, parts.hour);
         if (nextH !== null) {
-          d.setUTCHours(d.getUTCHours() + (nextH - parts.hour), 0, 0, 0);
+          const deltaMin = (nextH - parts.hour) * 60 - parts.minute;
+          const stepMin = deltaMin > 60 ? deltaMin - 60 : Math.max(1, deltaMin);
+          d.setTime(d.getTime() + stepMin * 60_000);
         } else {
-          d.setUTCDate(d.getUTCDate() + 1);
-          d.setUTCHours(0, 0, 0, 0);
+          const deltaMin = (24 - parts.hour) * 60 - parts.minute;
+          const stepMin = deltaMin > 60 ? deltaMin - 60 : Math.max(1, deltaMin);
+          d.setTime(d.getTime() + stepMin * 60_000);
         }
         continue;
       }
@@ -476,9 +499,9 @@ class CronExpression {
       if (!this.minutes.has(parts.minute)) {
         const nextM = findNextInSet(this.minutes, parts.minute);
         if (nextM !== null) {
-          d.setUTCMinutes(d.getUTCMinutes() + (nextM - parts.minute), 0, 0);
+          d.setTime(d.getTime() + (nextM - parts.minute) * 60_000);
         } else {
-          d.setUTCHours(d.getUTCHours() + 1, 0, 0, 0);
+          d.setTime(d.getTime() + (60 - parts.minute) * 60_000);
         }
         continue;
       }

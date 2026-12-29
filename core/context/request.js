@@ -253,7 +253,53 @@ async function useTransaction(callback) {
         },
       });
 
-      const txCtx = { ...current, db: txDb, trx: actualTrx };
+      const txCtx = Object.assign(Object.create(current), { db: txDb, trx: actualTrx });
+
+      // Rebind txCtx.service so useService() inside useTransaction() propagates txDb / trx cleanly
+      const origService = (typeof current.service === 'function' ? current.service : null)
+        || (typeof current.req?.service === 'function' ? current.req.service : null);
+      const registry = (origService && origService._registry)
+        || current.serviceRegistry
+        || current.app?.serviceRegistry
+        || null;
+
+      if (origService || (registry && typeof registry.call === 'function')) {
+        const reboundService = (name, input, opts) => {
+          if (registry && typeof registry.call === 'function') {
+            const callCtx = (opts && opts.ctx) ? opts.ctx : txCtx;
+            return registry.call(name, input, callCtx, opts);
+          }
+          const mergedOpts = opts ? { ...opts, ctx: opts.ctx || txCtx } : { ctx: txCtx };
+          return origService(name, input, mergedOpts);
+        };
+        reboundService.call = reboundService;
+        reboundService.execute = reboundService;
+        if (origService) {
+          if (typeof origService.invalidate === 'function') {
+            reboundService.invalidate = (name, input, ctx) => origService.invalidate(name, input, ctx || txCtx);
+          }
+          if (typeof origService.clearCache === 'function') {
+            reboundService.clearCache = origService.clearCache;
+          }
+          if (typeof origService.invalidateByTag === 'function') {
+            reboundService.invalidateByTag = origService.invalidateByTag;
+          }
+          if (typeof origService.invalidateByTags === 'function') {
+            reboundService.invalidateByTags = origService.invalidateByTags;
+          }
+          if (typeof origService.invalidateTag === 'function') {
+            reboundService.invalidateTag = origService.invalidateTag;
+          }
+          if (typeof origService.invalidateTags === 'function') {
+            reboundService.invalidateTags = origService.invalidateTags;
+          }
+        }
+        if (registry) {
+          reboundService._registry = registry;
+        }
+        txCtx.service = reboundService;
+      }
+
       return requestContextStorage.run(txCtx, () => callback(trxOrCtx));
     });
   }

@@ -11,6 +11,11 @@ const fs = require('fs');
 const path = require('path');
 
 const SUPPORTED_TEMPLATE_EXTS = new Set(['.njk', '.html']);
+const ROUTE_GROUP_RE = /^\([^)]+\)$/;
+
+function escapeRegex(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 /**
  * Recursively scans directory for page files
@@ -38,11 +43,12 @@ function scanPagesForExport(dir, baseDir = dir) {
       if (!SUPPORTED_TEMPLATE_EXTS.has(ext)) continue;
 
       const withoutExt = relPath.slice(0, -ext.length);
-      const parts = withoutExt.split(path.sep);
+      // Strip Next.js/Webspresso route group folders like (marketing) or (auth)
+      const parts = withoutExt.split(path.sep).filter((seg) => !ROUTE_GROUP_RE.test(seg));
 
       // Normalize index
       let routePath = '';
-      if (parts.length === 1 && parts[0] === 'index') {
+      if (parts.length === 0 || (parts.length === 1 && parts[0] === 'index')) {
         routePath = '/';
       } else if (parts[parts.length - 1] === 'index') {
         routePath = '/' + parts.slice(0, -1).join('/');
@@ -126,7 +132,9 @@ async function discoverExportRoutes(options = {}) {
             for (const paramObj of paramsList) {
               let resolvedUrl = item.routePath;
               for (const [key, val] of Object.entries(paramObj || {})) {
-                resolvedUrl = resolvedUrl.replace(new RegExp(`\\[${key}\\]`, 'g'), String(val));
+                const escapedKey = escapeRegex(key);
+                const encodedVal = encodeURIComponent(String(val));
+                resolvedUrl = resolvedUrl.replace(new RegExp(`\\[${escapedKey}\\]`, 'g'), encodedVal);
               }
 
               if (!resolvedUrl.includes('[') && !visitedPaths.has(resolvedUrl)) {

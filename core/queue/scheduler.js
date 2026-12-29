@@ -22,6 +22,7 @@ class TaskScheduler {
 
     this.queue = queue;
     this.maxIntervalMs = Math.max(100, options.maxIntervalMs || 60000);
+    this.keepAlive = options.keepAlive === true;
     this.isRunning = false;
     this._timer = null;
 
@@ -298,22 +299,50 @@ class TaskScheduler {
   }
 
   /**
-   * Internal job settled handler for overlap tracking
+   * Internal job settled handler for overlap tracking.
+   * Accepts either a Job object (`{ id }`) or a raw jobId (string/number),
+   * such as emitted by `QueueManager.cancelJob(jobId)`.
    * @private
    */
-  _handleJobSettled(job, err, result) {
+  _handleJobSettled(jobOrId, err, result) {
+    if (jobOrId === null || jobOrId === undefined) return;
+    const jobId = typeof jobOrId === 'object' ? jobOrId.id : jobOrId;
+    if (jobId === null || jobId === undefined) return;
+
+    const normalizedId = String(jobId);
+
     for (const s of this.schedules.values()) {
-      if (s.activeJobIds?.has(job.id) || s.activeJobId === job.id) {
+      let matchedId = null;
+      if (s.activeJobIds?.has(jobId)) {
+        matchedId = jobId;
+      } else if (s.activeJobIds && s.activeJobIds.size > 0) {
+        for (const activeId of s.activeJobIds) {
+          if (String(activeId) === normalizedId) {
+            matchedId = activeId;
+            break;
+          }
+        }
+      }
+
+      const isActiveMatch =
+        matchedId !== null ||
+        s.activeJobId === jobId ||
+        (s.activeJobId !== null && s.activeJobId !== undefined && String(s.activeJobId) === normalizedId);
+
+      if (isActiveMatch) {
         if (s.activeJobIds) {
-          s.activeJobIds.delete(job.id);
+          s.activeJobIds.delete(jobId);
+          if (matchedId !== null) {
+            s.activeJobIds.delete(matchedId);
+          }
         }
         if (!s.activeJobIds || s.activeJobIds.size === 0) {
           s.isRunning = false;
           s.activeJobId = null;
         } else {
-          s.activeJobId = s.activeJobIds.values().next().value || null;
+          s.activeJobId = s.activeJobIds.values().next().value ?? null;
         }
-        this.queue.emit('schedule:finished', s, job, err ? { error: err } : { result });
+        this.queue.emit('schedule:finished', s, jobOrId, err ? { error: err } : { result });
         break;
       }
     }
@@ -350,6 +379,9 @@ class TaskScheduler {
     const delay = Math.max(0, Math.min(earliest - now, this.maxIntervalMs));
 
     this._timer = setTimeout(() => this._tick(), delay);
+    if (!this.keepAlive && this._timer && typeof this._timer.unref === 'function') {
+      this._timer.unref();
+    }
   }
 
   /**

@@ -14,6 +14,8 @@ try {
   nodemailer = null;
 }
 
+const DEFAULT_MAX_MEMORY_MESSAGES = 1000;
+
 /**
  * In-Memory Transport for testing & local development dev inbox (Django MemoryEmailBackend)
  */
@@ -22,10 +24,12 @@ class MemoryTransport {
     this.name = 'memory';
     this.outbox = [];
     this.options = options;
+    const max = options.maxMessages;
+    this.maxMessages = Number.isInteger(max) && max > 0 ? max : DEFAULT_MAX_MEMORY_MESSAGES;
   }
 
   /**
-   * Send mail into in-memory outbox array
+   * Send mail into in-memory outbox array (bounded ring buffer)
    * @param {Object} mailOptions
    * @returns {Promise<Object>}
    */
@@ -39,6 +43,9 @@ class MemoryTransport {
     };
 
     this.outbox.push(sentEntry);
+    if (this.outbox.length > this.maxMessages) {
+      this.outbox.splice(0, this.outbox.length - this.maxMessages);
+    }
 
     return {
       messageId: id,
@@ -139,11 +146,8 @@ class FileTransport {
       sentAt: new Date().toISOString(),
     };
 
-    try {
-      fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
-    } catch (err) {
-      console.warn('[FileTransport] Failed to write file:', err.message);
-    }
+    await fs.promises.mkdir(this.dir, { recursive: true });
+    await fs.promises.writeFile(filePath, JSON.stringify(data, null, 2), 'utf-8');
 
     return {
       messageId: id,
@@ -207,26 +211,27 @@ function resolveTransport(options = {}) {
 
   // 3. SMTP configuration
   const smtp = options.smtp || smtpFromEnv();
-  if (smtp && nodemailer) {
+  if (smtp) {
+    if (!nodemailer) {
+      throw new Error('nodemailer is required for SMTP transport. Install it with: npm install nodemailer');
+    }
     return nodemailer.createTransport(smtp);
   }
 
   // 4. Fallback defaults by environment
   const env = process.env.NODE_ENV || 'development';
+  if (env === 'production') {
+    throw new Error(
+      '[Mail] SMTP_HOST (or explicit mail transport/backend) is required in production. Refusing to silently fall back to MemoryTransport.'
+    );
+  }
+
   if (env === 'test') {
     return new MemoryTransport(options);
   }
 
-  if (!smtp) {
-    // If running in development with no SMTP, gracefully use MemoryTransport
-    return new MemoryTransport(options);
-  }
-
-  if (!nodemailer) {
-    throw new Error('nodemailer is required for SMTP transport. Install it with: npm install nodemailer');
-  }
-
-  return nodemailer.createTransport(smtp);
+  // If running in development with no SMTP, gracefully use MemoryTransport
+  return new MemoryTransport(options);
 }
 
 module.exports = {

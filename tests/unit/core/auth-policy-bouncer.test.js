@@ -400,7 +400,7 @@ describe('core/auth/user-agent.js', () => {
           'x-forwarded-for': '203.0.113.195, 70.41.3.18, 150.172.238.178',
         },
       };
-      expect(getClientIp(req)).toBe('203.0.113.195');
+      expect(getClientIp(req, '127.0.0.1', { trustProxy: true })).toBe('203.0.113.195');
     });
 
     it('extracts IP from x-forwarded-for array', () => {
@@ -409,11 +409,11 @@ describe('core/auth/user-agent.js', () => {
           'x-forwarded-for': ['198.51.100.1', '198.51.100.2'],
         },
       };
-      expect(getClientIp(req)).toBe('198.51.100.1');
+      expect(getClientIp(req, '127.0.0.1', { trustProxy: true })).toBe('198.51.100.1');
     });
 
     it('extracts IP from other headers and socket properties', () => {
-      expect(getClientIp({ headers: { 'x-real-ip': '192.168.1.10' } })).toBe('192.168.1.10');
+      expect(getClientIp({ headers: { 'x-real-ip': '192.168.1.10' } }, '127.0.0.1', { trustProxy: true })).toBe('192.168.1.10');
       expect(getClientIp({ ip: '10.0.0.1' })).toBe('10.0.0.1');
       expect(getClientIp({ connection: { remoteAddress: '172.16.0.5' } })).toBe('172.16.0.5');
       expect(getClientIp({ socket: { remoteAddress: '172.16.0.6' } })).toBe('172.16.0.6');
@@ -753,7 +753,12 @@ describe('core/auth/magic-link.js', () => {
 
       await handler(req, res);
       expect(res.status).toHaveBeenCalledWith(500);
-      expect(res.json).toHaveBeenCalledWith({ error: 'SMTP connection error' });
+      expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+        status: 500,
+        code: 'INTERNAL_SERVER_ERROR',
+        error: 'Internal Server Error',
+        message: 'SMTP connection error',
+      }));
     });
   });
 });

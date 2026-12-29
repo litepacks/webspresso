@@ -22,6 +22,9 @@ function createContentCache(ttlMs = null, maxEntries = 2000) {
       store.delete(key);
       return undefined;
     }
+    // Refresh recency for true LRU eviction order
+    store.delete(key);
+    store.set(key, entry);
     return entry.value;
   }
 
@@ -30,7 +33,9 @@ function createContentCache(ttlMs = null, maxEntries = 2000) {
    * @param {unknown} value
    */
   function set(key, value) {
-    if (!store.has(key) && store.size >= maxEntries) {
+    if (store.has(key)) {
+      store.delete(key);
+    } else if (store.size >= maxEntries) {
       const oldestKey = store.keys().next().value;
       if (oldestKey !== undefined) store.delete(oldestKey);
     }

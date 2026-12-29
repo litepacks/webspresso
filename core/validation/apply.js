@@ -7,6 +7,7 @@
  */
 
 const { ensureZodCompat } = require('./zod-introspect');
+const { sanitizeInput } = require('./index');
 ensureZodCompat();
 
 const EMPTY_INPUT = Object.freeze({
@@ -18,6 +19,7 @@ const EMPTY_INPUT = Object.freeze({
 /**
  * Apply compiled schema to request
  * Parses body, params, and query against their respective schemas
+ * Sanitizes inputs against prototype pollution before validation
  * Stores validated results in req.input
  * 
  * @param {Object} req - Express request object
@@ -41,17 +43,17 @@ function applySchema(req, compiledSchema) {
 
   // Parse body if schema exists
   if (compiledSchema.body) {
-    req.input.body = compiledSchema.body.parse(req.body);
+    req.input.body = compiledSchema.body.parse(sanitizeInput(req.body));
   }
 
   // Parse params if schema exists
   if (compiledSchema.params) {
-    req.input.params = compiledSchema.params.parse(req.params);
+    req.input.params = compiledSchema.params.parse(sanitizeInput(req.params));
   }
 
   // Parse query if schema exists
   if (compiledSchema.query) {
-    req.input.query = compiledSchema.query.parse(req.query);
+    req.input.query = compiledSchema.query.parse(sanitizeInput(req.query));
   }
 }
 

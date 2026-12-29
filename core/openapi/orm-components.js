@@ -16,11 +16,15 @@ function generateOrmOpenApiSchemas(options = {}) {
   for (const [name, model] of models) {
     if (exclude.includes(name)) continue;
 
+    const hiddenSet = new Set(Array.isArray(model.hidden) ? model.hidden : []);
+
     const properties = {};
     const required = [];
 
     if (model.columns) {
       for (const [colName, meta] of model.columns) {
+        if (hiddenSet.has(colName) || meta.hidden) continue;
+
         properties[colName] = columnToOpenApiType(meta);
 
         if (!meta.nullable && !meta.autoIncrement && meta.default === undefined) {
@@ -41,6 +45,7 @@ function generateOrmOpenApiSchemas(options = {}) {
     if (model.columns) {
       for (const [colName, meta] of model.columns) {
         if (meta.autoIncrement || meta.auto) continue;
+        if (hiddenSet.has(colName) || meta.hidden) continue;
 
         inputProperties[colName] = columnToOpenApiType(meta);
 

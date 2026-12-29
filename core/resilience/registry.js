@@ -9,13 +9,22 @@
 const { CircuitBreaker } = require('./circuit-breaker');
 
 class CircuitBreakerRegistry {
-  constructor() {
+  /**
+   * @param {Object} [options]
+   * @param {number} [options.maxBreakers=Infinity] - Optional cap on registered breakers (evicts least-recently-used when exceeded)
+   */
+  constructor(options = {}) {
     /** @type {Map<string, CircuitBreaker>} */
     this.breakers = new Map();
+    this.maxBreakers =
+      typeof options.maxBreakers === 'number' && Number.isFinite(options.maxBreakers) && options.maxBreakers > 0
+        ? Math.floor(options.maxBreakers)
+        : Infinity;
   }
 
   /**
    * Retrieve an existing circuit breaker or create a new one with options.
+   * Refreshes recency on hit and enforces `maxBreakers` LRU eviction when configured.
    *
    * @param {string} name - Unique breaker identifier
    * @param {import('./circuit-breaker').CircuitBreakerOptions} [options]
@@ -26,13 +35,28 @@ class CircuitBreakerRegistry {
       name = 'default';
     }
 
-    if (!this.breakers.has(name)) {
-      const breaker = new CircuitBreaker({ name, ...options });
-      this.breakers.set(name, breaker);
-      return breaker;
+    if (this.breakers.has(name)) {
+      const existing = this.breakers.get(name);
+      // Refresh recency in Map order
+      this.breakers.delete(name);
+      this.breakers.set(name, existing);
+      return existing;
     }
 
-    return this.breakers.get(name);
+    if (this.breakers.size >= this.maxBreakers) {
+      const oldestKey = this.breakers.keys().next().value;
+      if (oldestKey !== undefined) {
+        const evicted = this.breakers.get(oldestKey);
+        if (evicted && typeof evicted.removeAllListeners === 'function') {
+          evicted.removeAllListeners();
+        }
+        this.breakers.delete(oldestKey);
+      }
+    }
+
+    const breaker = new CircuitBreaker({ name, ...options });
+    this.breakers.set(name, breaker);
+    return breaker;
   }
 
   /**

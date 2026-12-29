@@ -9,14 +9,15 @@
 
 const crypto = require('crypto');
 const { safeCompare } = require('../utils/crypto');
-const { MetricsRegistry } = require('./registry');
+const { MetricsRegistry, DEFAULT_MAX_SERIES } = require('./registry');
 const {
   collectSystemMetrics,
   collectDatabaseMetrics,
   collectCacheMetrics,
   collectResilienceMetrics,
 } = require('./collectors');
-const { extractTraceContext } = require('../logger/trace');
+const { acquireEventLoopMonitor } = require('../health/probes');
+const { extractTraceContext, formatW3cTraceparent } = require('../logger/trace');
 
 /**
  * 32 lowercase hex chars (W3C trace-id width) from a pooled random UUID.
@@ -48,6 +49,9 @@ function normalizeMetricsConfig(options) {
     traceHeader: raw.traceHeader !== false,
     auth: raw.auth || null, // string token, or { token: '...' }
     buckets: Array.isArray(raw.buckets) ? raw.buckets : [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
+    maxSeries: typeof raw.maxSeries === 'number' && Number.isFinite(raw.maxSeries) && raw.maxSeries > 0
+      ? Math.floor(raw.maxSeries)
+      : DEFAULT_MAX_SERIES,
   };
 }
 
@@ -59,7 +63,24 @@ function normalizeMetricsConfig(options) {
  */
 function createMetricsManager(options = {}, context = {}) {
   const config = normalizeMetricsConfig(options);
-  const registry = new MetricsRegistry();
+  const registry = new MetricsRegistry({ maxSeries: config.maxSeries });
+  let eventLoopMonitor = null;
+
+  function ensureEventLoopMonitor() {
+    if (!eventLoopMonitor) {
+      eventLoopMonitor = acquireEventLoopMonitor();
+    }
+    return eventLoopMonitor;
+  }
+
+  function destroy() {
+    if (eventLoopMonitor) {
+      try {
+        eventLoopMonitor.destroy();
+      } catch (_) {}
+      eventLoopMonitor = null;
+    }
+  }
 
   // Core HTTP metrics
   const requestsTotal = registry.counter(
@@ -98,9 +119,8 @@ function createMetricsManager(options = {}, context = {}) {
         res.setHeader('x-trace-id', traceId);
       }
       if (!res.getHeader('traceparent')) {
-        const cleanTraceId = String(traceId).replace(/-/g, '').padStart(32, '0').slice(0, 32);
-        const cleanSpanId = String(spanId).replace(/-/g, '').padStart(16, '0').slice(0, 16);
-        res.setHeader('traceparent', `00-${cleanTraceId}-${cleanSpanId}-01`);
+        const sampled = traceCtx.platform !== 'generic' ? Boolean(traceCtx.sampled) : true;
+        res.setHeader('traceparent', formatW3cTraceparent({ traceId, spanId, sampled }));
       }
     }
 
@@ -126,14 +146,12 @@ function createMetricsManager(options = {}, context = {}) {
         const method = req.method || 'GET';
         const status = String(res.statusCode || 200);
 
-        // Extract normalized route path; collapse unmatched 3xx/4xx/5xx responses to prevent cardinality DoS
+        // Extract normalized route path; collapse all unmatched routes (including 2xx) to prevent cardinality DoS
         let route;
         if (req.route && req.route.path) {
-          route = String(req.route.path);
-        } else if (res.statusCode >= 300) {
-          route = '__unmatched__';
+          route = req.baseUrl ? `${req.baseUrl}${req.route.path}` : String(req.route.path);
         } else {
-          route = req.path || '/';
+          route = '__unmatched__';
         }
 
         requestsTotal.inc({ method, route, status });
@@ -157,7 +175,7 @@ function createMetricsManager(options = {}, context = {}) {
     const ctx = { ...context, ...scrapeContext };
 
     if (config.collectDefault) {
-      collectSystemMetrics(registry);
+      collectSystemMetrics(registry, ensureEventLoopMonitor());
       collectDatabaseMetrics(registry, ctx.db);
       collectCacheMetrics(registry, ctx.cache);
       collectResilienceMetrics(registry, ctx.breakers);
@@ -175,7 +193,7 @@ function createMetricsManager(options = {}, context = {}) {
     const ctx = { ...context, ...scrapeContext };
 
     if (config.collectDefault) {
-      collectSystemMetrics(registry);
+      collectSystemMetrics(registry, ensureEventLoopMonitor());
       collectDatabaseMetrics(registry, ctx.db);
       collectCacheMetrics(registry, ctx.cache);
       collectResilienceMetrics(registry, ctx.breakers);
@@ -193,6 +211,7 @@ function createMetricsManager(options = {}, context = {}) {
     requestsTotal,
     requestDuration,
     activeRequests,
+    destroy,
   };
 }
 
@@ -262,6 +281,13 @@ function setupMetricsMiddleware(app, options, context = {}) {
   app.get(config.path, metricsHandler);
   if (!config.path.endsWith('.json')) {
     app.get(`${config.path}.json`, metricsHandler);
+  }
+
+  const shutdownManager = context.shutdownManager || app.shutdownManager;
+  if (shutdownManager && typeof shutdownManager.onShutdown === 'function') {
+    shutdownManager.onShutdown(() => {
+      manager.destroy();
+    });
   }
 
   return manager;

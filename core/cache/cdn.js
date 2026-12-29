@@ -9,7 +9,7 @@
 const { parseDurationMs } = require('../utils/time');
 
 /**
- * Format duration input (number in seconds or ms, or duration string like '1h', '5m') to seconds
+ * Format duration input (number in seconds, or duration string like '1h', '5m') to seconds
  * @param {string|number} val
  * @param {number} defaultSeconds
  * @returns {number}
@@ -17,12 +17,12 @@ const { parseDurationMs } = require('../utils/time');
 function toSeconds(val, defaultSeconds = 0) {
   if (val === undefined || val === null) return defaultSeconds;
   if (typeof val === 'number') {
-    // If greater than 100_000, likely passed as ms
-    return val > 100000 ? Math.floor(val / 1000) : val;
+    if (!Number.isFinite(val)) return defaultSeconds;
+    return Math.max(0, Math.floor(val));
   }
   if (typeof val === 'string') {
     const ms = parseDurationMs(val, defaultSeconds * 1000);
-    return Math.floor(ms / 1000);
+    return Math.max(0, Math.floor(ms / 1000));
   }
   return defaultSeconds;
 }
@@ -132,7 +132,29 @@ class CdnPurgeClient {
     this.serviceId = options.serviceId || process.env.FASTLY_SERVICE_ID;
     this.customPurge = options.purge || null;
     this.maxHistory = options.maxHistory || 1000;
+    this.timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+      ? options.timeoutMs
+      : (options.timeout !== undefined ? parseDurationMs(options.timeout, 10000) : 10000);
     this.purgedHistory = [];
+  }
+
+  /**
+   * Execute fetch with an AbortController timeout so hanging CDN APIs cannot stall requests indefinitely.
+   * @private
+   */
+  async _fetchWithTimeout(url, init = {}) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort(new Error(`[CdnPurgeClient] Request timed out after ${this.timeoutMs}ms`));
+    }, this.timeoutMs);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   _recordHistory(entry) {
@@ -172,7 +194,7 @@ class CdnPurgeClient {
       }
 
       const url = `https://api.cloudflare.com/client/v4/zones/${this.zoneId}/purge_cache`;
-      const response = await fetch(url, {
+      const response = await this._fetchWithTimeout(url, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${this.apiToken}`,
@@ -197,7 +219,7 @@ class CdnPurgeClient {
 
       for (const tag of cleanTags) {
         const url = `https://api.fastly.com/service/${encodeURIComponent(this.serviceId)}/purge/${encodeURIComponent(tag)}`;
-        const response = await fetch(url, {
+        const response = await this._fetchWithTimeout(url, {
           method: 'POST',
           headers: {
             'Fastly-Key': this.apiToken,
@@ -233,7 +255,7 @@ class CdnPurgeClient {
 
     if (this.provider === 'cloudflare') {
       const url = `https://api.cloudflare.com/client/v4/zones/${this.zoneId}/purge_cache`;
-      const response = await fetch(url, {
+      const response = await this._fetchWithTimeout(url, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${this.apiToken}`,
@@ -251,7 +273,7 @@ class CdnPurgeClient {
         throw new Error('[CdnPurgeClient] Fastly purgeAll requires serviceId and apiToken.');
       }
       const url = `https://api.fastly.com/service/${encodeURIComponent(this.serviceId)}/purge_all`;
-      const response = await fetch(url, {
+      const response = await this._fetchWithTimeout(url, {
         method: 'POST',
         headers: {
           'Fastly-Key': this.apiToken,

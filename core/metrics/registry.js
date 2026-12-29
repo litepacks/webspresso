@@ -7,6 +7,34 @@
 
 'use strict';
 
+const DEFAULT_MAX_SERIES = 2000;
+const OVERFLOW_LABELS = Object.freeze({ __overflow__: 'true' });
+
+/**
+ * Normalize maxSeries cardinality limit
+ * @param {number} [maxSeries]
+ * @returns {number}
+ */
+function normalizeMaxSeries(maxSeries) {
+  if (typeof maxSeries === 'number' && Number.isFinite(maxSeries) && maxSeries > 0) {
+    return Math.floor(maxSeries);
+  }
+  return DEFAULT_MAX_SERIES;
+}
+
+/**
+ * Format numeric metric value according to Prometheus text exposition specification
+ * (NaN -> "NaN", +Infinity -> "+Inf", -Infinity -> "-Inf")
+ * @param {number} value
+ * @returns {string}
+ */
+function formatPrometheusValue(value) {
+  if (Number.isNaN(value)) return 'NaN';
+  if (value === Infinity) return '+Inf';
+  if (value === -Infinity) return '-Inf';
+  return String(value);
+}
+
 /**
  * Format label object into Prometheus label string
  * e.g. { method: 'GET', status: '200' } -> '{method="GET",status="200"}'
@@ -22,31 +50,41 @@ function formatLabels(labels) {
 }
 
 /**
- * Create a cache key for labels
+ * Create a collision-free cache key for labels using length-prefixed serialization.
+ * Unambiguously distinguishes values containing '=', ',', ';', ':', quotes, or newlines.
  * @param {Record<string, string|number>} labels
  * @returns {string}
  */
 function labelsKey(labels) {
   if (!labels) return '';
-  // Runs several times per HTTP request (counters + histogram). Avoid entries()/map()
-  // allocations and the much slower localeCompare(); keys only need a stable order.
   const keys = Object.keys(labels);
   const len = keys.length;
   if (len === 0) return '';
-  if (len === 1) return `${keys[0]}=${labels[keys[0]]}`;
+  if (len === 1) {
+    const k = keys[0];
+    const v = String(labels[k]);
+    return `${k.length}:${k}=${v.length}:${v}`;
+  }
   if (len > 2 || keys[0] > keys[1]) keys.sort();
-  let out = `${keys[0]}=${labels[keys[0]]}`;
+  let k = keys[0];
+  let v = String(labels[k]);
+  let out = `${k.length}:${k}=${v.length}:${v}`;
   for (let i = 1; i < len; i++) {
-    out += `,${keys[i]}=${labels[keys[i]]}`;
+    k = keys[i];
+    v = String(labels[k]);
+    out += `;${k.length}:${k}=${v.length}:${v}`;
   }
   return out;
 }
 
+const OVERFLOW_KEY = labelsKey(OVERFLOW_LABELS);
+
 class Counter {
-  constructor(name, help = '') {
+  constructor(name, help = '', options = {}) {
     this.name = name;
     this.help = help;
     this.type = 'counter';
+    this.maxSeries = normalizeMaxSeries(options && options.maxSeries);
     this.values = new Map(); // labelKey -> { labels, value }
   }
 
@@ -61,14 +99,21 @@ class Counter {
       val = labelsOrValue;
     }
 
-    if (val < 0) return; // Counters only go up
+    if (!Number.isFinite(val) || val < 0) return; // Counters only go up by finite amounts
 
     const key = labelsKey(labels);
     const existing = this.values.get(key);
     if (existing) {
       existing.value += val;
-    } else {
+    } else if (this.values.size < this.maxSeries) {
       this.values.set(key, { labels, value: val });
+    } else {
+      const overflow = this.values.get(OVERFLOW_KEY);
+      if (overflow) {
+        overflow.value += val;
+      } else {
+        this.values.set(OVERFLOW_KEY, { labels: OVERFLOW_LABELS, value: val });
+      }
     }
   }
 
@@ -90,7 +135,7 @@ class Counter {
       lines.push(`${this.name} 0`);
     } else {
       for (const { labels, value } of this.values.values()) {
-        lines.push(`${this.name}${formatLabels(labels)} ${value}`);
+        lines.push(`${this.name}${formatLabels(labels)} ${formatPrometheusValue(value)}`);
       }
     }
     return lines.join('\n');
@@ -98,10 +143,11 @@ class Counter {
 }
 
 class Gauge {
-  constructor(name, help = '') {
+  constructor(name, help = '', options = {}) {
     this.name = name;
     this.help = help;
     this.type = 'gauge';
+    this.maxSeries = normalizeMaxSeries(options && options.maxSeries);
     this.values = new Map();
   }
 
@@ -117,7 +163,11 @@ class Gauge {
     }
 
     const key = labelsKey(labels);
-    this.values.set(key, { labels, value: val });
+    if (this.values.has(key) || this.values.size < this.maxSeries) {
+      this.values.set(key, { labels, value: val });
+    } else {
+      this.values.set(OVERFLOW_KEY, { labels: OVERFLOW_LABELS, value: val });
+    }
   }
 
   inc(labelsOrValue = 1, maybeValue = 1) {
@@ -133,8 +183,15 @@ class Gauge {
     const existing = this.values.get(key);
     if (existing) {
       existing.value += val;
-    } else {
+    } else if (this.values.size < this.maxSeries) {
       this.values.set(key, { labels, value: val });
+    } else {
+      const overflow = this.values.get(OVERFLOW_KEY);
+      if (overflow) {
+        overflow.value += val;
+      } else {
+        this.values.set(OVERFLOW_KEY, { labels: OVERFLOW_LABELS, value: val });
+      }
     }
   }
 
@@ -151,8 +208,15 @@ class Gauge {
     const existing = this.values.get(key);
     if (existing) {
       existing.value -= val;
-    } else {
+    } else if (this.values.size < this.maxSeries) {
       this.values.set(key, { labels, value: -val });
+    } else {
+      const overflow = this.values.get(OVERFLOW_KEY);
+      if (overflow) {
+        overflow.value -= val;
+      } else {
+        this.values.set(OVERFLOW_KEY, { labels: OVERFLOW_LABELS, value: -val });
+      }
     }
   }
 
@@ -174,7 +238,7 @@ class Gauge {
       lines.push(`${this.name} 0`);
     } else {
       for (const { labels, value } of this.values.values()) {
-        lines.push(`${this.name}${formatLabels(labels)} ${value}`);
+        lines.push(`${this.name}${formatLabels(labels)} ${formatPrometheusValue(value)}`);
       }
     }
     return lines.join('\n');
@@ -186,11 +250,13 @@ class Histogram {
    * @param {string} name
    * @param {string} help
    * @param {number[]} [buckets]
+   * @param {Object} [options]
    */
-  constructor(name, help = '', buckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]) {
+  constructor(name, help = '', buckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10], options = {}) {
     this.name = name;
     this.help = help;
     this.type = 'histogram';
+    this.maxSeries = normalizeMaxSeries(options && options.maxSeries);
     this.buckets = [...buckets].sort((a, b) => a - b);
     this.series = new Map(); // labelKey -> { labels, sum, count, bucketCounts }
   }
@@ -206,16 +272,31 @@ class Histogram {
       val = labelsOrValue;
     }
 
+    if (Number.isNaN(val)) return;
+
     const key = labelsKey(labels);
     let s = this.series.get(key);
     if (!s) {
-      s = {
-        labels,
-        sum: 0,
-        count: 0,
-        bucketCounts: new Array(this.buckets.length).fill(0),
-      };
-      this.series.set(key, s);
+      if (this.series.size < this.maxSeries) {
+        s = {
+          labels,
+          sum: 0,
+          count: 0,
+          bucketCounts: new Array(this.buckets.length).fill(0),
+        };
+        this.series.set(key, s);
+      } else {
+        s = this.series.get(OVERFLOW_KEY);
+        if (!s) {
+          s = {
+            labels: OVERFLOW_LABELS,
+            sum: 0,
+            count: 0,
+            bucketCounts: new Array(this.buckets.length).fill(0),
+          };
+          this.series.set(OVERFLOW_KEY, s);
+        }
+      }
     }
 
     s.sum += val;
@@ -244,12 +325,12 @@ class Histogram {
       for (const { labels, sum, count, bucketCounts } of this.series.values()) {
         for (let i = 0; i < this.buckets.length; i++) {
           const bLabels = { ...labels, le: this.buckets[i] };
-          lines.push(`${this.name}_bucket${formatLabels(bLabels)} ${bucketCounts[i]}`);
+          lines.push(`${this.name}_bucket${formatLabels(bLabels)} ${formatPrometheusValue(bucketCounts[i])}`);
         }
         const infLabels = { ...labels, le: '+Inf' };
-        lines.push(`${this.name}_bucket${formatLabels(infLabels)} ${count}`);
-        lines.push(`${this.name}_sum${formatLabels(labels)} ${sum}`);
-        lines.push(`${this.name}_count${formatLabels(labels)} ${count}`);
+        lines.push(`${this.name}_bucket${formatLabels(infLabels)} ${formatPrometheusValue(count)}`);
+        lines.push(`${this.name}_sum${formatLabels(labels)} ${formatPrometheusValue(sum)}`);
+        lines.push(`${this.name}_count${formatLabels(labels)} ${formatPrometheusValue(count)}`);
       }
     }
     return lines.join('\n');
@@ -257,7 +338,8 @@ class Histogram {
 }
 
 class MetricsRegistry {
-  constructor() {
+  constructor(options = {}) {
+    this.maxSeries = normalizeMaxSeries(options && options.maxSeries);
     this.metrics = new Map(); // name -> Metric
   }
 
@@ -265,11 +347,12 @@ class MetricsRegistry {
    * Register or get Counter
    * @param {string} name
    * @param {string} [help]
+   * @param {Object} [options]
    * @returns {Counter}
    */
-  counter(name, help = '') {
+  counter(name, help = '', options = {}) {
     if (!this.metrics.has(name)) {
-      this.metrics.set(name, new Counter(name, help));
+      this.metrics.set(name, new Counter(name, help, { maxSeries: this.maxSeries, ...options }));
     }
     return this.metrics.get(name);
   }
@@ -278,11 +361,12 @@ class MetricsRegistry {
    * Register or get Gauge
    * @param {string} name
    * @param {string} [help]
+   * @param {Object} [options]
    * @returns {Gauge}
    */
-  gauge(name, help = '') {
+  gauge(name, help = '', options = {}) {
     if (!this.metrics.has(name)) {
-      this.metrics.set(name, new Gauge(name, help));
+      this.metrics.set(name, new Gauge(name, help, { maxSeries: this.maxSeries, ...options }));
     }
     return this.metrics.get(name);
   }
@@ -292,11 +376,12 @@ class MetricsRegistry {
    * @param {string} name
    * @param {string} [help]
    * @param {number[]} [buckets]
+   * @param {Object} [options]
    * @returns {Histogram}
    */
-  histogram(name, help = '', buckets) {
+  histogram(name, help = '', buckets, options = {}) {
     if (!this.metrics.has(name)) {
-      this.metrics.set(name, new Histogram(name, help, buckets));
+      this.metrics.set(name, new Histogram(name, help, buckets, { maxSeries: this.maxSeries, ...options }));
     }
     return this.metrics.get(name);
   }
@@ -360,8 +445,8 @@ class MetricsRegistry {
   }
 }
 
-function createMetricsRegistry() {
-  return new MetricsRegistry();
+function createMetricsRegistry(options = {}) {
+  return new MetricsRegistry(options);
 }
 
 module.exports = {
@@ -371,4 +456,8 @@ module.exports = {
   Gauge,
   Histogram,
   formatLabels,
+  labelsKey,
+  formatPrometheusValue,
+  DEFAULT_MAX_SERIES,
+  OVERFLOW_LABELS,
 };

@@ -5,22 +5,97 @@
 
 const fs = require('fs');
 const path = require('path');
-const { ConfigurationError, RouteNotFoundError } = require('../errors');
+const { ConfigurationError, RouteNotFoundError, SecurityError } = require('../errors');
+const { escapeHtml } = require('../utils/html');
+
+const FORBIDDEN_PATH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
+ * Safely resolve a dotted key path on `data` without prototype traversal.
+ * @param {Record<string, any>} data
+ * @param {string} keyPath
+ * @returns {unknown}
+ */
+function resolveSafeKeyPath(data, keyPath) {
+  if (!data || typeof data !== 'object') return undefined;
+  const parts = keyPath.split('.');
+  let v = data;
+  for (const p of parts) {
+    if (FORBIDDEN_PATH_KEYS.has(p)) {
+      return undefined;
+    }
+    if (v == null || typeof v !== 'object' || !Object.prototype.hasOwnProperty.call(v, p)) {
+      return undefined;
+    }
+    v = v[p];
+  }
+  return v;
+}
+
+/**
+ * Validate a view namespace or template identifier against path traversal characters/segments.
+ * @param {string} segment
+ * @param {string} label
+ */
+function assertSafeViewSegment(segment, label) {
+  if (typeof segment !== 'string' || segment.length === 0) {
+    throw new SecurityError(`Invalid ${label}: must be a non-empty string`);
+  }
+  if (segment.includes('\0') || segment.includes('\\') || segment.startsWith('/')) {
+    throw new SecurityError(`Path traversal detected in ${label}: "${segment}"`);
+  }
+  const parts = segment.split('/');
+  for (const part of parts) {
+    if (part === '..' || part === '.') {
+      throw new SecurityError(`Path traversal detected in ${label}: "${segment}"`);
+    }
+  }
+}
+
+/**
+ * Resolve a candidate file path and verify it strictly stays within `baseDir`.
+ * @param {string} baseDir
+ * @param {...string} segments
+ * @returns {string}
+ */
+function resolveContainedPath(baseDir, ...segments) {
+  const resolvedBase = path.resolve(baseDir);
+  const candidate = path.resolve(resolvedBase, ...segments);
+  const rel = path.relative(resolvedBase, candidate);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new SecurityError('View path escapes allowed views root');
+  }
+  return candidate;
+}
+
+/**
+ * Render minimal {{ var }} (HTML-escaped) and {{{ var }}} (raw) templates safely.
+ * Blocks prototype traversal (__proto__, constructor, prototype, inherited keys).
  * @param {string} template
  * @param {Record<string, any>} data
+ * @param {{ rawKeys?: Set<string> }} [options]
  */
-function renderTemplate(template, data) {
-  return template.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, keyPath) => {
-    const parts = keyPath.split('.');
-    let v = data;
-    for (const p of parts) {
-      v = v == null ? undefined : v[p];
-    }
+function renderTemplate(template, data, options = {}) {
+  const rawKeys = options && options.rawKeys instanceof Set ? options.rawKeys : null;
+
+  // 1. Explicit raw triple-mustache {{{ keyPath }}}
+  let rendered = template.replace(/\{\{\{\s*([\w.]+)\s*\}\}\}/g, (_, keyPath) => {
+    const v = resolveSafeKeyPath(data, keyPath);
     if (v == null || v === false) return '';
     return String(v);
   });
+
+  // 2. Default HTML-escaped double-mustache {{ keyPath }}
+  rendered = rendered.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, keyPath) => {
+    const v = resolveSafeKeyPath(data, keyPath);
+    if (v == null || v === false) return '';
+    if (rawKeys && rawKeys.has(keyPath)) {
+      return String(v);
+    }
+    return escapeHtml(v);
+  });
+
+  return rendered;
 }
 
 /**
@@ -91,6 +166,9 @@ function createViewEngine(paths = {}) {
    * @returns {string|null}
    */
   function resolveTemplate(kind, namespace, id) {
+    assertSafeViewSegment(namespace, 'view namespace');
+    assertSafeViewSegment(id, 'view name');
+
     const cacheKey = `${kind}:${namespace}:${id}`;
     if (enableCache && templateCache.has(cacheKey)) {
       return templateCache.get(cacheKey);
@@ -98,6 +176,7 @@ function createViewEngine(paths = {}) {
 
     const entry = registry.get(namespace);
     const pluginSlug = entry ? entry.pluginName : namespace;
+    assertSafeViewSegment(pluginSlug, 'plugin slug');
 
     const sub =
       kind === 'layout'
@@ -110,14 +189,16 @@ function createViewEngine(paths = {}) {
     let template = null;
 
     if (appPluginsRoot) {
-      const appPath = path.join(appPluginsRoot, 'plugins', pluginSlug, sub, file);
+      const appSubRoot = resolveContainedPath(appPluginsRoot, 'plugins', pluginSlug, sub);
+      const appPath = resolveContainedPath(appSubRoot, file);
       if (fs.existsSync(appPath)) {
         template = fs.readFileSync(appPath, 'utf8');
       }
     }
 
     if (template === null && themeRoot) {
-      const themePath = path.join(themeRoot, pluginSlug, sub, file);
+      const themeSubRoot = resolveContainedPath(themeRoot, pluginSlug, sub);
+      const themePath = resolveContainedPath(themeSubRoot, file);
       if (fs.existsSync(themePath)) {
         template = fs.readFileSync(themePath, 'utf8');
       }
@@ -130,7 +211,7 @@ function createViewEngine(paths = {}) {
           : kind === 'partial'
             ? entry.partials
             : entry.pages;
-      const inline = dict[id];
+      const inline = Object.prototype.hasOwnProperty.call(dict, id) ? dict[id] : null;
       if (inline != null) template = inline;
     }
 
@@ -165,7 +246,7 @@ function createViewEngine(paths = {}) {
         throw new RouteNotFoundError(`Layout not found: ${options.layout}`);
       }
       const merged = { ...data, content: body };
-      return renderTemplate(layoutBody, merged);
+      return renderTemplate(layoutBody, merged, { rawKeys: new Set(['content']) });
     }
 
     return body;

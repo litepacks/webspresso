@@ -12,7 +12,7 @@ const fs = require('fs');
 const { resolveDbConfigIfExists, createDbInstance } = require('../../bin/utils/db');
 const { createDatabase, getAllModels } = require('../orm');
 const { createServiceRegistry } = require('../../src/services');
-const { createQueueDispatcher } = require('../queue');
+const { createQueueDispatcher, createQueueManager } = require('../queue');
 const { createEventDispatcher } = require('../events');
 const { createFeatureFlagManager } = require('../flags');
 const { createTaggedLruCache } = require('../cache');
@@ -34,8 +34,14 @@ function isValidIdentifier(name) {
 function clearRequireCacheForDir(dirPath) {
   if (!fs.existsSync(dirPath)) return;
   const resolved = path.resolve(dirPath);
+  const roots = new Set([resolved]);
+  try {
+    roots.add(fs.realpathSync(resolved));
+  } catch (_) {}
+
+  const prefixes = Array.from(roots).map((r) => (r.endsWith(path.sep) ? r : r + path.sep));
   for (const key of Object.keys(require.cache)) {
-    if (key.startsWith(resolved)) {
+    if (roots.has(key) || prefixes.some((p) => key.startsWith(p))) {
       delete require.cache[key];
     }
   }
@@ -58,6 +64,16 @@ async function buildConsoleContext(options = {}) {
   const env = options.env || process.env.NODE_ENV || 'development';
 
   let knexInstance = null;
+  const ownsDb = !options.db;
+  let ownsServices = !options.services;
+  const ownsQueue = !options.queue;
+  const ownsEvents = !options.events;
+  const ownsMailer = !options.mailer;
+  const ownsCache = !options.cache;
+  const ownsFlags = !options.flags;
+  const app = options.app || null;
+  const ownsApp = Boolean(app && options.closeApp === true);
+
   let db = options.db || null;
   let services = options.services || null;
   let queue = options.queue || null;
@@ -79,6 +95,13 @@ async function buildConsoleContext(options = {}) {
         });
       }
     } catch (err) {
+      // Clean up partially initialized knex pool if createDatabase failed
+      if (knexInstance && typeof knexInstance.destroy === 'function') {
+        try {
+          await knexInstance.destroy();
+        } catch (_) {}
+        knexInstance = null;
+      }
       // Allow console to open even if DB fails to boot
     }
   }
@@ -108,10 +131,17 @@ async function buildConsoleContext(options = {}) {
     } catch (_) {}
   }
 
-  // 3. Initialize Queue
+  // 3. Initialize Queue (autoStart: false so console does not spin up background polling timers)
   if (!queue) {
+    const queueFactory = typeof createQueueDispatcher === 'function'
+      ? createQueueDispatcher
+      : (typeof createQueueManager === 'function' ? createQueueManager : null);
     try {
-      queue = createQueueDispatcher({ db: knexInstance });
+      if (queueFactory) {
+        queue = queueFactory({ db: knexInstance, autoStart: false });
+      } else {
+        queue = { dispatch: async () => {} };
+      }
     } catch (_) {
       queue = { dispatch: async () => {} };
     }
@@ -178,11 +208,18 @@ REPL Dot Commands:
 `);
   };
 
-  // Bind model shortcuts directly on context (e.g. Note, User)
+  // Track and bind model shortcuts directly on context (e.g. Note, User, Post, ...)
+  const boundModelShortcuts = new Set();
   function bindModelShortcuts() {
+    for (const prevName of boundModelShortcuts) {
+      delete context[prevName];
+    }
+    boundModelShortcuts.clear();
+
     for (const [name, repo] of Object.entries(models)) {
-      if (isValidIdentifier(name) && !(name in context && name !== 'Note' && name !== 'User')) {
+      if (isValidIdentifier(name) && !(name in context)) {
         context[name] = repo;
+        boundModelShortcuts.add(name);
       }
     }
   }
@@ -210,8 +247,13 @@ REPL Dot Commands:
     if (fs.existsSync(servicesDir)) {
       try {
         const newRegistry = createServiceRegistry({ servicesDir, isDev: true });
+        if (ownsServices && services) {
+          if (typeof services.destroy === 'function') await services.destroy();
+          else if (typeof services.close === 'function') await services.close();
+        }
         context.services = newRegistry;
         services = newRegistry;
+        ownsServices = true;
       } catch (_) {}
     }
 
@@ -237,12 +279,116 @@ REPL Dot Commands:
     serviceNames,
   };
 
-  // 7. Graceful teardown
+  // 7. Graceful idempotent teardown of all console-owned resources, timers, and handles
+  let tornDown = false;
+  const safeRun = async (fn) => {
+    try {
+      await fn();
+    } catch (_) {}
+  };
+
   const teardown = async function teardown() {
-    if (knexInstance && typeof knexInstance.destroy === 'function') {
-      try {
-        await knexInstance.destroy();
-      } catch (_) {}
+    if (tornDown) return;
+    tornDown = true;
+
+    if (typeof options.onTeardown === 'function') {
+      await safeRun(() => options.onTeardown());
+    }
+
+    if (ownsApp && app) {
+      if (typeof app.close === 'function') {
+        await safeRun(() => app.close('console_exit'));
+      } else if (app.shutdownManager && typeof app.shutdownManager.close === 'function') {
+        await safeRun(() => app.shutdownManager.close('console_exit'));
+      }
+    }
+
+    if (ownsQueue && queue) {
+      if (typeof queue.stop === 'function') {
+        await safeRun(() => queue.stop());
+      }
+      if (typeof queue.stopCleanup === 'function') {
+        await safeRun(() => queue.stopCleanup());
+      }
+      if (queue.scheduler && typeof queue.scheduler.stop === 'function') {
+        await safeRun(() => queue.scheduler.stop());
+      }
+      if (typeof queue.close === 'function') {
+        await safeRun(() => queue.close());
+      }
+      if (typeof queue.destroy === 'function') {
+        await safeRun(() => queue.destroy());
+      }
+      if (queue.adapter && typeof queue.adapter.close === 'function') {
+        await safeRun(() => queue.adapter.close());
+      }
+      if (queue.adapter && typeof queue.adapter.disconnect === 'function') {
+        await safeRun(() => queue.adapter.disconnect());
+      }
+    }
+
+    if (ownsServices && services) {
+      if (typeof services.destroy === 'function') {
+        await safeRun(() => services.destroy());
+      } else if (typeof services.close === 'function') {
+        await safeRun(() => services.close());
+      } else if (typeof services.clear === 'function') {
+        await safeRun(() => services.clear());
+      }
+    }
+
+    if (ownsMailer && mailer) {
+      if (typeof mailer.close === 'function') {
+        await safeRun(() => mailer.close());
+      } else if (mailer.transport && typeof mailer.transport.close === 'function') {
+        await safeRun(() => mailer.transport.close());
+      }
+    }
+
+    if (ownsFlags && flags) {
+      if (typeof flags.destroy === 'function') {
+        await safeRun(() => flags.destroy());
+      } else if (typeof flags.close === 'function') {
+        await safeRun(() => flags.close());
+      }
+    }
+
+    if (ownsCache && cache) {
+      if (typeof cache.destroy === 'function') {
+        await safeRun(() => cache.destroy());
+      } else if (typeof cache.clear === 'function') {
+        await safeRun(() => cache.clear());
+      }
+    }
+
+    if (ownsEvents && events) {
+      if (typeof events.removeAllListeners === 'function') {
+        await safeRun(() => events.removeAllListeners());
+      }
+      if (typeof events.clear === 'function') {
+        await safeRun(() => events.clear());
+      }
+    }
+
+    if (ownsDb) {
+      if (db && db.cache) {
+        if (typeof db.cache.destroy === 'function') {
+          await safeRun(() => db.cache.destroy());
+        } else if (typeof db.cache.clear === 'function') {
+          await safeRun(() => db.cache.clear());
+        }
+      }
+      if (db && typeof db.close === 'function') {
+        await safeRun(() => db.close());
+      } else if (db && typeof db.destroy === 'function') {
+        await safeRun(() => db.destroy());
+      }
+      if (knexInstance && typeof knexInstance.destroy === 'function') {
+        await safeRun(() => knexInstance.destroy());
+      }
+      if (db && db.knex && db.knex !== knexInstance && typeof db.knex.destroy === 'function') {
+        await safeRun(() => db.knex.destroy());
+      }
     }
   };
 

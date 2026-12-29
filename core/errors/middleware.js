@@ -8,19 +8,43 @@ const { RequestAbortedError } = require('./domain');
 const { escapeHtml } = require('../utils/html');
 
 /**
+ * Safely resolve the request pathname from Express req.path or raw http.IncomingMessage req.url
+ * @param {import('express').Request | import('http').IncomingMessage | null | undefined} req
+ * @returns {string}
+ */
+function resolveRequestPath(req) {
+  if (!req || typeof req !== 'object') {
+    return '';
+  }
+  if (typeof req.path === 'string') {
+    return req.path;
+  }
+  if (typeof req.url === 'string') {
+    const queryIdx = req.url.indexOf('?');
+    return queryIdx === -1 ? req.url : req.url.slice(0, queryIdx);
+  }
+  return '';
+}
+
+/**
  * Check if the request prefers a JSON error response
  * @param {import('express').Request} req
  * @returns {boolean}
  */
 function preferJsonErrorResponse(req) {
-  if (req.path.startsWith('/api/') || req.path.startsWith('/_admin/api/')) {
+  if (!req || typeof req !== 'object') {
+    return false;
+  }
+  const reqPath = resolveRequestPath(req);
+  if (reqPath.startsWith('/api/') || reqPath.startsWith('/_admin/api/')) {
     return true;
   }
-  const accept = req.headers['accept'] || '';
+  const headers = (req.headers && typeof req.headers === 'object') ? req.headers : {};
+  const accept = typeof headers['accept'] === 'string' ? headers['accept'] : '';
   if (accept.includes('application/json') && !accept.includes('text/html')) {
     return true;
   }
-  return req.xhr || req.headers['x-requested-with'] === 'XMLHttpRequest';
+  return Boolean(req.xhr || headers['x-requested-with'] === 'XMLHttpRequest');
 }
 
 /**
@@ -65,6 +89,29 @@ function renderDefaultErrorHtml(err, isDev) {
 
 
 /**
+ * Route error boundary logs through req.logger when available, with graceful console fallback.
+ * @param {import('express').Request | null | undefined} req
+ * @param {'error'|'warn'} level
+ * @param {string} message
+ * @param {Object} meta
+ * @param {any[]} consoleArgs
+ */
+function logBoundaryError(req, level, message, meta, consoleArgs) {
+  const logger = req && req.logger;
+  if (logger && typeof logger[level] === 'function') {
+    try {
+      logger[level](message, meta);
+      return;
+    } catch (_) {
+      // Fall through to console if custom logger throws
+    }
+  }
+  if (typeof console !== 'undefined' && typeof console[level] === 'function') {
+    console[level](...consoleArgs);
+  }
+}
+
+/**
  * Create Webspresso Central Error Handler Middleware
  * @param {Object} [options]
  * @param {boolean} [options.isDev=false]
@@ -83,7 +130,7 @@ function createCentralErrorHandler(options = {}) {
     }
 
     // Handle Client Request Aborted
-    if (err instanceof RequestAbortedError || req.aborted || (req.socket && req.socket.destroyed)) {
+    if (err instanceof RequestAbortedError || (req && (req.aborted || (req.socket && req.socket.destroyed)))) {
       // Do not attempt to write to closed socket
       return;
     }
@@ -93,9 +140,16 @@ function createCentralErrorHandler(options = {}) {
     const status = normalized.status || 500;
 
     // Attach custom headers from HttpError if present
-    if (normalized.headers && typeof normalized.headers === 'object') {
+    if (
+      normalized.headers &&
+      typeof normalized.headers === 'object' &&
+      !res.headersSent &&
+      typeof res.setHeader === 'function'
+    ) {
       for (const [key, value] of Object.entries(normalized.headers)) {
-        res.setHeader(key, value);
+        if (value !== undefined) {
+          res.setHeader(key, value);
+        }
       }
     }
 
@@ -109,9 +163,13 @@ function createCentralErrorHandler(options = {}) {
         }
       } catch (customErr) {
         // Prevent infinite error loops by logging custom handler error and continuing with fallback
-        if (typeof console !== 'undefined' && console.error) {
-          console.error('[webspresso] Error in custom error handler:', customErr);
-        }
+        logBoundaryError(
+          req,
+          'error',
+          '[webspresso] Error in custom error handler',
+          { error: customErr },
+          ['[webspresso] Error in custom error handler:', customErr]
+        );
         if (res.headersSent) {
           return next(err);
         }
@@ -123,34 +181,50 @@ function createCentralErrorHandler(options = {}) {
     }
 
     // Log errors based on severity
+    const reqPath = resolveRequestPath(req);
+    const reqMethod = (req && req.method) || '';
+    const logMeta = {
+      status,
+      ...(normalized.method || reqMethod ? { method: normalized.method || reqMethod } : {}),
+      ...(normalized.route || reqPath ? { route: normalized.route || reqPath } : {}),
+      ...(normalized.module ? { module: normalized.module } : {}),
+      ...(normalized.source ? { source: normalized.source } : {}),
+      ...(normalized.phase ? { phase: normalized.phase } : {}),
+      ...(normalized.requestId ? { requestId: normalized.requestId } : {}),
+    };
+
     if (status >= 500) {
-      if (typeof console !== 'undefined' && console.error) {
-        if (normalized.route || normalized.source) {
-          console.error(
-            `[webspresso] 🚨 Error at ${normalized.method || req.method} ${normalized.route || req.path}` +
+      const hasTrace = Boolean(normalized.route || normalized.source);
+      const loggerMsg = hasTrace
+        ? `[webspresso] Error at ${normalized.method || reqMethod} ${normalized.route || reqPath}`
+        : '[webspresso] Server Error';
+      const consoleArgs = hasTrace
+        ? [
+            `[webspresso] 🚨 Error at ${normalized.method || reqMethod} ${normalized.route || reqPath}` +
               (normalized.module ? ` [module: ${normalized.module}]` : '') +
               (normalized.requestId ? ` (reqId: ${normalized.requestId})` : '') +
               `\n  Source: ${normalized.source || 'unknown'}` +
               (normalized.phase ? `\n  Phase:  ${normalized.phase}` : '') +
               `\n`,
-            err
-          );
-        } else {
-          console.error('[webspresso] Server Error:', err);
-        }
-      }
+            err,
+          ]
+        : ['[webspresso] Server Error:', err];
+
+      logBoundaryError(req, 'error', loggerMsg, { ...logMeta, error: err }, consoleArgs);
     } else if (isDev && status >= 400) {
-      if (typeof console !== 'undefined' && console.warn) {
-        if (normalized.route || normalized.source) {
-          console.warn(
-            `[webspresso] ⚠️  HTTP ${status} at ${normalized.method || req.method} ${normalized.route || req.path}` +
+      const hasTrace = Boolean(normalized.route || normalized.source);
+      const loggerMsg = hasTrace
+        ? `[webspresso] HTTP ${status} at ${normalized.method || reqMethod} ${normalized.route || reqPath}: ${normalized.message}`
+        : `[webspresso] HTTP ${status}: ${normalized.message}`;
+      const consoleArgs = hasTrace
+        ? [
+            `[webspresso] ⚠️  HTTP ${status} at ${normalized.method || reqMethod} ${normalized.route || reqPath}` +
               (normalized.module ? ` [module: ${normalized.module}]` : '') +
-              `: ${normalized.message}`
-          );
-        } else {
-          console.warn(`[webspresso] HTTP ${status}:`, normalized.message);
-        }
-      }
+              `: ${normalized.message}`,
+          ]
+        : [`[webspresso] HTTP ${status}:`, normalized.message];
+
+      logBoundaryError(req, 'warn', loggerMsg, logMeta, consoleArgs);
     }
 
     res.status(status);
@@ -167,9 +241,13 @@ function createCentralErrorHandler(options = {}) {
           return res.send(html);
         }
       } catch (renderErr) {
-        if (typeof console !== 'undefined' && console.error) {
-          console.error('[webspresso] Error rendering HTML error page:', renderErr);
-        }
+        logBoundaryError(
+          req,
+          'error',
+          '[webspresso] Error rendering HTML error page',
+          { error: renderErr },
+          ['[webspresso] Error rendering HTML error page:', renderErr]
+        );
         if (res.headersSent) {
           return next(err);
         }

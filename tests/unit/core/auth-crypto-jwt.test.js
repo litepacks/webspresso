@@ -360,9 +360,9 @@ describe('Auth Tokens & Storage Adapter (core/auth/tokens)', () => {
     const badHeader = `${base64UrlEncode('not-json')}.${base64UrlEncode('{}')}.sig`;
     expect(() => verifyJwt(badHeader, secret)).toThrow('Invalid JWT header JSON');
 
-    // Malformed JSON payload
+    // Malformed JSON payload with unsigned .sig — HMAC is verified before JSON.parse(payload) (WI-CORE-20)
     const badPayload = `${base64UrlEncode('{"alg":"HS256"}')}.${base64UrlEncode('{bad json')}.sig`;
-    expect(() => verifyJwt(badPayload, secret)).toThrow('Invalid JWT payload JSON');
+    expect(() => verifyJwt(badPayload, secret)).toThrow('Invalid JWT signature');
 
     // Unsupported algorithm
     const wrongAlg = `${base64UrlEncode('{"alg":"RS256"}')}.${base64UrlEncode('{}')}.sig`;

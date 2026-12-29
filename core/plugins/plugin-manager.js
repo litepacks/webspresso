@@ -28,12 +28,13 @@ const semver = {
    * Parse version string to components
    */
   parse(version) {
-    if (!version) return null;
-    const cached = semverCache.get(version);
+    if (typeof version !== 'string' || !version) return null;
+    const trimmed = version.trim();
+    const cached = semverCache.get(trimmed);
     if (cached !== undefined) return cached;
-    const match = version.match(/^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/);
+    const match = trimmed.match(/^(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/);
     if (!match) {
-      if (semverCache.size < 200) semverCache.set(version, null);
+      if (semverCache.size < 200) semverCache.set(trimmed, null);
       return null;
     }
     const parsed = {
@@ -42,7 +43,7 @@ const semver = {
       patch: parseInt(match[3], 10),
       prerelease: match[4] || null
     };
-    if (semverCache.size < 200) semverCache.set(version, parsed);
+    if (semverCache.size < 200) semverCache.set(trimmed, parsed);
     return parsed;
   },
 
@@ -64,16 +65,22 @@ const semver = {
   /**
    * Check if version satisfies a range
    * Supports: ^1.0.0, ~1.0.0, >=1.0.0, >1.0.0, <=1.0.0, <1.0.0, 1.0.0, *
+   * Fails safely (returns false) on malformed/invalid ranges instead of crashing or false-positive.
    */
   satisfies(version, range) {
-    if (!range || range === '*') return true;
-    
+    if (range === undefined || range === null || range === '' || range === '*') return true;
+    if (typeof range !== 'string') return false;
+
+    const trimmedRange = range.trim();
+    if (!trimmedRange || trimmedRange === '*') return true;
+
     const v = this.parse(version);
     if (!v) return false;
 
     // Handle caret (^) - compatible with major version
-    if (range.startsWith('^')) {
-      const r = this.parse(range.slice(1));
+    if (trimmedRange.startsWith('^')) {
+      const target = trimmedRange.slice(1).trim();
+      const r = this.parse(target);
       if (!r) return false;
       if (v.major !== r.major) return false;
       if (v.major === 0) {
@@ -81,38 +88,48 @@ const semver = {
         if (v.minor !== r.minor) return false;
         return v.patch >= r.patch;
       }
-      return this.compare(version, range.slice(1)) >= 0;
+      return this.compare(version, target) >= 0;
     }
 
     // Handle tilde (~) - compatible with minor version
-    if (range.startsWith('~')) {
-      const r = this.parse(range.slice(1));
+    if (trimmedRange.startsWith('~')) {
+      const target = trimmedRange.slice(1).trim();
+      const r = this.parse(target);
       if (!r) return false;
       return v.major === r.major && v.minor === r.minor && v.patch >= r.patch;
     }
 
     // Handle >=
-    if (range.startsWith('>=')) {
-      return this.compare(version, range.slice(2)) >= 0;
+    if (trimmedRange.startsWith('>=')) {
+      const target = trimmedRange.slice(2).trim();
+      if (!this.parse(target)) return false;
+      return this.compare(version, target) >= 0;
     }
 
     // Handle >
-    if (range.startsWith('>') && !range.startsWith('>=')) {
-      return this.compare(version, range.slice(1)) > 0;
+    if (trimmedRange.startsWith('>')) {
+      const target = trimmedRange.slice(1).trim();
+      if (!this.parse(target)) return false;
+      return this.compare(version, target) > 0;
     }
 
     // Handle <=
-    if (range.startsWith('<=')) {
-      return this.compare(version, range.slice(2)) <= 0;
+    if (trimmedRange.startsWith('<=')) {
+      const target = trimmedRange.slice(2).trim();
+      if (!this.parse(target)) return false;
+      return this.compare(version, target) <= 0;
     }
 
     // Handle <
-    if (range.startsWith('<') && !range.startsWith('<=')) {
-      return this.compare(version, range.slice(1)) < 0;
+    if (trimmedRange.startsWith('<')) {
+      const target = trimmedRange.slice(1).trim();
+      if (!this.parse(target)) return false;
+      return this.compare(version, target) < 0;
     }
 
     // Exact match
-    return this.compare(version, range) === 0;
+    if (!this.parse(trimmedRange)) return false;
+    return this.compare(version, trimmedRange) === 0;
   }
 };
 
@@ -150,7 +167,8 @@ class PluginManager {
     this.clientControllers = new Map(); // name -> { name, filePath, pluginName }
     this.clientServices = new Map();    // name -> { name, filePath, pluginName }
     this.registeredFragments = new Map(); // name -> { name, def, pluginName }
-    this.disposers = [];                // Array<{ name: string, fn: Function }>
+    this.disposers = [];                // Array<{ name: string, fn: Function, options?: Object, unregisterFromShutdown?: Function|null, _deferred?: boolean }>
+    this._deferredShutdownPlugins = new Set(); // Plugin names currently in setup/register whose shutdown registration is deferred
     this._cachedHelpers = null;         // Cached helpers object
     this.pendingAsyncOperations = [];   // Track background promises
     this.app = null;
@@ -191,15 +209,183 @@ class PluginManager {
   }
 
   /**
+   * Attach a disposer entry to ShutdownManager (if configured) and retain its unregister handle.
+   * @private
+   */
+  _attachDisposerToShutdown(entry) {
+    if (!entry || entry.unregisterFromShutdown) return;
+    entry._deferred = false;
+    if (this.shutdownManager && typeof this.shutdownManager.registerDisposer === 'function') {
+      const handle = entry.options !== undefined
+        ? this.shutdownManager.registerDisposer(entry.name, entry.fn, entry.options)
+        : this.shutdownManager.registerDisposer(entry.name, entry.fn);
+      if (typeof handle === 'function') {
+        entry.unregisterFromShutdown = handle;
+      }
+    }
+  }
+
+  /**
+   * Detach a disposer entry from ShutdownManager using its unregister handle or unregisterDisposer().
+   * @private
+   */
+  _detachDisposerFromShutdown(entry) {
+    if (!entry) return;
+    if (typeof entry.unregisterFromShutdown === 'function') {
+      try {
+        entry.unregisterFromShutdown();
+      } catch (_) {}
+      entry.unregisterFromShutdown = null;
+    } else if (!entry._deferred && this.shutdownManager && typeof this.shutdownManager.unregisterDisposer === 'function') {
+      try {
+        this.shutdownManager.unregisterDisposer(entry.fn);
+      } catch (_) {}
+    }
+  }
+
+  /**
+   * Flush all deferred disposers for a successfully registered plugin into ShutdownManager.
+   * @private
+   */
+  _flushDeferredDisposers(pluginName) {
+    this._deferredShutdownPlugins.delete(pluginName);
+    for (const entry of this.disposers) {
+      if (entry.name === pluginName && entry._deferred) {
+        this._attachDisposerToShutdown(entry);
+      }
+    }
+  }
+
+  /**
    * Register a plugin disposer
    * @param {string} name
    * @param {Function} fn
+   * @param {Object} [options]
    */
-  registerDisposer(name, fn) {
+  registerDisposer(name, fn, options) {
     if (typeof fn === 'function') {
-      this.disposers.push({ name: name || 'plugin', fn });
-      if (this.shutdownManager && typeof this.shutdownManager.registerDisposer === 'function') {
-        this.shutdownManager.registerDisposer(name, fn);
+      const pluginName = name || 'plugin';
+      const entry = {
+        name: pluginName,
+        fn,
+        options,
+        unregisterFromShutdown: null,
+        _deferred: this._deferredShutdownPlugins.has(pluginName),
+      };
+      this.disposers.push(entry);
+      if (!entry._deferred) {
+        this._attachDisposerToShutdown(entry);
+      }
+    }
+  }
+
+  /**
+   * Create a rollback tracker to capture partial registrations during plugin setup/register.
+   * @private
+   */
+  _createRollbackTracker(context) {
+    const middlewaresRef =
+      context && context.middlewares && typeof context.middlewares === 'object'
+        ? context.middlewares
+        : null;
+    return {
+      helpers: new Map(),
+      filters: new Map(),
+      requestHelpers: [],
+      customRoutes: [],
+      clientControllers: new Map(),
+      clientServices: new Map(),
+      fragments: new Map(),
+      cspAdded: [],
+      middlewaresRef,
+      middlewaresSnapshot: middlewaresRef ? new Map(Object.entries(middlewaresRef)) : null,
+    };
+  }
+
+  /**
+   * Revert all partial registrations recorded in a rollback tracker.
+   * @private
+   */
+  _revertTracker(tracker) {
+    if (!tracker) return;
+
+    if (tracker.helpers.size > 0) {
+      for (const [key, { hadPrev, prevValue }] of tracker.helpers) {
+        if (hadPrev) {
+          this.registeredHelpers.set(key, prevValue);
+        } else {
+          this.registeredHelpers.delete(key);
+        }
+      }
+      this._cachedHelpers = null;
+    }
+
+    if (tracker.filters.size > 0) {
+      for (const [key, { hadPrev, prevValue }] of tracker.filters) {
+        if (hadPrev) {
+          this.registeredFilters.set(key, prevValue);
+          if (this.nunjucksEnv && typeof this.nunjucksEnv.addFilter === 'function') {
+            this.nunjucksEnv.addFilter(key, prevValue);
+          }
+        } else {
+          this.registeredFilters.delete(key);
+        }
+      }
+    }
+
+    if (tracker.requestHelpers.length > 0) {
+      const addedSet = new Set(tracker.requestHelpers);
+      this.requestHelpers = this.requestHelpers.filter((fn) => !addedSet.has(fn));
+    }
+
+    if (tracker.customRoutes.length > 0) {
+      const addedRoutes = new Set(tracker.customRoutes);
+      this.customRoutes = this.customRoutes.filter((r) => !addedRoutes.has(r));
+    }
+
+    for (const [key, { hadPrev, prevValue }] of tracker.clientControllers) {
+      if (hadPrev) {
+        this.clientControllers.set(key, prevValue);
+      } else {
+        this.clientControllers.delete(key);
+      }
+    }
+
+    for (const [key, { hadPrev, prevValue }] of tracker.clientServices) {
+      if (hadPrev) {
+        this.clientServices.set(key, prevValue);
+      } else {
+        this.clientServices.delete(key);
+      }
+    }
+
+    for (const [key, { hadPrev, prevValue }] of tracker.fragments) {
+      if (hadPrev) {
+        this.registeredFragments.set(key, prevValue);
+      } else {
+        this.registeredFragments.delete(key);
+      }
+    }
+
+    if (tracker.cspAdded.length > 0) {
+      for (const [directive, source] of tracker.cspAdded) {
+        const set = this.cspDirectives.get(directive);
+        if (set) {
+          set.delete(source);
+          if (set.size === 0) {
+            this.cspDirectives.delete(directive);
+          }
+        }
+      }
+    }
+
+    if (tracker.middlewaresRef && tracker.middlewaresSnapshot) {
+      for (const key of Object.keys(tracker.middlewaresRef)) {
+        if (!tracker.middlewaresSnapshot.has(key)) {
+          delete tracker.middlewaresRef[key];
+        } else if (tracker.middlewaresRef[key] !== tracker.middlewaresSnapshot.get(key)) {
+          tracker.middlewaresRef[key] = tracker.middlewaresSnapshot.get(key);
+        }
       }
     }
   }
@@ -338,10 +524,12 @@ class PluginManager {
     // Validate dependencies
     this._validateDependencies(plugin);
 
-    // Create plugin context
-    const ctx = this._createPluginContext(plugin, context);
+    const tracker = this._createRollbackTracker(context);
+    this._deferredShutdownPlugins.add(plugin.name);
 
-    // Store plugin
+    // Create plugin context
+    const ctx = this._createPluginContext(plugin, context, tracker);
+
     // Store plugin
     this.plugins.set(plugin.name, plugin);
 
@@ -352,7 +540,7 @@ class PluginManager {
 
     // Collect CSP requirements from plugin
     if (plugin.csp) {
-      this._collectCspDirectives(plugin.csp);
+      this._collectCspDirectives(plugin.csp, tracker);
     }
 
     let hasDisposer = false;
@@ -367,7 +555,7 @@ class PluginManager {
         }
       } catch (err) {
         console.warn(`[plugin-manager] Plugin "${plugin.name}" setup() failed:`, err.message);
-        await this._rollbackPlugin(plugin.name, plugin, ctx);
+        await this._rollbackPlugin(plugin.name, plugin, ctx, tracker);
         return;
       }
     }
@@ -382,7 +570,7 @@ class PluginManager {
         }
       } catch (err) {
         console.warn(`[plugin-manager] Plugin "${plugin.name}" register() failed:`, err.message);
-        await this._rollbackPlugin(plugin.name, plugin, ctx);
+        await this._rollbackPlugin(plugin.name, plugin, ctx, tracker);
         return;
       }
     }
@@ -398,6 +586,9 @@ class PluginManager {
       }
     }
 
+    // Setup and register succeeded: now register deferred disposers with ShutdownManager
+    this._flushDeferredDisposers(plugin.name);
+
     // Apply registered helpers to nunjucks
     this._applyHelpersAndFilters();
   }
@@ -406,11 +597,11 @@ class PluginManager {
    * Roll back any partially acquired state or disposers for a failed plugin
    * @private
    */
-  async _rollbackPlugin(name, plugin, ctx) {
+  async _rollbackPlugin(name, plugin, ctx, tracker = null) {
+    this._deferredShutdownPlugins.delete(name);
     this.plugins.delete(name);
-    if (plugin && plugin.api) {
-      this.pluginAPIs.delete(name);
-    }
+    this.pluginAPIs.delete(name);
+    this._revertTracker(tracker);
 
     const remainingDisposers = [];
     const rollbackDisposers = [];
@@ -423,9 +614,10 @@ class PluginManager {
     }
     this.disposers = remainingDisposers;
 
-    // Run disposers registered so far by this plugin in reverse order
+    // Detach all rolled-back disposers from ShutdownManager and run them in reverse order
     let ranPluginDispose = false;
     for (let i = rollbackDisposers.length - 1; i >= 0; i--) {
+      this._detachDisposerFromShutdown(rollbackDisposers[i]);
       try {
         if (rollbackDisposers[i].fn && rollbackDisposers[i].fn._isPluginDispose) {
           ranPluginDispose = true;
@@ -455,11 +647,11 @@ class PluginManager {
    * Roll back partially acquired state or disposers for a failed plugin (sync)
    * @private
    */
-  _rollbackPluginSync(name, plugin, ctx) {
+  _rollbackPluginSync(name, plugin, ctx, tracker = null) {
+    this._deferredShutdownPlugins.delete(name);
     this.plugins.delete(name);
-    if (plugin && plugin.api) {
-      this.pluginAPIs.delete(name);
-    }
+    this.pluginAPIs.delete(name);
+    this._revertTracker(tracker);
 
     const remainingDisposers = [];
     const rollbackDisposers = [];
@@ -474,6 +666,7 @@ class PluginManager {
 
     let ranPluginDispose = false;
     for (let i = rollbackDisposers.length - 1; i >= 0; i--) {
+      this._detachDisposerFromShutdown(rollbackDisposers[i]);
       try {
         if (rollbackDisposers[i].fn && rollbackDisposers[i].fn._isPluginDispose) {
           ranPluginDispose = true;
@@ -510,8 +703,11 @@ class PluginManager {
     // Validate dependencies
     this._validateDependencies(plugin);
 
+    const tracker = this._createRollbackTracker(context);
+    this._deferredShutdownPlugins.add(plugin.name);
+
     // Create plugin context
-    const ctx = this._createPluginContext(plugin, context);
+    const ctx = this._createPluginContext(plugin, context, tracker);
 
     // Store plugin
     this.plugins.set(plugin.name, plugin);
@@ -523,10 +719,12 @@ class PluginManager {
 
     // Collect CSP requirements from plugin
     if (plugin.csp) {
-      this._collectCspDirectives(plugin.csp);
+      this._collectCspDirectives(plugin.csp, tracker);
     }
 
     let hasDisposer = false;
+    const pendingAsync = [];
+    let asyncFailed = false;
 
     // Call setup hook if provided
     if (typeof plugin.setup === 'function') {
@@ -538,20 +736,23 @@ class PluginManager {
         } else if (result && typeof result.then === 'function') {
           const tracked = result.then(
             (resolved) => {
-              if (typeof resolved === 'function') {
+              if (!asyncFailed && typeof resolved === 'function') {
                 this.registerDisposer(plugin.name, resolved);
+                hasDisposer = true;
               }
             },
             (err) => {
+              asyncFailed = true;
               console.warn(`[plugin-manager] Plugin "${plugin.name}" async setup() failed:`, err?.message || err);
-              return this._rollbackPlugin(plugin.name, plugin, ctx);
+              return this._rollbackPlugin(plugin.name, plugin, ctx, tracker);
             }
           );
+          pendingAsync.push(tracked);
           this.pendingAsyncOperations.push(tracked);
         }
       } catch (err) {
         console.warn(`[plugin-manager] Plugin "${plugin.name}" setup() failed:`, err.message);
-        this._rollbackPluginSync(plugin.name, plugin, ctx);
+        this._rollbackPluginSync(plugin.name, plugin, ctx, tracker);
         return;
       }
     }
@@ -566,33 +767,53 @@ class PluginManager {
         } else if (result && typeof result.then === 'function') {
           const tracked = result.then(
             (resolved) => {
-              if (typeof resolved === 'function') {
+              if (!asyncFailed && typeof resolved === 'function') {
                 this.registerDisposer(plugin.name, resolved);
+                hasDisposer = true;
               }
             },
             (err) => {
+              asyncFailed = true;
               console.warn(`[plugin-manager] Plugin "${plugin.name}" async register() failed:`, err?.message || err);
-              return this._rollbackPlugin(plugin.name, plugin, ctx);
+              return this._rollbackPlugin(plugin.name, plugin, ctx, tracker);
             }
           );
+          pendingAsync.push(tracked);
           this.pendingAsyncOperations.push(tracked);
         }
       } catch (err) {
         console.warn(`[plugin-manager] Plugin "${plugin.name}" register() failed:`, err.message);
-        this._rollbackPluginSync(plugin.name, plugin, ctx);
+        this._rollbackPluginSync(plugin.name, plugin, ctx, tracker);
         return;
       }
     }
 
-    // Support explicit shutdown or dispose methods if not already registered
-    if (!hasDisposer) {
-      if (typeof plugin.shutdown === 'function') {
-        this.registerDisposer(plugin.name, () => plugin.shutdown(ctx.app || ctx));
-      } else if (typeof plugin.dispose === 'function') {
-        const disposeWrapper = () => plugin.dispose(ctx);
-        disposeWrapper._isPluginDispose = true;
-        this.registerDisposer(plugin.name, disposeWrapper);
+    // Support explicit shutdown or dispose methods only if neither setup() nor register() returned a disposer
+    const registerFallbackDisposer = () => {
+      if (!hasDisposer) {
+        if (typeof plugin.shutdown === 'function') {
+          this.registerDisposer(plugin.name, () => plugin.shutdown(ctx.app || ctx));
+        } else if (typeof plugin.dispose === 'function') {
+          const disposeWrapper = () => plugin.dispose(ctx);
+          disposeWrapper._isPluginDispose = true;
+          this.registerDisposer(plugin.name, disposeWrapper);
+        }
       }
+    };
+
+    if (pendingAsync.length > 0) {
+      const finalize = Promise.all(pendingAsync).then(() => {
+        if (!asyncFailed && this.plugins.has(plugin.name)) {
+          registerFallbackDisposer();
+          this._flushDeferredDisposers(plugin.name);
+        } else {
+          this._deferredShutdownPlugins.delete(plugin.name);
+        }
+      });
+      this.pendingAsyncOperations.push(finalize);
+    } else {
+      registerFallbackDisposer();
+      this._flushDeferredDisposers(plugin.name);
     }
 
     // Apply registered helpers to nunjucks
@@ -632,7 +853,7 @@ class PluginManager {
   /**
    * Create context object for plugin
    */
-  _createPluginContext(plugin, context) {
+  _createPluginContext(plugin, context, tracker = null) {
     const self = this;
     const pluginName = plugin?.name || 'unknown';
 
@@ -664,6 +885,12 @@ class PluginManager {
        * Add a template helper (available as fsy.helperName())
        */
       addHelper(name, fn) {
+        if (tracker && !tracker.helpers.has(name)) {
+          tracker.helpers.set(name, {
+            hadPrev: self.registeredHelpers.has(name),
+            prevValue: self.registeredHelpers.get(name),
+          });
+        }
         self.addHelper(name, fn, pluginName);
       },
 
@@ -671,6 +898,12 @@ class PluginManager {
        * Add a Nunjucks filter
        */
       addFilter(name, fn) {
+        if (tracker && !tracker.filters.has(name)) {
+          tracker.filters.set(name, {
+            hadPrev: self.registeredFilters.has(name),
+            prevValue: self.registeredFilters.get(name),
+          });
+        }
         self.addFilter(name, fn, pluginName);
       },
 
@@ -678,6 +911,9 @@ class PluginManager {
        * Add a request-scoped helper provider (called on each SSR request)
        */
       addRequestHelper(fn) {
+        if (tracker && typeof fn === 'function') {
+          tracker.requestHelpers.push(fn);
+        }
         self.addRequestHelper(fn);
       },
 
@@ -692,7 +928,11 @@ class PluginManager {
         if (self.app && typeof self.app[httpMethod] === 'function') {
           self.app[httpMethod](path, ...handlers);
         } else {
-          self.customRoutes.push({ method: httpMethod, path, handlers });
+          const routeEntry = { method: httpMethod, path, handlers };
+          self.customRoutes.push(routeEntry);
+          if (tracker) {
+            tracker.customRoutes.push(routeEntry);
+          }
         }
       },
 
@@ -710,25 +950,28 @@ class PluginManager {
       /**
        * Register a cleanup / disposer hook for this plugin
        * @param {Function} fn
+       * @param {Object} [options]
        */
-      onDispose(fn) {
-        self.registerDisposer(plugin.name, fn);
+      onDispose(fn, options) {
+        self.registerDisposer(plugin.name, fn, options);
       },
 
       /**
        * Alias for onDispose
        * @param {Function} fn
+       * @param {Object} [options]
        */
-      addDisposer(fn) {
-        self.registerDisposer(plugin.name, fn);
+      addDisposer(fn, options) {
+        self.registerDisposer(plugin.name, fn, options);
       },
 
       /**
        * Alias for onDispose
        * @param {Function} fn
+       * @param {Object} [options]
        */
-      onShutdown(fn) {
-        self.registerDisposer(plugin.name, fn);
+      onShutdown(fn, options) {
+        self.registerDisposer(plugin.name, fn, options);
       },
 
       /**
@@ -779,6 +1022,13 @@ class PluginManager {
        * @param {string} filePath - Absolute or project-relative path to the client controller module
        */
       registerClientController(name, filePath) {
+        const cleanName = typeof name === 'string' ? name.trim() : '';
+        if (tracker && cleanName && !tracker.clientControllers.has(cleanName)) {
+          tracker.clientControllers.set(cleanName, {
+            hadPrev: self.clientControllers.has(cleanName),
+            prevValue: self.clientControllers.get(cleanName),
+          });
+        }
         self.registerClientController(name, filePath, pluginName);
       },
 
@@ -788,6 +1038,13 @@ class PluginManager {
        * @param {string} filePath - Absolute or project-relative path to the client service module
        */
       registerClientService(name, filePath) {
+        const cleanName = typeof name === 'string' ? name.trim() : '';
+        if (tracker && cleanName && !tracker.clientServices.has(cleanName)) {
+          tracker.clientServices.set(cleanName, {
+            hadPrev: self.clientServices.has(cleanName),
+            prevValue: self.clientServices.get(cleanName),
+          });
+        }
         self.registerClientService(name, filePath, pluginName);
       },
 
@@ -797,6 +1054,13 @@ class PluginManager {
        * @param {Object} fragmentDef - Fragment definition created via `defineFragment(...)`
        */
       registerFragment(name, fragmentDef) {
+        const cleanName = typeof name === 'string' ? name.trim() : '';
+        if (tracker && cleanName && !tracker.fragments.has(cleanName)) {
+          tracker.fragments.set(cleanName, {
+            hadPrev: self.registeredFragments.has(cleanName),
+            prevValue: self.registeredFragments.get(cleanName),
+          });
+        }
         self.registerFragment(name, fragmentDef, pluginName);
       }
     };
@@ -817,8 +1081,9 @@ class PluginManager {
   /**
    * Collect CSP directives from a plugin
    * @param {Object} csp - CSP directives object { styleSrc: [...], scriptSrc: [...], ... }
+   * @param {Object|null} [tracker] - Optional rollback tracker
    */
-  _collectCspDirectives(csp) {
+  _collectCspDirectives(csp, tracker = null) {
     for (const [directive, sources] of Object.entries(csp)) {
       if (!this.cspDirectives.has(directive)) {
         this.cspDirectives.set(directive, new Set());
@@ -826,6 +1091,9 @@ class PluginManager {
       const directiveSet = this.cspDirectives.get(directive);
       const sourceArray = Array.isArray(sources) ? sources : [sources];
       for (const source of sourceArray) {
+        if (tracker && !directiveSet.has(source)) {
+          tracker.cspAdded.push([directive, source]);
+        }
         directiveSet.add(source);
       }
     }
@@ -1216,7 +1484,9 @@ class PluginManager {
    */
   async dispose(timeoutMs = 5000) {
     const reverseDisposers = this.disposers.slice().reverse();
-    for (const { name, fn } of reverseDisposers) {
+    for (const entry of reverseDisposers) {
+      const { name, fn } = entry;
+      this._detachDisposerFromShutdown(entry);
       try {
         let timer = null;
         const disposerPromise = Promise.resolve().then(() => fn());

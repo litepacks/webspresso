@@ -54,6 +54,7 @@ class SseAdapter {
     this._listeners = new Map();
     this._subscriptions = new Map();
     this._isOpen = false;
+    this._pendingConnectReject = null;
   }
 
   isConnected() {
@@ -93,19 +94,29 @@ class SseAdapter {
 
     return new Promise((resolve, reject) => {
       let isSettled = false;
+      const settleResolve = () => {
+        if (isSettled) return;
+        isSettled = true;
+        this._pendingConnectReject = null;
+        resolve();
+      };
+      const settleReject = (err) => {
+        if (isSettled) return;
+        isSettled = true;
+        this._pendingConnectReject = null;
+        reject(err);
+      };
+      this._pendingConnectReject = settleReject;
 
       try {
         this.eventSource = new this.EventSourceClass(url);
       } catch (err) {
-        return reject(err);
+        return settleReject(err);
       }
 
       this.eventSource.onopen = () => {
         this._isOpen = true;
-        if (!isSettled) {
-          isSettled = true;
-          resolve();
-        }
+        settleResolve();
       };
 
       this.eventSource.onerror = (err) => {
@@ -118,10 +129,7 @@ class SseAdapter {
           this.eventSource = null;
         }
         this._emit('disconnected', err);
-        if (!isSettled) {
-          isSettled = true;
-          reject(err || new Error('SSE connection failed'));
-        }
+        settleReject(err || new Error('SSE connection failed'));
       };
 
       this.eventSource.onmessage = (event) => {
@@ -148,11 +156,7 @@ class SseAdapter {
       return;
     }
 
-    for (const subs of this._subscriptions.values()) {
-      for (const cb of subs) {
-        cb.received?.(data);
-      }
-    }
+    this._emit('message', data);
   }
 
   subscribe(identifier, params, callbacks) {
@@ -190,11 +194,19 @@ class SseAdapter {
     this._isOpen = false;
     if (this.eventSource) {
       try {
+        this.eventSource.onopen = null;
+        this.eventSource.onerror = null;
+        this.eventSource.onmessage = null;
         this.eventSource.close();
       } catch (err) {
         // Closed
       }
       this.eventSource = null;
+    }
+    if (this._pendingConnectReject) {
+      const rejectPending = this._pendingConnectReject;
+      this._pendingConnectReject = null;
+      rejectPending(new Error('SSE disconnected while connecting'));
     }
   }
 

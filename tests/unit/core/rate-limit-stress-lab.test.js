@@ -183,10 +183,20 @@ describe('RateLimit Stress Lab', () => {
     const store = new MemoryRateLimitStore();
     stores.push(store);
 
+    // Fail-closed by default; honors CDN header only when proxy + trustedCdnHeader are explicitly opted in
     expect(
       extractClientIp({
         headers: { 'cf-connecting-ip': '198.51.100.2', 'x-forwarded-for': '1.2.3.4' },
       }),
+    ).toBe('127.0.0.1');
+
+    expect(
+      extractClientIp(
+        {
+          headers: { 'cf-connecting-ip': '198.51.100.2', 'x-forwarded-for': '1.2.3.4' },
+        },
+        { trustProxy: true, trustedCdnHeader: 'cf-connecting-ip' },
+      ),
     ).toBe('198.51.100.2');
 
     const limiter = createRateLimiter({

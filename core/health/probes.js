@@ -20,38 +20,113 @@ function formatMb(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+const DEFAULT_EVENT_LOOP_WINDOW_MS = 60000;
+
+let sharedEventLoopHistogram = null;
+let sharedEventLoopRefCount = 0;
+let sharedEventLoopWindowStart = 0;
+
 /**
- * Creates an event loop delay monitor
- * @returns {{ getStats: () => Object, destroy: () => void }|null}
+ * Returns the active reference count for the shared event loop monitor.
+ * @returns {number}
  */
-function createEventLoopMonitor() {
+function getSharedEventLoopMonitorRefCount() {
+  return sharedEventLoopRefCount;
+}
+
+/**
+ * Acquires a reference-counted handle to the shared event loop delay monitor.
+ * Prevents duplicate `monitorEventLoopDelay` histograms across health probes and metrics collectors,
+ * windows/resets the histogram periodically so stale spikes do not linger forever,
+ * and disables the underlying histogram when the last active handle is destroyed/disabled.
+ * @param {Object} [options]
+ * @param {number} [options.windowMs=60000] - Window duration in ms after which histogram resets
+ * @returns {{ getStats: (opts?: { reset?: boolean }) => Object, reset: () => void, destroy: () => void, disable: () => void }|null}
+ */
+function acquireEventLoopMonitor(options = {}) {
   try {
-    const histogram = monitorEventLoopDelay({ resolution: 20 });
-    histogram.enable();
+    const windowMs = typeof options?.windowMs === 'number' && options.windowMs > 0
+      ? options.windowMs
+      : DEFAULT_EVENT_LOOP_WINDOW_MS;
+
+    if (!sharedEventLoopHistogram) {
+      const histogram = monitorEventLoopDelay({ resolution: 20 });
+      histogram.enable();
+      sharedEventLoopHistogram = histogram;
+      sharedEventLoopWindowStart = Date.now();
+    }
+
+    sharedEventLoopRefCount += 1;
+    let released = false;
+
+    const reset = () => {
+      if (released || !sharedEventLoopHistogram) return;
+      try {
+        if (typeof sharedEventLoopHistogram.reset === 'function') {
+          sharedEventLoopHistogram.reset();
+        }
+        sharedEventLoopWindowStart = Date.now();
+      } catch {}
+    };
+
+    const release = () => {
+      if (released) return;
+      released = true;
+      sharedEventLoopRefCount = Math.max(0, sharedEventLoopRefCount - 1);
+      if (sharedEventLoopRefCount === 0 && sharedEventLoopHistogram) {
+        try {
+          sharedEventLoopHistogram.disable();
+        } catch {}
+        sharedEventLoopHistogram = null;
+        sharedEventLoopWindowStart = 0;
+      }
+    };
 
     return {
-      getStats() {
-        const meanNs = histogram.mean || 0;
-        const maxNs = histogram.max || 0;
-        const p50Ns = histogram.percentile ? histogram.percentile(50) : 0;
-        const p99Ns = histogram.percentile ? histogram.percentile(99) : 0;
+      getStats(statsOptions) {
+        const histogram = !released ? sharedEventLoopHistogram : null;
+        if (!histogram) {
+          return { meanMs: 0, maxMs: 0, p50Ms: 0, p99Ms: 0 };
+        }
+        const rawMean = histogram.mean;
+        const rawMax = histogram.max;
+        const meanNs = Number.isFinite(rawMean) ? rawMean : 0;
+        const maxNs = Number.isFinite(rawMax) ? rawMax : 0;
+        const rawP50 = histogram.percentile ? histogram.percentile(50) : 0;
+        const rawP99 = histogram.percentile ? histogram.percentile(99) : 0;
+        const p50Ns = Number.isFinite(rawP50) ? rawP50 : 0;
+        const p99Ns = Number.isFinite(rawP99) ? rawP99 : 0;
 
-        return {
+        const stats = {
           meanMs: Math.round((meanNs / 1e6) * 100) / 100,
           maxMs: Math.round((maxNs / 1e6) * 100) / 100,
           p50Ms: Math.round((p50Ns / 1e6) * 100) / 100,
           p99Ms: Math.round((p99Ns / 1e6) * 100) / 100,
         };
+
+        const now = Date.now();
+        if (statsOptions?.reset === true || (now - sharedEventLoopWindowStart) >= windowMs) {
+          reset();
+        }
+
+        return stats;
       },
-      destroy() {
-        try {
-          histogram.disable();
-        } catch {}
-      },
+      reset,
+      destroy: release,
+      disable: release,
     };
   } catch {
     return null;
   }
+}
+
+/**
+ * Creates (acquires) a lifecycle-managed handle to the shared event loop delay monitor.
+ * @param {Object} [options]
+ * @returns {{ getStats: (opts?: { reset?: boolean }) => Object, reset: () => void, destroy: () => void, disable: () => void }|null}
+ */
+function createEventLoopMonitor(options) {
+  return acquireEventLoopMonitor(options);
 }
 
 /**
@@ -131,19 +206,33 @@ async function probeDatabase(db, timeoutMs = 3000) {
 }
 
 /**
- * Probes background worker queue readiness
+ * Probes background worker queue readiness with timeout protection
  * @param {Object} queue - Queue instance
- * @returns {Promise<{ status: 'up'|'down'|'skipped', stats?: Object, error?: string }>}
+ * @param {number} [timeoutMs=3000] - Timeout in milliseconds
+ * @returns {Promise<{ status: 'up'|'down'|'skipped', latencyMs?: number, stats?: Object, error?: string }>}
  */
-async function probeQueue(queue) {
+async function probeQueue(queue, timeoutMs = 3000) {
   if (!queue) {
     return { status: 'skipped', message: 'No queue configured' };
   }
 
+  let timer = null;
+  const startTime = Date.now();
   try {
     if (typeof queue.getStats === 'function') {
-      const stats = await queue.getStats();
-      return { status: 'up', stats };
+      const effectiveTimeout = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : 3000;
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Queue probe timed out after ${effectiveTimeout}ms`));
+        }, effectiveTimeout);
+        if (typeof timer?.unref === 'function') timer.unref();
+      });
+
+      const statsPromise = Promise.resolve().then(() => queue.getStats());
+      statsPromise.catch(() => {});
+
+      const stats = await Promise.race([statsPromise, timeoutPromise]);
+      return { status: 'up', latencyMs: Date.now() - startTime, stats };
     }
     if (typeof queue.isReady === 'boolean') {
       return { status: queue.isReady ? 'up' : 'down' };
@@ -151,6 +240,8 @@ async function probeQueue(queue) {
     return { status: 'up' };
   } catch (err) {
     return { status: 'down', error: err.message };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -205,7 +296,9 @@ async function probeCustomChecks(checks = {}, context = {}, timeoutMs = 3000) {
 
 module.exports = {
   formatMb,
+  acquireEventLoopMonitor,
   createEventLoopMonitor,
+  getSharedEventLoopMonitorRefCount,
   getSystemMetrics,
   probeDatabase,
   probeQueue,

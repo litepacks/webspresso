@@ -24,6 +24,25 @@ function createContentService(db, options = {}) {
   );
   const sanitizeRichHtml = options.sanitizeRichHtml;
 
+  /**
+   * Normalize numeric string IDs consistently (e.g. '42' -> 42) so cache keys and DB lookups agree.
+   * @param {number|string} id
+   * @returns {number|string}
+   */
+  function normalizeId(id) {
+    if (typeof id === 'string') {
+      const trimmed = id.trim();
+      if (/^\d+$/.test(trimmed)) {
+        const parsed = Number(trimmed);
+        if (Number.isSafeInteger(parsed)) {
+          return parsed;
+        }
+      }
+      return trimmed;
+    }
+    return id;
+  }
+
   function entryCacheKey(typeSlug, entrySlug, locale, includeDraft) {
     return `entry:${typeSlug}:${entrySlug}:${locale ?? ''}:${includeDraft ? 'all' : 'pub'}`;
   }
@@ -77,13 +96,14 @@ function createContentService(db, options = {}) {
    * @param {number|string} id
    */
   async function getTypeById(id) {
-    const key = `type:id:${id}`;
+    const normId = normalizeId(id);
+    const key = `type:id:${normId}`;
     const cached = cache.get(key);
     if (cached) return cached;
 
-    let row = await TypeRepo().findById(id);
-    if (!row && typeof id === 'string' && /^\d+$/.test(id)) {
-      row = await TypeRepo().findById(parseInt(id, 10));
+    let row = await TypeRepo().findById(normId);
+    if (!row && normId !== id) {
+      row = await TypeRepo().findById(id);
     }
     cacheTypeRow(row);
     return row;
@@ -164,7 +184,7 @@ function createContentService(db, options = {}) {
       patch.schema = parseContentTypeSchema(input.schema);
     }
 
-    const row = await TypeRepo().update(id, patch);
+    const row = await TypeRepo().update(existing.id, patch);
     invalidateType(existing.slug, existing.id);
     if (patch.slug && patch.slug !== existing.slug) {
       invalidateType(String(patch.slug), existing.id);
@@ -181,13 +201,25 @@ function createContentService(db, options = {}) {
       throw new Error('Content type not found');
     }
 
-    const entries = await db.query('ContentEntry').where('content_type_id', existing.id).list();
-    for (const entry of entries) {
-      invalidateEntry(entry, existing);
-      await EntryRepo().delete(entry.id);
+    let deletedEntries = [];
+    const performDelete = async () => {
+      const entries = await db.query('ContentEntry').where('content_type_id', existing.id).list();
+      deletedEntries = entries;
+      for (const entry of entries) {
+        await EntryRepo().delete(entry.id);
+      }
+      await TypeRepo().delete(existing.id);
+    };
+
+    if (typeof db.transaction === 'function') {
+      await db.transaction(performDelete);
+    } else {
+      await performDelete();
     }
 
-    await TypeRepo().delete(id);
+    for (const entry of deletedEntries) {
+      invalidateEntry(entry, existing);
+    }
     invalidateType(existing.slug, existing.id);
     return { success: true };
   }
@@ -279,19 +311,20 @@ function createContentService(db, options = {}) {
    * @param {number|string} id
    */
   async function getEntryById(id) {
-    const key = `entry:id:${id}`;
+    const normId = normalizeId(id);
+    const key = `entry:id:${normId}`;
     const cached = cache.get(key);
     if (cached) return cached;
 
-    let entry = await EntryRepo().findById(id);
-    if (!entry && typeof id === 'string' && /^\d+$/.test(id)) {
-      entry = await EntryRepo().findById(parseInt(id, 10));
+    let entry = await EntryRepo().findById(normId);
+    if (!entry && normId !== id) {
+      entry = await EntryRepo().findById(id);
     }
     if (!entry) return null;
 
     const type = await getTypeById(entry.content_type_id);
     const bundle = { entry, type };
-    cache.set(key, bundle);
+    cache.set(`entry:id:${normalizeId(entry.id)}`, bundle);
     return bundle;
   }
 
@@ -365,7 +398,7 @@ function createContentService(db, options = {}) {
 
     patch.revision = (entry.revision || 1) + 1;
 
-    const row = await EntryRepo().update(id, patch);
+    const row = await EntryRepo().update(entry.id, patch);
     invalidateEntry(entry, type);
     if (type) invalidateType(type.slug, type.id);
     return row;
@@ -380,7 +413,7 @@ function createContentService(db, options = {}) {
       throw new Error('Content entry not found');
     }
 
-    await EntryRepo().delete(id);
+    await EntryRepo().delete(bundle.entry.id);
     invalidateEntry(bundle.entry, bundle.type);
     if (bundle.type) invalidateType(bundle.type.slug, bundle.type.id);
     return { success: true };

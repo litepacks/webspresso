@@ -20,6 +20,15 @@ function escapeCommentText(str) {
   return String(str || '').replace(/--!?>/g, '--&gt;');
 }
 
+function escapeJsStringLiteral(str) {
+  return JSON.stringify(String(str))
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
 /**
  * Creates a readable HTML stream for Nunjucks templates supporting deferred data slots
  * @param {Object} options
@@ -207,10 +216,7 @@ function createHtmlStream(options = {}) {
           }
 
           const safeKeyAttr = escapeHtmlAttr(key);
-          const safeKeyJs = JSON.stringify(String(key))
-            .replace(/</g, '\\u003c')
-            .replace(/>/g, '\\u003e')
-            .replace(/&/g, '\\u0026');
+          const safeKeyJs = escapeJsStringLiteral(key);
           // Push an out-of-order streaming chunk with inline replacement script or comment
           const slotChunk = `
 <template data-stream-slot="${safeKeyAttr}">${slotHtml}</template>
@@ -243,7 +249,10 @@ ${scriptTag}
           }
 
           const safeKeyAttr = escapeHtmlAttr(key);
-          const safeKeyJs = JSON.stringify(String(key));
+          const safeKeyJs = escapeJsStringLiteral(key);
+          const safeSlotErrMsg = process.env.NODE_ENV === 'production'
+            ? 'Deferred slot failed'
+            : escapeCommentText(slotErr && slotErr.message ? slotErr.message : 'Unknown error');
           const errorChunk = errorHtml ? `
 <template data-stream-slot="${safeKeyAttr}">${errorHtml}</template>
 ${scriptTag}
@@ -258,7 +267,7 @@ ${scriptTag}
 })();
 </script>` : `
 <template data-stream-slot="${safeKeyAttr}">
-  <!-- Slot Error (${escapeCommentText(key)}): ${escapeCommentText(slotErr.message)} -->
+  <!-- Slot Error (${escapeCommentText(key)}): ${safeSlotErrMsg} -->
 </template>`;
           if (!stream.destroyed) {
             stream.push(errorChunk);
@@ -328,7 +337,18 @@ function renderStream(res, templatePath, context = {}, options = {}) {
       return reject(new Error('Cannot render stream: headers already sent'));
     }
 
-    res.status(status);
+    // Opt out of buffered HTTP compression so SSR chunks flush immediately (TTFB)
+    if (typeof res.compress === 'function') {
+      res.compress(false);
+    } else {
+      res._noCompression = true;
+    }
+
+    if (typeof res.status === 'function') {
+      res.status(status);
+    } else {
+      res.statusCode = status;
+    }
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Transfer-Encoding', 'chunked');
 
@@ -349,48 +369,78 @@ function renderStream(res, templatePath, context = {}, options = {}) {
     });
 
     let finished = false;
+    let onDrain = null;
+
+    const detachListeners = () => {
+      if (res && typeof res.removeListener === 'function') {
+        res.removeListener('close', onResClose);
+        res.removeListener('error', onResError);
+        if (onDrain) {
+          res.removeListener('drain', onDrain);
+          onDrain = null;
+        }
+      }
+      if (req && typeof req.removeListener === 'function') {
+        req.removeListener('aborted', cleanup);
+      }
+    };
+
     const cleanup = () => {
       if (finished) return;
       finished = true;
+      detachListeners();
       if (!stream.destroyed) {
         stream.destroy();
       }
       resolve();
     };
 
-    if (typeof res.on === 'function') {
-      res.on('close', cleanup);
-      res.on('error', (err) => {
-        if (!finished) {
-          finished = true;
-          if (!stream.destroyed) {
-            stream.destroy(err);
-          }
-          reject(err);
+    const onResClose = () => {
+      if (!res.writableFinished) {
+        cleanup();
+      }
+    };
+
+    const onResError = (err) => {
+      if (!finished) {
+        finished = true;
+        detachListeners();
+        if (!stream.destroyed) {
+          stream.destroy(err);
         }
-      });
+        reject(err);
+      }
+    };
+
+    if (typeof res.on === 'function') {
+      res.on('close', onResClose);
+      res.on('error', onResError);
     }
 
     if (req && typeof req.on === 'function') {
       req.on('aborted', cleanup);
     }
-    if (res && typeof res.on === 'function') {
-      res.on('close', () => {
-        if (!res.writableFinished) {
-          cleanup();
-        }
-      });
-    }
 
     stream.on('data', (chunk) => {
       if (!finished && !res.writableEnded && !res.destroyed) {
-        res.write(chunk);
+        const canContinue = res.write(chunk);
+        if (canContinue === false && typeof res.once === 'function') {
+          stream.pause();
+          onDrain = () => {
+            onDrain = null;
+            if (!finished && !stream.destroyed) {
+              stream.resume();
+            }
+          };
+          res.once('drain', onDrain);
+        }
       }
     });
 
     stream.on('end', () => {
       if (!finished) {
         finished = true;
+        detachListeners();
         if (!res.writableEnded && !res.destroyed) {
           res.end();
         }
@@ -401,6 +451,7 @@ function renderStream(res, templatePath, context = {}, options = {}) {
     stream.on('error', (err) => {
       if (!finished) {
         finished = true;
+        detachListeners();
         if (!res.headersSent) {
           if (typeof res.status === 'function') {
             res.status(500);

@@ -13,6 +13,40 @@ const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
 
+const MAX_ERROR_BODY_LEN = 200;
+
+/**
+ * Redact sensitive credentials/tokens and truncate raw cloud API error bodies
+ * so secrets and huge response payloads are never leaked in error messages.
+ * @param {*} raw
+ * @param {number} [maxLen=200]
+ * @returns {string}
+ */
+function sanitizeErrorBody(raw, maxLen = MAX_ERROR_BODY_LEN) {
+  if (raw === null || raw === undefined) return '';
+  let text = typeof raw === 'string' ? raw : String(raw);
+  // Redact Bearer / Basic authorization headers
+  text = text.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi, '$1 [REDACTED]');
+  // Redact JSON sensitive fields
+  text = text.replace(
+    /("(?:access_token|refresh_token|id_token|token|secret|password|private_key|api_key|apiKey|authorization|SecretString|SecretBinary|Value|credential|client_secret)"\s*:\s*)"[^"]*"/gi,
+    '$1"[REDACTED]"'
+  );
+  // Redact query-string sensitive params
+  text = text.replace(
+    /([?&](?:token|key|secret|password|access_token|api_key|sig|signature)=)[^&\s"']+/gi,
+    '$1[REDACTED]'
+  );
+  // Redact AWS access key IDs
+  text = text.replace(/\b(AKIA|ASIA)[0-9A-Z]{16}\b/g, '[REDACTED_AWS_KEY]');
+  // Collapse whitespace/newlines
+  text = text.replace(/\s+/g, ' ').trim();
+  if (text.length > maxLen) {
+    return `${text.slice(0, maxLen)}...[truncated]`;
+  }
+  return text;
+}
+
 /**
  * Standard HTTP GET helper returning JSON buffer/string
  * @param {string} urlStr
@@ -92,13 +126,18 @@ class GcpSecretProvider {
    * 3. GCP Metadata Server (Cloud Run, GKE, Compute Engine)
    * @returns {Promise<string>}
    */
-  async getAccessToken() {
-    if (this.cachedToken && Date.now() < this.tokenExpiresAt - 60_000) {
+  async getAccessToken(forceRefresh = false) {
+    if (!forceRefresh && this.cachedToken && Date.now() < this.tokenExpiresAt - 60_000) {
       return this.cachedToken;
     }
 
-    // Static token from env
-    if (process.env.GOOGLE_OAUTH_ACCESS_TOKEN) {
+    if (forceRefresh) {
+      this.cachedToken = null;
+      this.tokenExpiresAt = 0;
+    }
+
+    // Static token from env (skip if forceRefresh was triggered on a stale token and other auth exists)
+    if (!forceRefresh && process.env.GOOGLE_OAUTH_ACCESS_TOKEN) {
       this.cachedToken = process.env.GOOGLE_OAUTH_ACCESS_TOKEN;
       this.tokenExpiresAt = Date.now() + 3600_000;
       return this.cachedToken;
@@ -186,7 +225,7 @@ class GcpSecretProvider {
     });
 
     if (res.statusCode !== 200 || !res.json?.access_token) {
-      throw new Error(`[GcpSecretProvider] Failed to exchange SA JWT: HTTP ${res.statusCode} ${res.data}`);
+      throw new Error(`[GcpSecretProvider] Failed to exchange SA JWT: HTTP ${res.statusCode} ${sanitizeErrorBody(res.data)}`);
     }
 
     this.cachedToken = res.json.access_token;
@@ -253,7 +292,7 @@ class GcpSecretProvider {
       );
     }
 
-    const token = await this.getAccessToken();
+    let token = await this.getAccessToken();
 
     const resourcePath = secretName.startsWith('projects/')
       ? (secretName.includes('/versions/') ? `${secretName}:access` : `${secretName}/versions/${version}:access`)
@@ -261,7 +300,7 @@ class GcpSecretProvider {
 
     const url = `https://secretmanager.googleapis.com/v1/${resourcePath}`;
 
-    const res = await this.httpTransport(url, {
+    let res = await this.httpTransport(url, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -269,13 +308,25 @@ class GcpSecretProvider {
       },
     });
 
+    // On 401 Unauthorized, refresh access token and retry once
+    if (res.statusCode === 401) {
+      token = await this.getAccessToken(true);
+      res = await this.httpTransport(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+        },
+      });
+    }
+
     if (res.statusCode === 404) {
       return null;
     }
 
     if (res.statusCode !== 200) {
       throw new Error(
-        `[GcpSecretProvider] Secret Manager API error for "${secretName}": HTTP ${res.statusCode} ${res.data}`
+        `[GcpSecretProvider] Secret Manager API error for "${secretName}": HTTP ${res.statusCode} ${sanitizeErrorBody(res.data)}`
       );
     }
 
@@ -304,4 +355,5 @@ class GcpSecretProvider {
 module.exports = {
   GcpSecretProvider,
   makeHttpRequest,
+  sanitizeErrorBody,
 };

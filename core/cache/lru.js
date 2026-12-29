@@ -138,7 +138,10 @@ class LruCache {
     if (!this.trackBytes) {
       return 0;
     }
-    return Math.max(0, approximateByteSize(value));
+    const keyBytes = typeof key === 'string'
+      ? Buffer.byteLength(key, 'utf8') + 8
+      : approximateByteSize(key);
+    return Math.max(0, keyBytes + approximateByteSize(value));
   }
 
   /**
@@ -461,10 +464,14 @@ class LruCache {
   }
 
   /**
-   * Iterate over keys
+   * Iterate over non-expired keys
    */
-  keys() {
-    return this._store.keys();
+  *keys() {
+    for (const [key, entry] of this._store.entries()) {
+      if (!this._isExpired(entry)) {
+        yield key;
+      }
+    }
   }
 
   /**

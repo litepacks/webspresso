@@ -21,46 +21,102 @@ function getDialect(knex) {
 }
 
 /**
- * Lists all user tables and row counts in the database
+ * Quote a SQL identifier safely for SQLite/Postgres double-quote identifiers.
+ * @param {string} name
+ * @returns {string}
+ */
+function quoteDoubleIdent(name) {
+  return `"${String(name).replace(/"/g, '""')}"`;
+}
+
+/**
+ * Lists all user tables and row counts in the database without N+1 COUNT(*) queries
  * @param {import('knex').Knex} knex
  * @returns {Promise<Array<{ name: string, count: number }>>}
  */
 async function listTables(knex) {
   const dialect = getDialect(knex);
-  let tableNames = [];
 
+  if (dialect === 'postgres') {
+    const rows = await knex.raw(
+      `SELECT t.table_name AS name, COALESCE(s.n_live_tup, 0) AS count
+       FROM information_schema.tables t
+       LEFT JOIN pg_stat_user_tables s
+         ON s.schemaname = t.table_schema AND s.relname = t.table_name
+       WHERE t.table_schema = 'public'
+         AND t.table_type = 'BASE TABLE'
+         AND t.table_name NOT LIKE 'knex_%'
+       ORDER BY t.table_name ASC`
+    );
+    const list = rows.rows || [];
+    return list.map((r) => ({ name: r.name || r.table_name, count: Number(r.count || 0) }));
+  }
+
+  if (dialect === 'mysql') {
+    try {
+      const rows = await knex.raw(
+        `SELECT TABLE_NAME AS name, COALESCE(TABLE_ROWS, 0) AS count
+         FROM information_schema.tables
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_TYPE = 'BASE TABLE'
+           AND TABLE_NAME NOT LIKE 'knex_%'
+         ORDER BY TABLE_NAME ASC`
+      );
+      const list = Array.isArray(rows[0]) ? rows[0] : (rows.rows || rows);
+      return list.map((r) => ({ name: r.name || r.TABLE_NAME, count: Number(r.count || r.TABLE_ROWS || 0) }));
+    } catch (_) {
+      // Fallback if information_schema is restricted
+    }
+  }
+
+  let tableNames = [];
   if (dialect === 'sqlite') {
     const rows = await knex.raw(
       "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_knex%' AND name NOT LIKE 'knex_%' ORDER BY name ASC"
     );
     const list = Array.isArray(rows) ? rows : (rows.rows || rows.results || []);
     tableNames = list.map((r) => r.name || r.NAME);
-  } else if (dialect === 'postgres') {
-    const rows = await knex.raw(
-      "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name NOT LIKE 'knex_%' ORDER BY table_name ASC"
-    );
-    const list = rows.rows || [];
-    tableNames = list.map((r) => r.table_name);
   } else {
-    // MySQL or fallback
     const rows = await knex.raw('SHOW TABLES');
     const list = Array.isArray(rows[0]) ? rows[0] : (rows.rows || rows);
     tableNames = list.map((r) => Object.values(r)[0]);
   }
 
-  const tablesWithCounts = [];
-  for (const name of tableNames) {
-    let count = 0;
-    try {
-      const cRes = await knex(name).count({ c: '*' });
-      count = Number(cRes[0]?.c || cRes[0]?.count || 0);
-    } catch (_) {
-      count = 0;
-    }
-    tablesWithCounts.push({ name, count });
+  if (tableNames.length === 0) {
+    return [];
   }
 
-  return tablesWithCounts;
+  // Batch COUNT(*) queries via UNION ALL (chunks of 50 to stay well within SQLite's compound-SELECT limit)
+  const countsMap = new Map();
+  const BATCH_SIZE = 50;
+  for (let i = 0; i < tableNames.length; i += BATCH_SIZE) {
+    const batch = tableNames.slice(i, i + BATCH_SIZE);
+    try {
+      const parts = [];
+      const bindings = [];
+      for (const name of batch) {
+        parts.push(`SELECT ? AS name, COUNT(*) AS c FROM ${quoteDoubleIdent(name)}`);
+        bindings.push(name);
+      }
+      const unionRaw = await knex.raw(parts.join(' UNION ALL '), bindings);
+      const unionRows = Array.isArray(unionRaw) ? unionRaw : (unionRaw.rows || unionRaw.results || []);
+      for (const r of unionRows) {
+        countsMap.set(r.name, Number(r.c || r.count || 0));
+      }
+    } catch (_) {
+      // Fallback per-table only if a batch query fails (e.g. broken view or virtual table)
+      for (const name of batch) {
+        try {
+          const cRes = await knex(name).count({ c: '*' });
+          countsMap.set(name, Number(cRes[0]?.c || cRes[0]?.count || 0));
+        } catch {
+          countsMap.set(name, 0);
+        }
+      }
+    }
+  }
+
+  return tableNames.map((name) => ({ name, count: countsMap.get(name) ?? 0 }));
 }
 
 /**
@@ -133,11 +189,70 @@ async function getTableSchema(knex, tableName) {
  * @param {Object} [options]
  * @returns {Promise<{ rows: Array<any>, total: number, page: number, limit: number, totalPages: number }>}
  */
+const FORBIDDEN_COLUMN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
+
 function assertSafeIdentifier(value, label) {
-  if (typeof value !== 'string' || !/^[a-zA-Z0-9_]+$/.test(value)) {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9_]+$/.test(value) || FORBIDDEN_COLUMN_NAMES.has(value)) {
     throw new Error(`Invalid ${label}: "${String(value)}"`);
   }
   return value;
+}
+
+/**
+ * Fetch the set of valid column names for a table from its schema.
+ * @param {import('knex').Knex} knex
+ * @param {string} tableName
+ * @returns {Promise<Set<string>>}
+ */
+async function getValidColumnSet(knex, tableName) {
+  const schema = await getTableSchema(knex, tableName);
+  return new Set(schema.map((c) => c.name));
+}
+
+/**
+ * Resolve the primary key column for a table dynamically from its schema, falling back to 'id'.
+ * @param {import('knex').Knex} knex
+ * @param {string} tableName
+ * @param {Array<Object>} [schema]
+ * @returns {Promise<string>}
+ */
+async function getPrimaryKeyColumn(knex, tableName, schema) {
+  const cols = Array.isArray(schema) ? schema : await getTableSchema(knex, tableName);
+  const pkCol = cols.find((c) => c.isPrimaryKey);
+  if (pkCol && pkCol.name) return pkCol.name;
+  const hasId = cols.some((c) => c.name === 'id');
+  return hasId ? 'id' : (cols[0]?.name || 'id');
+}
+
+/**
+ * Validate and sanitize row payload keys against the table's schema and safe identifier allowlist.
+ * Prevents prototype pollution and SQL identifier injection via object keys.
+ * @param {import('knex').Knex} knex
+ * @param {string} tableName
+ * @param {unknown} data
+ * @returns {Promise<Record<string, any>>}
+ */
+async function validateRowData(knex, tableName, data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('Row data must be a plain object');
+  }
+
+  const validCols = await getValidColumnSet(knex, tableName);
+  const sanitized = {};
+
+  for (const key of Object.keys(data)) {
+    assertSafeIdentifier(key, 'column name');
+    if (validCols.size > 0 && !validCols.has(key)) {
+      throw new Error(`Unknown column "${key}" for table "${tableName}"`);
+    }
+    sanitized[key] = data[key];
+  }
+
+  if (Object.keys(sanitized).length === 0) {
+    throw new Error('Row data must contain at least one valid column');
+  }
+
+  return sanitized;
 }
 
 async function getTableRows(knex, tableName, options = {}) {
@@ -148,6 +263,13 @@ async function getTableRows(knex, tableName, options = {}) {
   const sort = options.sort ? assertSafeIdentifier(options.sort, 'sort column') : null;
   const order = options.order === 'desc' ? 'desc' : 'asc';
   const search = options.search ? String(options.search).trim() : '';
+
+  if (sort) {
+    const validCols = await getValidColumnSet(knex, tableName);
+    if (validCols.size > 0 && !validCols.has(sort)) {
+      throw new Error(`Unknown sort column "${sort}" for table "${tableName}"`);
+    }
+  }
 
   let query = knex(tableName);
 
@@ -179,6 +301,7 @@ async function getTableRows(knex, tableName, options = {}) {
 
   const rows = await query.limit(limit).offset(offset);
   const totalPages = Math.ceil(total / limit) || 1;
+  const pkField = await getPrimaryKeyColumn(knex, tableName);
 
   return {
     rows,
@@ -186,6 +309,7 @@ async function getTableRows(knex, tableName, options = {}) {
     page,
     limit,
     totalPages,
+    pkField,
   };
 }
 
@@ -198,7 +322,8 @@ async function getTableRows(knex, tableName, options = {}) {
  */
 async function insertRow(knex, tableName, data) {
   assertSafeIdentifier(tableName, 'table name');
-  const res = await knex(tableName).insert(data);
+  const sanitized = await validateRowData(knex, tableName, data);
+  const res = await knex(tableName).insert(sanitized);
   return { success: true, result: res };
 }
 
@@ -208,13 +333,18 @@ async function insertRow(knex, tableName, data) {
  * @param {string} tableName
  * @param {string|number} id
  * @param {Object} data
- * @param {string} [pkField='id']
+ * @param {string} [pkField] - Primary key column (resolved dynamically from schema if omitted)
  * @returns {Promise<any>}
  */
-async function updateRow(knex, tableName, id, data, pkField = 'id') {
+async function updateRow(knex, tableName, id, data, pkField) {
   assertSafeIdentifier(tableName, 'table name');
-  assertSafeIdentifier(pkField, 'primary key column');
-  const count = await knex(tableName).where(pkField, id).update(data);
+  const resolvedPk = pkField ? assertSafeIdentifier(pkField, 'primary key column') : await getPrimaryKeyColumn(knex, tableName);
+  const validCols = await getValidColumnSet(knex, tableName);
+  if (validCols.size > 0 && !validCols.has(resolvedPk)) {
+    throw new Error(`Unknown primary key column "${resolvedPk}" for table "${tableName}"`);
+  }
+  const sanitized = await validateRowData(knex, tableName, data);
+  const count = await knex(tableName).where(resolvedPk, id).update(sanitized);
   return { success: true, updated: count };
 }
 
@@ -223,13 +353,17 @@ async function updateRow(knex, tableName, id, data, pkField = 'id') {
  * @param {import('knex').Knex} knex
  * @param {string} tableName
  * @param {string|number} id
- * @param {string} [pkField='id']
+ * @param {string} [pkField] - Primary key column (resolved dynamically from schema if omitted)
  * @returns {Promise<any>}
  */
-async function deleteRow(knex, tableName, id, pkField = 'id') {
+async function deleteRow(knex, tableName, id, pkField) {
   assertSafeIdentifier(tableName, 'table name');
-  assertSafeIdentifier(pkField, 'primary key column');
-  const count = await knex(tableName).where(pkField, id).delete();
+  const resolvedPk = pkField ? assertSafeIdentifier(pkField, 'primary key column') : await getPrimaryKeyColumn(knex, tableName);
+  const validCols = await getValidColumnSet(knex, tableName);
+  if (validCols.size > 0 && !validCols.has(resolvedPk)) {
+    throw new Error(`Unknown primary key column "${resolvedPk}" for table "${tableName}"`);
+  }
+  const count = await knex(tableName).where(resolvedPk, id).delete();
   return { success: true, deleted: count };
 }
 
@@ -271,6 +405,7 @@ module.exports = {
   getDialect,
   listTables,
   getTableSchema,
+  getPrimaryKeyColumn,
   getTableRows,
   insertRow,
   updateRow,

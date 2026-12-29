@@ -25,12 +25,12 @@ function wrapEditable(value, meta) {
 
   const attrs = [
     'class="ws-content-editable"',
-    `data-ws-content-entry="${meta.entryId}"`,
-    `data-ws-content-type="${meta.typeSlug}"`,
+    `data-ws-content-entry="${escapeHtml(meta.entryId)}"`,
+    `data-ws-content-type="${escapeHtml(meta.typeSlug)}"`,
   ];
 
   if (meta.field) {
-    attrs.push(`data-ws-content-field="${meta.field}"`);
+    attrs.push(`data-ws-content-field="${escapeHtml(meta.field)}"`);
   }
   if (meta.label) {
     attrs.push(`data-ws-content-label="${escapeHtml(meta.label)}"`);
@@ -57,10 +57,10 @@ function wrapEntryBlock(innerHtml, meta) {
     return innerHtml;
   }
 
-  const label = meta.label ? escapeHtml(meta.label) : meta.typeSlug;
+  const label = meta.label ? escapeHtml(meta.label) : escapeHtml(meta.typeSlug);
   return (
-    `<div class="ws-content-block" data-ws-content-entry="${meta.entryId}" ` +
-    `data-ws-content-type="${meta.typeSlug}" data-ws-content-label="${label}">` +
+    `<div class="ws-content-block" data-ws-content-entry="${escapeHtml(meta.entryId)}" ` +
+    `data-ws-content-type="${escapeHtml(meta.typeSlug)}" data-ws-content-label="${label}">` +
     `${innerHtml}</div>`
   );
 }

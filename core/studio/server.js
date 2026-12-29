@@ -7,6 +7,7 @@
  */
 
 const http = require('http');
+const crypto = require('crypto');
 const express = require('express');
 const { spawn } = require('child_process');
 const {
@@ -20,6 +21,64 @@ const {
 } = require('./inspector');
 const { renderStudioHtml } = require('./ui');
 
+const DEFAULT_ALLOWED_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/**
+ * Extract normalized lowercase hostname (without port) from a Host header value.
+ * @param {string} hostHeader
+ * @returns {string}
+ */
+function extractHostname(hostHeader) {
+  if (!hostHeader || typeof hostHeader !== 'string') return '';
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (trimmed.startsWith('[')) {
+    const endIdx = trimmed.indexOf(']');
+    return endIdx !== -1 ? trimmed.slice(0, endIdx + 1) : trimmed;
+  }
+  const colonIdx = trimmed.indexOf(':');
+  return colonIdx !== -1 ? trimmed.slice(0, colonIdx) : trimmed;
+}
+
+/**
+ * Timing-safe string comparison helper.
+ * @param {string} a
+ * @param {string} b
+ * @returns {boolean}
+ */
+function safeEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+/**
+ * Guard against accidental unauthenticated DB Studio exposure in production.
+ * @param {Object} options
+ */
+function assertProductionSafety(options = {}) {
+  if (process.env.NODE_ENV !== 'production') return;
+
+  const optedIn = options.allowInProduction === true ||
+    process.env.WEBSPRESSO_STUDIO_ALLOW_PRODUCTION === 'true';
+  if (!optedIn) {
+    throw new Error(
+      '[DB Studio] Refusing to start in production without explicit opt-in (allowInProduction: true) and authentication (auth middleware or token).'
+    );
+  }
+
+  const hasAuth = typeof options.auth === 'function' ||
+    Boolean(options.token) ||
+    Boolean(process.env.WEBSPRESSO_STUDIO_TOKEN);
+  if (!hasAuth) {
+    throw new Error(
+      '[DB Studio] Authentication (options.auth middleware or options.token) is required when running in production.'
+    );
+  }
+}
+
 /**
  * Creates the Studio Express application instance
  * @param {Object} options
@@ -27,6 +86,8 @@ const { renderStudioHtml } = require('./ui');
  * @returns {import('express').Express}
  */
 function createStudioApp(options = {}) {
+  assertProductionSafety(options);
+
   const knex = options.knex || (options.db ? options.db.knex : null);
   if (!knex) {
     throw new Error('[DB Studio] Knex instance is required to start Studio.');
@@ -35,10 +96,147 @@ function createStudioApp(options = {}) {
   const app = express();
   app.use(express.json());
 
+  const csrfToken = typeof options.csrfToken === 'string' && options.csrfToken.length > 0
+    ? options.csrfToken
+    : crypto.randomBytes(32).toString('hex');
+  const requireCsrfToken = options.requireCsrfToken === true;
+
+  // Build Host allowlist (prevents DNS rebinding)
+  const allowedHosts = new Set(DEFAULT_ALLOWED_HOSTS);
+  if (options.host && typeof options.host === 'string' && options.host !== '0.0.0.0' && options.host !== '::') {
+    allowedHosts.add(extractHostname(options.host));
+  }
+  if (Array.isArray(options.allowedHosts)) {
+    for (const h of options.allowedHosts) {
+      if (typeof h === 'string' && h.trim()) {
+        allowedHosts.add(extractHostname(h));
+      }
+    }
+  }
+
+  // Host header validation (DNS rebinding defense)
+  app.use((req, res, next) => {
+    const hostHeader = req.headers.host;
+    if (hostHeader) {
+      const hostname = extractHostname(hostHeader);
+      if (!allowedHosts.has(hostname)) {
+        return res.status(403).json({ error: 'Forbidden: invalid Host header' });
+      }
+    }
+    return next();
+  });
+
+  // Optional authentication guard (mandatory in production)
+  const studioToken = options.token || process.env.WEBSPRESSO_STUDIO_TOKEN || null;
+  if (typeof options.auth === 'function') {
+    app.use('/_studio/api', options.auth);
+  } else if (studioToken) {
+    app.use('/_studio/api', (req, res, next) => {
+      const authHeader = req.headers.authorization || '';
+      const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const headerToken = typeof req.headers['x-studio-token'] === 'string' ? req.headers['x-studio-token'].trim() : '';
+      const provided = bearer || headerToken;
+      if (!provided || !safeEqual(provided, String(studioToken))) {
+        return res.status(401).json({ error: 'Unauthorized: valid Studio token required' });
+      }
+      return next();
+    });
+  }
+
+  // Origin / Referer / Sec-Fetch-Site / CSRF protection on mutating & SQL routes
+  app.use('/_studio/api', (req, res, next) => {
+    const isMutating = MUTATING_METHODS.has(req.method) || req.path === '/query';
+    if (!isMutating) return next();
+
+    const secFetchSite = typeof req.headers['sec-fetch-site'] === 'string'
+      ? req.headers['sec-fetch-site'].toLowerCase()
+      : '';
+    if (secFetchSite === 'cross-site') {
+      return res.status(403).json({ error: 'Forbidden: cross-site request blocked' });
+    }
+
+    const requestHost = (req.headers.host || '').trim().toLowerCase();
+    const requestHostname = extractHostname(requestHost);
+
+    const origin = req.headers.origin;
+    if (origin !== undefined) {
+      let originUrl;
+      try {
+        originUrl = new URL(origin);
+      } catch {
+        return res.status(403).json({ error: 'Forbidden: invalid Origin header' });
+      }
+      const originHost = originUrl.host.toLowerCase();
+      const originHostname = extractHostname(originHost);
+      const matchesHost = requestHost ? originHost === requestHost : allowedHosts.has(originHostname);
+      if (!matchesHost || !allowedHosts.has(originHostname)) {
+        return res.status(403).json({ error: 'Forbidden: cross-origin request blocked' });
+      }
+    } else if (req.headers.referer) {
+      let refererUrl;
+      try {
+        refererUrl = new URL(req.headers.referer);
+      } catch {
+        return res.status(403).json({ error: 'Forbidden: invalid Referer header' });
+      }
+      const refererHost = refererUrl.host.toLowerCase();
+      const refererHostname = extractHostname(refererHost);
+      const matchesHost = requestHost ? refererHost === requestHost : allowedHosts.has(refererHostname);
+      if (!matchesHost || !allowedHosts.has(refererHostname)) {
+        return res.status(403).json({ error: 'Forbidden: cross-origin referer blocked' });
+      }
+    }
+
+    // Reject browser simple-request CSRF content-types on JSON routes
+    const contentType = typeof req.headers['content-type'] === 'string'
+      ? req.headers['content-type'].toLowerCase()
+      : '';
+    if (
+      contentType &&
+      (contentType.includes('application/x-www-form-urlencoded') ||
+        contentType.includes('multipart/form-data') ||
+        contentType.includes('text/plain'))
+    ) {
+      return res.status(415).json({ error: 'Unsupported Media Type: application/json is required' });
+    }
+
+    // Validate X-Studio-CSRF-Token when required or when explicitly supplied
+    const providedCsrf = typeof req.headers['x-studio-csrf-token'] === 'string'
+      ? req.headers['x-studio-csrf-token'].trim()
+      : '';
+    if (requireCsrfToken || providedCsrf) {
+      if (!providedCsrf || !safeEqual(providedCsrf, csrfToken)) {
+        return res.status(403).json({ error: 'Forbidden: invalid CSRF token' });
+      }
+    }
+
+    return next();
+  });
+
+  // Track active SSE connections so server.close() can terminate them cleanly
+  const sseClients = new Set();
+  function closeSseClients() {
+    for (const client of Array.from(sseClients)) {
+      try {
+        client.close();
+      } catch (_) {}
+    }
+    sseClients.clear();
+  }
+  app.closeSseClients = closeSseClients;
+  app.studioCsrfToken = csrfToken;
+
   // UI routes
   const handleHtml = (req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.send(renderStudioHtml());
+    res.send(renderStudioHtml({
+      csrfToken,
+      tailwindSrc: options.tailwindSrc,
+      tailwindIntegrity: options.tailwindIntegrity,
+      euixSrc: options.euixSrc,
+      euixIntegrity: options.euixIntegrity,
+      offline: options.offline,
+    }));
   };
 
   app.get('/', handleHtml);
@@ -138,13 +336,27 @@ function createStudioApp(options = {}) {
 
     let closed = false;
     let timer = null;
-    req.on('close', () => {
+
+    const cleanup = () => {
+      if (closed) return;
       closed = true;
       if (timer) {
         clearInterval(timer);
         timer = null;
       }
-    });
+      sseClients.delete(clientHandle);
+      if (!res.writableEnded && !res.destroyed) {
+        try {
+          res.end();
+        } catch (_) {}
+      }
+    };
+
+    const clientHandle = { res, close: cleanup };
+    sseClients.add(clientHandle);
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
 
     const sendData = async () => {
       if (closed || res.writableEnded || res.destroyed) return;
@@ -159,6 +371,9 @@ function createStudioApp(options = {}) {
     await sendData();
     if (!closed && !res.writableEnded && !res.destroyed) {
       timer = setInterval(sendData, 1500);
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
     }
   });
 
@@ -318,6 +533,24 @@ async function startStudio(options = {}) {
   const silent = options.silent === true;
   const shouldOpen = options.open === true;
 
+  // Ensure SSE streams & intervals are closed if server.close() is invoked directly
+  const origServerClose = server.close.bind(server);
+  server.close = (cb) => {
+    if (typeof app.closeSseClients === 'function') {
+      app.closeSseClients();
+    }
+    const ret = origServerClose(cb);
+    if (typeof server.closeIdleConnections === 'function') {
+      server.closeIdleConnections();
+    }
+    return ret;
+  };
+  server.on('close', () => {
+    if (typeof app.closeSseClients === 'function') {
+      app.closeSseClients();
+    }
+  });
+
   await new Promise((resolve, reject) => {
     server.listen(port, host, (err) => {
       if (err) return reject(err);
@@ -340,6 +573,7 @@ async function startStudio(options = {}) {
   return {
     server,
     url,
+    csrfToken: app.studioCsrfToken,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
 }

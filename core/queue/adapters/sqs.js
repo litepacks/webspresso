@@ -67,6 +67,7 @@ class SqsQueueAdapter {
    * @param {string} [options.sessionToken]
    * @param {number} [options.waitTimeSeconds=5] - SQS Long polling wait time (0-20s)
    * @param {number} [options.visibilityTimeout=30] - Visibility timeout in seconds
+   * @param {boolean} [options.deleteOnFail=true] - Delete message from SQS on permanent failure (set false to rely on native SQS DLQ)
    * @param {Object} [options.sqsClient] - Optional @aws-sdk/client-sqs client
    */
   constructor(options = {}) {
@@ -81,11 +82,33 @@ class SqsQueueAdapter {
     this.sessionToken = options.sessionToken || process.env.AWS_SESSION_TOKEN || '';
     this.waitTimeSeconds = Math.max(0, Math.min(20, options.waitTimeSeconds ?? 5));
     this.visibilityTimeout = Math.max(1, options.visibilityTimeout ?? 30);
+    this.deleteOnFail = options.deleteOnFail !== false;
     this.client = options.sqsClient || null;
     this.httpTransport = options.httpTransport || makeSqsRequest;
+    this.maxReceiptHandles = typeof options.maxReceiptHandles === 'number' && options.maxReceiptHandles > 0
+      ? Math.floor(options.maxReceiptHandles)
+      : 10000;
 
     /** @type {Map<string|number, string>} Map jobId -> receiptHandle */
     this.receiptHandles = new Map();
+  }
+
+  /**
+   * Store receiptHandle with bounded LRU/FIFO eviction to prevent unbounded memory growth
+   * @param {string|number} jobId
+   * @param {string} receiptHandle
+   * @private
+   */
+  _trackReceiptHandle(jobId, receiptHandle) {
+    if (this.receiptHandles.has(jobId)) {
+      this.receiptHandles.delete(jobId);
+    } else if (this.receiptHandles.size >= this.maxReceiptHandles) {
+      const oldestKey = this.receiptHandles.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.receiptHandles.delete(oldestKey);
+      }
+    }
+    this.receiptHandles.set(jobId, receiptHandle);
   }
 
   _extractRegion(urlStr) {
@@ -247,7 +270,7 @@ class SqsQueueAdapter {
     });
 
     job._receiptHandle = receiptHandle;
-    this.receiptHandles.set(job.id, receiptHandle);
+    this._trackReceiptHandle(job.id, receiptHandle);
 
     // If job does not match expected handlers, return visibility immediately
     if (jobNames.length > 0 && !jobNames.includes(job.name)) {
@@ -292,7 +315,9 @@ class SqsQueueAdapter {
     const handle = this.receiptHandles.get(jobId);
     if (handle) {
       try {
-        await this._call('DeleteMessage', { ReceiptHandle: handle });
+        if (this.deleteOnFail) {
+          await this._call('DeleteMessage', { ReceiptHandle: handle });
+        }
       } finally {
         this.receiptHandles.delete(jobId);
       }
@@ -304,6 +329,15 @@ class SqsQueueAdapter {
       error,
       updatedAt: new Date(),
     });
+  }
+
+  /**
+   * Release an unstarted job back to SQS immediately (VisibilityTimeout: 0)
+   * @param {string|number} jobId
+   * @returns {Promise<Job|null>}
+   */
+  async release(jobId) {
+    return this.retry(jobId, 0);
   }
 
   /**
@@ -399,24 +433,16 @@ class SqsQueueAdapter {
         name: jobName,
         data: payload.data || {},
         priority: payload.priority || 10,
+        timeout: payload.timeout !== undefined
+          ? payload.timeout
+          : (handlerDef.options?.timeout !== undefined ? handlerDef.options.timeout : queueManager.defaultTimeout),
         runAt: payload.runAt ? new Date(payload.runAt) : new Date(),
       });
 
       try {
-        job.status = 'running';
-        job.startedAt = new Date();
-        queueManager.emit('job:start', job);
-
-        const result = await handlerDef.handler(job, { queue: queueManager, record });
-        job.status = 'completed';
-        job.result = result;
-        job.completedAt = new Date();
-        queueManager.emit('job:completed', job, result);
+        await queueManager._runHandler(job, { record });
         processed++;
       } catch (err) {
-        job.status = 'failed';
-        job.error = err;
-        queueManager.emit('job:failed', job, err);
         failed++;
         throw err; // In Lambda SQS batches, throwing lets SQS retry or trigger DLQ
       }

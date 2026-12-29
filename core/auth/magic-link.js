@@ -149,7 +149,7 @@ function createMagicLinkVerifyMiddleware(authManager, options = {}) {
  * @returns {Function} Express route handler
  */
 function createMagicLinkRequestHandler(authManager, options = {}) {
-  return async function magicLinkRequestHandler(req, res) {
+  return async function magicLinkRequestHandler(req, res, next) {
     const raw = req.body?.email || req.body?.identifier || req.query?.email;
     const identifier = typeof raw === 'string' ? raw.trim() : raw;
     if (!identifier) {
@@ -175,7 +175,13 @@ function createMagicLinkRequestHandler(authManager, options = {}) {
         expiresAt,
       });
     } catch (err) {
-      return res.status(500).json({ error: err.message || 'Failed to send magic link' });
+      if (typeof next === 'function') {
+        return next(err);
+      }
+      const { normalizeError, toErrorResponseObject } = require('../errors');
+      const isDev = process.env.NODE_ENV !== 'production';
+      const normalized = normalizeError(err, isDev);
+      return res.status(normalized.status || 500).json(toErrorResponseObject(normalized, isDev));
     }
   };
 }

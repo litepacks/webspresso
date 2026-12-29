@@ -4,6 +4,31 @@
  */
 
 /**
+ * Deduplicate email recipient list by normalized address (case-insensitive).
+ * @param {Array<string|Object>} list
+ * @returns {Array<string|Object>}
+ */
+function dedupeRecipients(list) {
+  if (!Array.isArray(list) || list.length <= 1) return Array.isArray(list) ? [...list] : [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    if (!item) continue;
+    const key = typeof item === 'string'
+      ? item.trim().toLowerCase()
+      : (typeof item === 'object' && typeof item.address === 'string'
+        ? item.address.trim().toLowerCase()
+        : null);
+    if (key !== null) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    out.push(item);
+  }
+  return out;
+}
+
+/**
  * Base class for declarative, reusable email templates
  */
 class Mailable {
@@ -208,40 +233,61 @@ class Mailable {
   build() {}
 
   /**
-   * Convert to normalized message payload object
+   * Convert to normalized message payload object (idempotent across repeated calls)
    * @returns {Object}
    */
   toMessage() {
-    // Copy any class field declarations (e.g. `template = 'welcome'`, `subjectText = 'Hi'`)
-    if (!this.message.template && typeof this.template === 'string') {
-      this.message.template = this.template;
-    }
-    if (!this.message.subject && (this.subjectText || this._subject)) {
-      this.message.subject = this.subjectText || this._subject;
-    }
-    if (!this.message.from && this.fromAddress) {
-      this.message.from = this.fromAddress;
-    }
-
-    this.prepare();
-    this.build();
-
-    const msg = {
+    // Snapshot mutable state before prepare()/build() so repeated calls (e.g. preview() then send())
+    // never accumulate duplicate recipients, attachments, or headers.
+    const snapshot = {
       ...this.message,
+      to: [...this.message.to],
+      cc: [...this.message.cc],
+      bcc: [...this.message.bcc],
       data: { ...this.message.data },
       attachments: [...this.message.attachments],
       headers: { ...this.message.headers },
     };
 
-    if (Array.isArray(msg.to)) {
+    try {
+      // Copy any class field declarations (e.g. `template = 'welcome'`, `subjectText = 'Hi'`)
+      if (!this.message.template && typeof this.template === 'string') {
+        this.message.template = this.template;
+      }
+      if (!this.message.subject && (this.subjectText || this._subject)) {
+        this.message.subject = this.subjectText || this._subject;
+      }
+      if (!this.message.from && this.fromAddress) {
+        this.message.from = this.fromAddress;
+      }
+
+      this.prepare();
+      this.build();
+
+      const dedupedTo = dedupeRecipients(this.message.to);
+      const dedupedCc = dedupeRecipients(this.message.cc);
+      const dedupedBcc = dedupeRecipients(this.message.bcc);
+
+      const msg = {
+        ...this.message,
+        to: dedupedTo,
+        cc: dedupedCc,
+        bcc: dedupedBcc,
+        data: { ...this.message.data },
+        attachments: [...this.message.attachments],
+        headers: { ...this.message.headers },
+      };
+
       if (msg.to.length === 1) {
         msg.to = msg.to[0];
       } else if (msg.to.length === 0) {
         msg.to = null;
       }
-    }
 
-    return msg;
+      return msg;
+    } finally {
+      this.message = snapshot;
+    }
   }
 }
 

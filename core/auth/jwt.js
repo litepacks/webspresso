@@ -106,8 +106,9 @@ function verifyJwt(token, secret, options = {}) {
   }
 
   // Fast-path: Check bounded verification LRU cache
-  const cacheKey = options.cache !== false && typeof secret === 'string'
-    ? `${token}##${secret}`
+  // Never store raw secret material in cache keys: derive a keyed HMAC digest
+  const cacheKey = options.cache !== false && (typeof secret === 'string' || Buffer.isBuffer(secret))
+    ? hmacSha256(token, secret, 'hex')
     : null;
 
   if (cacheKey) {
@@ -170,7 +171,7 @@ function verifyJwt(token, secret, options = {}) {
     throw new Error(`Unsupported algorithm '${header?.alg}' in JWT header`);
   }
 
-  // 2. DoS Protection: verify payload size limit before JSON parsing
+  // 2. DoS Protection: verify payload size limit before signature/JSON processing
   const maxPayloadSize = typeof options.maxPayloadSize === 'number'
     ? options.maxPayloadSize
     : MAX_PAYLOAD_SIZE;
@@ -179,14 +180,7 @@ function verifyJwt(token, secret, options = {}) {
     throw new Error('JWT payload exceeds maximum allowed size');
   }
 
-  let payload;
-  try {
-    payload = JSON.parse(base64UrlDecode(encodedPayload));
-  } catch (e) {
-    throw new Error('Invalid JWT payload JSON');
-  }
-
-  // 3. Re-compute and constant-time compare signature
+  // 3. Verify HMAC signature BEFORE parsing payload JSON (fail-closed on tampered/untrusted input)
   const signingInput = `${encodedHeader}.${encodedPayload}`;
   const expectedSignatureBuf = hmacSha256(signingInput, secret, 'buffer');
 
@@ -194,6 +188,18 @@ function verifyJwt(token, secret, options = {}) {
 
   if (!safeCompare(expectedSignatureBuf, actualSignatureBuf)) {
     throw new Error('Invalid JWT signature');
+  }
+
+  // 4. Parse verified payload JSON
+  let payload;
+  try {
+    payload = JSON.parse(base64UrlDecode(encodedPayload));
+  } catch (e) {
+    throw new Error('Invalid JWT payload JSON');
+  }
+
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new Error('Invalid JWT payload JSON');
   }
 
   // 4. Check claims

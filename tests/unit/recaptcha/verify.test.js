@@ -158,6 +158,7 @@ describe('getRemoteIp', () => {
     const req = {
       headers: { 'x-forwarded-for': '1.1.1.1, 2.2.2.2' },
       ip: '127.0.0.1',
+      app: { get: (k) => (k === 'trust proxy' ? true : undefined) },
     };
     expect(getRemoteIp(req)).toBe('1.1.1.1');
   });

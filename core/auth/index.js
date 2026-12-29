@@ -90,6 +90,9 @@ const {
   createRevokeSessionHandler,
 } = require('./session-manager');
 
+// Pre-built dummy scrypt hash matching DEFAULT_SCRYPT_OPTIONS for constant-time user-not-found verification
+const DUMMY_SCRYPT_HASH = `$scrypt$N=${DEFAULT_SCRYPT_OPTIONS.cost},r=${DEFAULT_SCRYPT_OPTIONS.blockSize},p=${DEFAULT_SCRYPT_OPTIONS.parallelization}$${'00'.repeat(16)}$${'00'.repeat(64)}`;
+
 /**
  * Create authentication instance
  * @param {Object} config - Configuration
@@ -150,7 +153,13 @@ function quickAuth(options) {
 
     findUserByCredentials: async (identifier, password) => {
       const user = await UserRepo.findOne({ [identifierField]: identifier });
-      if (user && await verify(password, user[passwordField])) {
+      if (!user || !user[passwordField]) {
+        // Execute constant-time dummy verification to prevent timing-based user enumeration
+        const dummyInput = typeof password === 'string' && password.length > 0 ? password : 'dummy-password';
+        await verify(dummyInput, DUMMY_SCRYPT_HASH);
+        return null;
+      }
+      if (await verify(password, user[passwordField])) {
         return user;
       }
       return null;

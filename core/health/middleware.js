@@ -70,7 +70,7 @@ function createHealthManager(config, context = {}) {
 
     // 3. Check Queue readiness
     if (config.queue && context.queue) {
-      const queueResult = await probeQueue(context.queue);
+      const queueResult = await probeQueue(context.queue, config.timeoutMs);
       checks.queue = queueResult;
       if (queueResult.status === 'down') {
         isReady = false;
@@ -122,19 +122,30 @@ const REDACTED_HEALTH_KEYS = new Set(['nodeVersion', 'pid', 'platform']);
 
 /**
  * Deep-copies a health payload, dropping runtime fingerprint fields and replacing
- * dependency error messages with a generic value.
+ * dependency error messages with a generic value. Guarded against circular references.
  * @param {*} value
+ * @param {WeakSet<object>} [seen]
  * @returns {*}
  */
-function redactHealthDetails(value) {
-  if (Array.isArray(value)) return value.map(redactHealthDetails);
+function redactHealthDetails(value, seen = new WeakSet()) {
   if (!value || typeof value !== 'object' || value instanceof Date) return value;
-  const out = {};
-  for (const [key, val] of Object.entries(value)) {
-    if (REDACTED_HEALTH_KEYS.has(key)) continue;
-    out[key] = key === 'error' && typeof val === 'string' ? 'unavailable' : redactHealthDetails(val);
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactHealthDetails(item, seen));
+    }
+    const out = {};
+    for (const [key, val] of Object.entries(value)) {
+      if (REDACTED_HEALTH_KEYS.has(key)) continue;
+      out[key] = key === 'error' && typeof val === 'string'
+        ? 'unavailable'
+        : redactHealthDetails(val, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
   }
-  return out;
 }
 
 /**
@@ -195,8 +206,8 @@ function setupHealthMiddleware(app, options = {}, context = {}) {
     }
   }
 
-  // 1. Mount Liveness Endpoint (/healthz)
-  if (config.path) {
+  // 1. Mount Liveness Endpoint (/healthz) — skip if combinedPath claims the same route (e.g. string shorthand)
+  if (config.path && config.path !== config.combinedPath) {
     app.get(config.path, async (req, res) => {
       try {
         applyHealthHeaders(res);
@@ -210,7 +221,7 @@ function setupHealthMiddleware(app, options = {}, context = {}) {
   }
 
   // 2. Mount Readiness Endpoint (/readyz)
-  if (config.readyPath && config.readyPath !== config.path) {
+  if (config.readyPath && config.readyPath !== config.path && config.readyPath !== config.combinedPath) {
     app.get(config.readyPath, async (req, res) => {
       try {
         applyHealthHeaders(res);
@@ -223,8 +234,8 @@ function setupHealthMiddleware(app, options = {}, context = {}) {
     });
   }
 
-  // 3. Mount Combined Diagnostic Endpoint (/health)
-  if (config.combinedPath && config.combinedPath !== config.path && config.combinedPath !== config.readyPath) {
+  // 3. Mount Combined Diagnostic Endpoint (/health or string shorthand path)
+  if (config.combinedPath) {
     app.get(config.combinedPath, async (req, res) => {
       try {
         applyHealthHeaders(res);

@@ -67,7 +67,10 @@ describe('LoginRateLimiter', () => {
   });
 
   it('extracts IP from X-Forwarded-For or socket address', () => {
-    const reqForwarded = { headers: { 'x-forwarded-for': '203.0.113.195, 70.41.3.18' } };
+    const reqForwarded = {
+      headers: { 'x-forwarded-for': '203.0.113.195, 70.41.3.18' },
+      app: { get: (k) => (k === 'trust proxy' ? true : undefined) },
+    };
     expect(limiter.getClientIp(reqForwarded)).toBe('203.0.113.195');
 
     const reqSocket = { socket: { remoteAddress: '198.51.100.4' } };

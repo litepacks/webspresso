@@ -6,6 +6,90 @@
 const { Mailable } = require('./mailable');
 const { resolveTransport, MemoryTransport } = require('./transports');
 
+const HEADER_INJECTION_RE = /[\r\n\0]/;
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+let cachedMjml;
+function tryLoadMjml() {
+  if (cachedMjml !== undefined) return cachedMjml;
+  try {
+    const mod = require('mjml');
+    cachedMjml = typeof mod === 'function' ? mod : (typeof mod?.default === 'function' ? mod.default : null);
+  } catch {
+    cachedMjml = null;
+  }
+  return cachedMjml;
+}
+
+/**
+ * Strip <style>, <script>, and remaining HTML tags to produce a clean plain-text fallback.
+ * @param {string} html
+ * @returns {string}
+ */
+function htmlToPlainText(html) {
+  if (typeof html !== 'string' || !html) return '';
+  return html
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^<>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Reject CRLF / NUL characters in email header values to prevent SMTP header injection.
+ * @param {unknown} value
+ * @param {string} fieldName
+ */
+function assertSafeHeaderValue(value, fieldName) {
+  if (value === undefined || value === null) return;
+  if (typeof value === 'string') {
+    if (HEADER_INJECTION_RE.test(value)) {
+      throw new Error(`Invalid email header "${fieldName}": CRLF or NUL characters are not allowed`);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      assertSafeHeaderValue(item, fieldName);
+    }
+    return;
+  }
+  if (typeof value === 'object') {
+    if (typeof value.address === 'string') {
+      assertSafeHeaderValue(value.address, `${fieldName}.address`);
+    }
+    if (typeof value.name === 'string') {
+      assertSafeHeaderValue(value.name, `${fieldName}.name`);
+    }
+    if (typeof value.value === 'string') {
+      assertSafeHeaderValue(value.value, `${fieldName}.value`);
+    }
+  }
+}
+
+/**
+ * Validate all header-bearing fields of an outgoing email message.
+ * @param {Object} msg
+ */
+function assertNoHeaderInjection(msg) {
+  assertSafeHeaderValue(msg.to, 'to');
+  assertSafeHeaderValue(msg.from, 'from');
+  assertSafeHeaderValue(msg.cc, 'cc');
+  assertSafeHeaderValue(msg.bcc, 'bcc');
+  assertSafeHeaderValue(msg.replyTo, 'replyTo');
+  assertSafeHeaderValue(msg.subject, 'subject');
+
+  if (msg.headers && typeof msg.headers === 'object') {
+    for (const [key, val] of Object.entries(msg.headers)) {
+      if (HEADER_INJECTION_RE.test(key) || !HEADER_NAME_RE.test(key)) {
+        throw new Error(`Invalid email header name "${key}": contains disallowed characters`);
+      }
+      assertSafeHeaderValue(val, `headers.${key}`);
+    }
+  }
+}
+
 /**
  * Mailer service for managing email dispatch, previewing, and outbox tracking
  */
@@ -23,8 +107,32 @@ class Mailer {
     this.transport = resolveTransport(options);
     this.defaults = options.defaults || {};
     this.renderer = options.renderer || null;
+    this.mjmlCompiler = typeof options.mjmlCompiler === 'function' ? options.mjmlCompiler : null;
     this.events = options.events || null;
     this.logger = options.logger || console;
+  }
+
+  /**
+   * Compile msg.mjml into msg.html if configured/available, or emit a clear warning.
+   * @param {Object} msg
+   */
+  async _compileMjml(msg) {
+    if (!msg.mjml || msg.html) return;
+    const compiler = this.mjmlCompiler || tryLoadMjml();
+    if (!compiler) {
+      if (this.logger && typeof this.logger.warn === 'function') {
+        this.logger.warn(
+          '[Mailer] Message contains "mjml" content, but no MJML compiler is installed or configured. Install "mjml" or provide options.mjmlCompiler to render MJML templates.'
+        );
+      }
+      return;
+    }
+    const compiled = await compiler(msg.mjml);
+    if (typeof compiled === 'string') {
+      msg.html = compiled;
+    } else if (compiled && typeof compiled.html === 'string') {
+      msg.html = compiled.html;
+    }
   }
 
   /**
@@ -56,6 +164,9 @@ class Mailer {
       msg.replyTo = this.defaults.replyTo;
     }
 
+    // Reject CRLF / NUL header injection before rendering or sending
+    assertNoHeaderInjection(msg);
+
     // Render template if template identifier provided and renderer configured
     if (msg.template && this.renderer && typeof this.renderer === 'function') {
       const rendered = await this.renderer(msg.template, msg.data || {});
@@ -65,9 +176,12 @@ class Mailer {
       }
     }
 
-    // Fallback simple text from HTML if text not provided
+    // Compile MJML if provided and html not already rendered
+    await this._compileMjml(msg);
+
+    // Fallback simple text from HTML if text not provided (strips <style> & <script> first)
     if (!msg.text && typeof msg.html === 'string') {
-      msg.text = msg.html.replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+      msg.text = htmlToPlainText(msg.html);
     }
 
     try {
@@ -113,6 +227,13 @@ class Mailer {
         msg.html = rendered.html || msg.html;
         msg.text = rendered.text || msg.text;
       }
+    }
+
+    // Compile MJML if provided and html not already rendered
+    await this._compileMjml(msg);
+
+    if (!msg.text && typeof msg.html === 'string') {
+      msg.text = htmlToPlainText(msg.html);
     }
 
     return {
@@ -181,4 +302,6 @@ function createMailer(options = {}) {
 module.exports = {
   Mailer,
   createMailer,
+  assertNoHeaderInjection,
+  htmlToPlainText,
 };

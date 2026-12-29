@@ -6,10 +6,12 @@
  * @module core/http/hono-adapter
  */
 
+const EventEmitter = require('events');
 const { z } = require('zod');
 const { HttpAdapter } = require('./adapter');
 const { executeApiPipeline, executePagePipeline } = require('./pipeline');
 const { resolveMiddlewares } = require('../../src/routing/middleware-resolver');
+const { BadRequestError, normalizeError, toErrorResponseObject } = require('../errors');
 
 /**
  * Parses cookies from cookie header
@@ -49,11 +51,26 @@ function createHonoCompatReq(c, opts = {}) {
   const cookies = parseCookies(cookieHeader);
 
   let pathname = '/';
+  let urlProtocol = null;
   try {
     const url = new URL(c.req.url);
     pathname = url.pathname;
+    if (url.protocol) {
+      urlProtocol = url.protocol.replace(/:$/, '').toLowerCase();
+    }
   } catch (_) {
     pathname = c.req.path || '/';
+  }
+
+  let protocol = urlProtocol || (c.env?.incoming?.socket?.encrypted ? 'https' : 'http');
+  if (opts.trustProxy === true) {
+    const forwardedProto = c.req.header('x-forwarded-proto');
+    if (forwardedProto) {
+      const firstProto = forwardedProto.split(',')[0].trim().toLowerCase();
+      if (firstProto === 'http' || firstProto === 'https') {
+        protocol = firstProto;
+      }
+    }
   }
 
   const req = {
@@ -61,6 +78,7 @@ function createHonoCompatReq(c, opts = {}) {
     url: c.req.url,
     path: pathname,
     headers: rawHeaders,
+    signal: c.req.raw?.signal || undefined,
     get params() {
       return this._params || c.req.param() || {};
     },
@@ -84,7 +102,7 @@ function createHonoCompatReq(c, opts = {}) {
     ip: opts.trustProxy === true
       ? (c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || '127.0.0.1')
       : (c.env?.incoming?.socket?.remoteAddress || '127.0.0.1'),
-    protocol: 'http',
+    protocol,
     get(name) {
       return c.req.header(name) ?? null;
     },
@@ -95,6 +113,9 @@ function createHonoCompatReq(c, opts = {}) {
 
   if (c) {
     c._webspressoReq = req;
+    if (c._webspressoRes && !c._webspressoRes.req) {
+      c._webspressoRes.req = req;
+    }
   }
   return req;
 }
@@ -102,18 +123,30 @@ function createHonoCompatReq(c, opts = {}) {
 /**
  * Creates an Express-compatible Response abstraction that renders to a Web Response
  * @param {import('hono').Context} c
+ * @param {Object} [compatReq]
  * @returns {Object}
  */
-function createHonoCompatRes(c) {
+function createHonoCompatRes(c, compatReq = null) {
   if (c && c._webspressoRes) {
+    if (compatReq && !c._webspressoRes.req) {
+      c._webspressoRes.req = compatReq;
+    }
     return c._webspressoRes;
   }
   let statusCode = 200;
   const headers = new Headers();
   let bodyContent = null;
   let headersSent = false;
+  let writableEnded = false;
+  let writableFinished = false;
+  let destroyed = false;
+  let streamWriter = null;
+  const textEncoder = new TextEncoder();
+  const emitter = new EventEmitter();
 
   const res = {
+    req: compatReq || (c && c._webspressoReq) || null,
+    locals: {},
     get statusCode() {
       return statusCode;
     },
@@ -122,6 +155,34 @@ function createHonoCompatRes(c) {
     },
     get headersSent() {
       return headersSent;
+    },
+    get writableEnded() {
+      return writableEnded;
+    },
+    get writableFinished() {
+      return writableFinished;
+    },
+    get destroyed() {
+      return destroyed;
+    },
+    on(event, listener) {
+      emitter.on(event, listener);
+      return res;
+    },
+    once(event, listener) {
+      emitter.once(event, listener);
+      return res;
+    },
+    off(event, listener) {
+      emitter.off(event, listener);
+      return res;
+    },
+    removeListener(event, listener) {
+      emitter.removeListener(event, listener);
+      return res;
+    },
+    emit(event, ...args) {
+      return emitter.emit(event, ...args);
     },
     status(code) {
       statusCode = code;
@@ -140,25 +201,82 @@ function createHonoCompatRes(c) {
       return res;
     },
     setHeader(name, value) {
-      headers.set(name.toLowerCase(), String(value));
+      const key = name.toLowerCase();
+      if (Array.isArray(value)) {
+        headers.delete(key);
+        for (const item of value) {
+          headers.append(key, String(item));
+        }
+      } else {
+        headers.set(key, String(value));
+      }
       return res;
     },
     getHeader(name) {
       return headers.get(name.toLowerCase());
     },
+    hasHeader(name) {
+      return headers.has(name.toLowerCase());
+    },
+    removeHeader(name) {
+      headers.delete(name.toLowerCase());
+      return res;
+    },
+    getHeaders() {
+      const out = {};
+      headers.forEach((v, k) => {
+        out[k] = v;
+      });
+      return out;
+    },
+    flushHeaders() {
+      headersSent = true;
+      return res;
+    },
     cookie(name, value, opts = {}) {
-      let cookieStr = `${name}=${encodeURIComponent(value)}`;
+      const safeName = String(name).replace(/[\r\n;=]/g, '');
+      const valStr = typeof value === 'object' && value !== null
+        ? `j:${JSON.stringify(value)}`
+        : String(value ?? '');
+      let cookieStr = `${safeName}=${encodeURIComponent(valStr)}`;
       if (opts.maxAge !== undefined && opts.maxAge !== null) {
         const maxAgeSec = Math.floor(Number(opts.maxAge) / 1000);
         if (Number.isFinite(maxAgeSec)) cookieStr += `; Max-Age=${maxAgeSec}`;
       }
+      if (opts.expires) {
+        const expDate = opts.expires instanceof Date ? opts.expires : new Date(opts.expires);
+        if (!isNaN(expDate.getTime())) {
+          cookieStr += `; Expires=${expDate.toUTCString()}`;
+        }
+      }
+      if (opts.domain) {
+        cookieStr += `; Domain=${String(opts.domain).replace(/[\r\n;]/g, '')}`;
+      }
+      const cookiePath = opts.path ? String(opts.path).replace(/[\r\n;]/g, '') : '/';
+      cookieStr += `; Path=${cookiePath}`;
       if (opts.httpOnly) cookieStr += '; HttpOnly';
       if (opts.secure) cookieStr += '; Secure';
-      if (opts.path) cookieStr += `; Path=${opts.path}`;
-      else cookieStr += '; Path=/';
-      if (opts.sameSite) cookieStr += `; SameSite=${opts.sameSite}`;
+      if (opts.sameSite !== undefined && opts.sameSite !== false && opts.sameSite !== null) {
+        if (opts.sameSite === true) {
+          cookieStr += '; SameSite=Strict';
+        } else {
+          const ss = String(opts.sameSite).toLowerCase();
+          if (ss === 'strict') cookieStr += '; SameSite=Strict';
+          else if (ss === 'lax') cookieStr += '; SameSite=Lax';
+          else if (ss === 'none') cookieStr += '; SameSite=None';
+          else cookieStr += `; SameSite=${String(opts.sameSite).replace(/[\r\n;]/g, '')}`;
+        }
+      }
+      if (opts.partitioned) cookieStr += '; Partitioned';
       headers.append('set-cookie', cookieStr);
       return res;
+    },
+    clearCookie(name, opts = {}) {
+      return res.cookie(name, '', {
+        ...opts,
+        expires: new Date(0),
+        maxAge: 0,
+      });
     },
     redirect(urlOrStatus, maybeUrl) {
       headersSent = true;
@@ -180,20 +298,89 @@ function createHonoCompatRes(c) {
       const h = typeof reasonOrHeaders === 'object' ? reasonOrHeaders : maybeHeaders;
       if (h) {
         for (const [k, v] of Object.entries(h)) {
-          headers.set(k.toLowerCase(), String(v));
+          if (v !== undefined) {
+            res.setHeader(k, v);
+          }
         }
       }
+      headersSent = true;
       return res;
     },
-    end(data) {
+    write(chunk, encoding, callback) {
+      if (typeof encoding === 'function') {
+        callback = encoding;
+        encoding = undefined;
+      }
+      if (writableEnded || destroyed) {
+        if (typeof callback === 'function') callback();
+        return false;
+      }
       headersSent = true;
-      if (data !== undefined) {
+      if (chunk !== undefined && chunk !== null) {
+        if (!streamWriter) {
+          const { readable, writable } = new TransformStream();
+          streamWriter = writable.getWriter();
+          res._streamBody = readable;
+        }
+        const bytes = chunk instanceof Uint8Array
+          ? chunk
+          : textEncoder.encode(String(chunk));
+        streamWriter.write(bytes).catch(() => {});
+      }
+      if (typeof callback === 'function') {
+        callback();
+      }
+      return true;
+    },
+    end(data, encoding, callback) {
+      if (typeof data === 'function') {
+        callback = data;
+        data = undefined;
+        encoding = undefined;
+      } else if (typeof encoding === 'function') {
+        callback = encoding;
+        encoding = undefined;
+      }
+      if (writableEnded) {
+        if (typeof callback === 'function') callback();
+        return res;
+      }
+      headersSent = true;
+      writableEnded = true;
+      if (streamWriter) {
+        if (data !== undefined && data !== null) {
+          const bytes = data instanceof Uint8Array
+            ? data
+            : textEncoder.encode(String(data));
+          streamWriter.write(bytes).catch(() => {});
+        }
+        streamWriter.close().catch(() => {});
+      } else if (data !== undefined) {
         bodyContent = data;
+      }
+      writableFinished = true;
+      emitter.emit('finish');
+      if (typeof callback === 'function') {
+        callback();
       }
       if (typeof res._onEnd === 'function') {
         res._onEnd();
       }
       return res;
+    },
+    destroy(err) {
+      if (destroyed) return res;
+      destroyed = true;
+      if (streamWriter) {
+        streamWriter.abort(err).catch(() => {});
+      }
+      if (err) emitter.emit('error', err);
+      emitter.emit('close');
+      return res;
+    },
+    sse(sourceOrOptions, maybeOptions) {
+      const { createSseStream } = require('../sse/stream');
+      return createSseStream(res.req || null, res, sourceOrOptions, maybeOptions);
     },
     json(data) {
       if (!headers.has('content-type')) {
@@ -315,18 +502,25 @@ class HonoHttpAdapter extends HttpAdapter {
         // Express-style middleware (req, res, next)
         this.app.use(path, async (c, next) => {
           const req = createHonoCompatReq(c, { trustProxy: this.trustProxy });
-          const res = createHonoCompatRes(c);
+          const res = createHonoCompatRes(c, req);
           let calledNext = false;
           await new Promise((resolve, reject) => {
             let settled = false;
+            const onClose = () => done();
             const done = (err) => {
               if (settled) return;
               settled = true;
               res._onEnd = null;
+              if (typeof res.removeListener === 'function') {
+                res.removeListener('close', onClose);
+              }
               if (err) reject(err);
               else resolve();
             };
             res._onEnd = () => done();
+            if (typeof res.once === 'function') {
+              res.once('close', onClose);
+            }
 
             try {
               const ret = h(req, res, (err) => {
@@ -341,7 +535,7 @@ class HonoHttpAdapter extends HttpAdapter {
             }
           });
 
-          if (res.headersSent) {
+          if (res.headersSent || res.destroyed) {
             return res.toResponse();
           }
           if (calledNext) {
@@ -365,14 +559,34 @@ class HonoHttpAdapter extends HttpAdapter {
 
     const honoHandler = async (c) => {
       const req = createHonoCompatReq(c, { trustProxy: this.trustProxy });
-      const res = createHonoCompatRes(c);
+      const res = createHonoCompatRes(c, req);
+
+      const isDev = this.options?.isDev !== undefined
+        ? Boolean(this.options.isDev)
+        : process.env.NODE_ENV === 'development';
 
       // Parse body if present
-      const contentType = c.req.header('content-type') || '';
+      const contentType = (c.req.header('content-type') || '').toLowerCase();
       if (contentType.includes('application/json')) {
+        let rawText = '';
         try {
-          req.body = await c.req.json();
+          rawText = await c.req.text();
         } catch (_) {
+          rawText = '';
+        }
+        if (rawText.trim().length > 0) {
+          try {
+            req.body = JSON.parse(rawText);
+          } catch (parseErr) {
+            const badReq = new BadRequestError('Invalid JSON payload', {
+              code: 'INVALID_JSON_PAYLOAD',
+              cause: parseErr,
+              expose: true,
+            });
+            const payload = toErrorResponseObject(badReq, isDev);
+            return c.json(payload, 400);
+          }
+        } else {
           req.body = {};
         }
       } else if (contentType.includes('application/x-www-form-urlencoded')) {
@@ -392,14 +606,21 @@ class HonoHttpAdapter extends HttpAdapter {
             let nextCalled = false;
             await new Promise((resolve, reject) => {
               let settled = false;
+              const onClose = () => done();
               const done = (err) => {
                 if (settled) return;
                 settled = true;
                 res._onEnd = null;
+                if (typeof res.removeListener === 'function') {
+                  res.removeListener('close', onClose);
+                }
                 if (err) reject(err);
                 else resolve();
               };
               res._onEnd = () => done();
+              if (typeof res.once === 'function') {
+                res.once('close', onClose);
+              }
               try {
                 const ret = handler(req, res, (err) => {
                   if (!err) nextCalled = true;
@@ -408,17 +629,17 @@ class HonoHttpAdapter extends HttpAdapter {
                 if (ret && typeof ret.then === 'function') {
                   ret.then((val) => {
                     lastResult = val;
-                    if (!settled && (res.headersSent || isLast)) done();
+                    if (!settled && (res.headersSent || res.destroyed || isLast)) done();
                   }, done);
                 } else {
                   lastResult = ret;
-                  if (!settled && (res.headersSent || (isLast && handler.length < 3))) done();
+                  if (!settled && (res.headersSent || res.destroyed || (isLast && handler.length < 3))) done();
                 }
               } catch (err) {
                 done(err);
               }
             });
-            if (res.headersSent || !nextCalled) break;
+            if (res.headersSent || res.destroyed || !nextCalled) break;
           } else {
             lastResult = await handler(req, res);
             if (res.headersSent) break;
@@ -439,13 +660,17 @@ class HonoHttpAdapter extends HttpAdapter {
         if (res.headersSent) {
           return res.toResponse();
         }
-        const status = err.status || err.statusCode || 500;
-        return c.json({
-          error: err.name || 'Error',
-          message: err.message,
-          status,
-          ...(err.issues || err.details ? { issues: err.issues || err.details } : {}),
-        }, status);
+        const normalized = normalizeError(err, isDev);
+        const payload = toErrorResponseObject(normalized, isDev);
+        if (err && Array.isArray(err.issues) && (isDev || normalized.status < 500)) {
+          payload.issues = err.issues;
+        }
+        if (normalized.headers && typeof normalized.headers === 'object') {
+          for (const [k, v] of Object.entries(normalized.headers)) {
+            if (v !== undefined) c.header(k, String(v));
+          }
+        }
+        return c.json(payload, payload.status);
       }
     };
 
@@ -561,13 +786,31 @@ class HonoHttpAdapter extends HttpAdapter {
         const url = `${protocol}://${host}${nodeReq.url}`;
 
         const maxBodyBytes = this.options?.maxBodyBytes || 10 * 1024 * 1024;
+        const rejectTooLarge = () => {
+          nodeRes.statusCode = 413;
+          nodeRes.setHeader('Connection', 'close');
+          if (typeof nodeReq.pause === 'function') {
+            nodeReq.pause();
+          }
+          nodeRes.end('Payload Too Large', () => {
+            if (typeof nodeReq.destroy === 'function' && !nodeReq.destroyed) {
+              nodeReq.destroy();
+            }
+          });
+        };
+
+        const declaredLength = parseInt(nodeReq.headers['content-length'], 10);
+        if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
+          rejectTooLarge();
+          return;
+        }
+
         const chunks = [];
         let totalBytes = 0;
         for await (const chunk of nodeReq) {
           totalBytes += chunk.length;
           if (totalBytes > maxBodyBytes) {
-            nodeRes.statusCode = 413;
-            nodeRes.end('Payload Too Large');
+            rejectTooLarge();
             return;
           }
           chunks.push(chunk);

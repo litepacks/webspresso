@@ -16,6 +16,9 @@ class NodeHttpAdapter {
     /** @type {Set<import('net').Socket>} */
     this.sockets = new Set();
     this._closed = false;
+    this._closingServer = false;
+    /** @type {Promise<void>|null} */
+    this._closePromise = null;
 
     this._onConnection = this._onConnection.bind(this);
     this._onSecureConnection = this._onSecureConnection.bind(this);
@@ -63,13 +66,18 @@ class NodeHttpAdapter {
    * @returns {Promise<void>}
    */
   close() {
-    return new Promise((resolve) => {
-      if (!this.server || !this.server.listening) {
+    if (this._closePromise) {
+      return this._closePromise;
+    }
+
+    this._closePromise = new Promise((resolve) => {
+      if (!this.server || !this.server.listening || this._closed) {
         this._closed = true;
         this.destroy();
         return resolve();
       }
 
+      this._closingServer = true;
       this.closeIdleConnections();
 
       this.server.close(() => {
@@ -78,6 +86,8 @@ class NodeHttpAdapter {
         resolve();
       });
     });
+
+    return this._closePromise;
   }
 
   /**
@@ -94,10 +104,26 @@ class NodeHttpAdapter {
   }
 
   /**
-   * Immediately terminate all active connections
+   * Stop accepting new connections and immediately terminate all active connections
    */
   forceClose() {
-    // 1. Try Node.js native closeAllConnections (Node 18.2+)
+    // 1. Always stop accepting new connections via server.close() BEFORE closing/destroying sockets
+    if (this.server && typeof this.server.close === 'function' && !this._closingServer) {
+      this._closingServer = true;
+      this._closePromise = new Promise((resolve) => {
+        try {
+          this.server.close(() => {
+            this._closed = true;
+            resolve();
+          });
+        } catch {
+          this._closed = true;
+          resolve();
+        }
+      });
+    }
+
+    // 2. Try Node.js native closeAllConnections (Node 18.2+)
     if (this.server && typeof this.server.closeAllConnections === 'function') {
       try {
         this.server.closeAllConnections();
@@ -106,7 +132,7 @@ class NodeHttpAdapter {
       }
     }
 
-    // 2. Destroy all tracked sockets with an explicit error to notify clients
+    // 3. Destroy all tracked sockets with an explicit error to notify clients
     for (const socket of this.sockets) {
       try {
         if (!socket.destroyed) {
@@ -117,6 +143,7 @@ class NodeHttpAdapter {
       }
     }
     this.sockets.clear();
+    this._closed = true;
     this.destroy();
   }
 

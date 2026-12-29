@@ -526,6 +526,7 @@ Object.defineProperties(module.exports, {
   createEventContext: { get: () => getOrm().createEventContext, enumerable: true, configurable: true },
   createTransactionContext: { get: () => getOrm().createTransactionContext, enumerable: true, configurable: true },
   runTransaction: { get: () => getOrm().runTransaction, enumerable: true, configurable: true },
+  onTransactionRollback: { get: () => getOrm().onTransactionRollback, enumerable: true, configurable: true },
   createSchemaHelpers: { get: () => getOrm().createSchemaHelpers, enumerable: true, configurable: true },
   loadRelations: { get: () => getOrm().loadRelations, enumerable: true, configurable: true },
   loadRelation: { get: () => getOrm().loadRelation, enumerable: true, configurable: true },
@@ -829,4 +830,8 @@ Object.defineProperties(module.exports, {
   createClientStorage: { get: () => require('./core/client').createClientStorage, enumerable: true, configurable: true },
   watch: { get: () => require('./core/client').watch, enumerable: true, configurable: true },
   mountDevtool: { get: () => require('./core/client').mountDevtool, enumerable: true, configurable: true },
+  CLIENT_I18N_ELEMENT_ID: { get: () => require('./core/client').CLIENT_I18N_ELEMENT_ID, enumerable: true, configurable: true },
+  isValidBcp47Locale: { get: () => require('./core/client').isValidBcp47Locale, enumerable: true, configurable: true },
+  readDomI18n: { get: () => require('./core/client').readDomI18n, enumerable: true, configurable: true },
+  createClientI18n: { get: () => require('./core/client').createClientI18n, enumerable: true, configurable: true },
 });

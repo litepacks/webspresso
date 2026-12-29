@@ -63,6 +63,7 @@ class PubSubQueueAdapter {
    * @param {string} options.topic - Pub/Sub topic name or full path (projects/P/topics/T)
    * @param {string} [options.subscription] - Pub/Sub subscription name or full path
    * @param {string} [options.token] - Bearer token for Google API calls
+   * @param {boolean} [options.ackOnFail=true] - Acknowledge message on permanent failure (set false to rely on native Pub/Sub DLQ)
    * @param {Object} [options.pubsubClient] - Optional @google-cloud/pubsub client
    */
   constructor(options = {}) {
@@ -70,11 +71,33 @@ class PubSubQueueAdapter {
     this.topic = this._normalizeTopicName(options.topic);
     this.subscription = options.subscription ? this._normalizeSubscriptionName(options.subscription) : null;
     this.token = options.token || process.env.GCP_ACCESS_TOKEN || null;
+    this.ackOnFail = options.ackOnFail !== false;
     this.client = options.pubsubClient || null;
     this.httpTransport = options.httpTransport || makePubSubRequest;
+    this.maxAckIds = typeof options.maxAckIds === 'number' && options.maxAckIds > 0
+      ? Math.floor(options.maxAckIds)
+      : 10000;
 
     /** @type {Map<string|number, string>} Map jobId -> ackId */
     this.ackIds = new Map();
+  }
+
+  /**
+   * Store ackId with bounded eviction to prevent unbounded memory growth
+   * @param {string|number} jobId
+   * @param {string} ackId
+   * @private
+   */
+  _trackAckId(jobId, ackId) {
+    if (this.ackIds.has(jobId)) {
+      this.ackIds.delete(jobId);
+    } else if (this.ackIds.size >= this.maxAckIds) {
+      const oldestKey = this.ackIds.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.ackIds.delete(oldestKey);
+      }
+    }
+    this.ackIds.set(jobId, ackId);
   }
 
   _normalizeTopicName(name) {
@@ -233,7 +256,7 @@ class PubSubQueueAdapter {
     });
 
     job._ackId = ackId;
-    this.ackIds.set(job.id, ackId);
+    this._trackAckId(job.id, ackId);
 
     // If job does not match expected handlers, modify ack deadline to 0 so other workers can process
     if (jobNames.length > 0 && !jobNames.includes(job.name)) {
@@ -280,9 +303,11 @@ class PubSubQueueAdapter {
     const ackId = this.ackIds.get(jobId);
     if (ackId && this.subscription) {
       try {
-        await this._call(`${this.subscription}:acknowledge`, {
-          ackIds: [ackId],
-        });
+        if (this.ackOnFail) {
+          await this._call(`${this.subscription}:acknowledge`, {
+            ackIds: [ackId],
+          });
+        }
       } finally {
         this.ackIds.delete(jobId);
       }
@@ -294,6 +319,15 @@ class PubSubQueueAdapter {
       error,
       updatedAt: new Date(),
     });
+  }
+
+  /**
+   * Release an unstarted job back to Pub/Sub immediately (ackDeadlineSeconds: 0)
+   * @param {string|number} jobId
+   * @returns {Promise<Job|null>}
+   */
+  async release(jobId) {
+    return this.retry(jobId, 0);
   }
 
   /**
@@ -367,29 +401,20 @@ class PubSubQueueAdapter {
       name: jobName,
       data: payload.data || {},
       priority: payload.priority ? Number(payload.priority) : 10,
+      timeout: payload.timeout !== undefined
+        ? payload.timeout
+        : (handlerDef.options?.timeout !== undefined ? handlerDef.options.timeout : queueManager.defaultTimeout),
       runAt: payload.runAt ? new Date(payload.runAt) : new Date(),
     });
 
     try {
-      job.status = 'running';
-      job.startedAt = new Date();
-      queueManager.emit('job:start', job);
-
-      const result = await handlerDef.handler(job, { queue: queueManager, req });
-      job.status = 'completed';
-      job.result = result;
-      job.completedAt = new Date();
-      queueManager.emit('job:completed', job, result);
+      await queueManager._runHandler(job, { req });
 
       if (res && typeof res.status === 'function') {
         res.status(200).send('OK');
       }
       return true;
     } catch (err) {
-      job.status = 'failed';
-      job.error = err;
-      queueManager.emit('job:failed', job, err);
-
       // Return 500 so Pub/Sub push subscription automatically retries with backoff
       if (res && typeof res.status === 'function') {
         res.status(500).send(`Job failed: ${err.message}`);

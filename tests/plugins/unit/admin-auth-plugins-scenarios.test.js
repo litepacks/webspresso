@@ -63,7 +63,7 @@ describe('Coverage Boost: JWT Helper Branches', () => {
     expect(() => verifyJwt('badjson.badpayload.sig', 'sec')).toThrow('Invalid JWT header JSON');
 
     const validHeader = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-    expect(() => verifyJwt(`${validHeader}.badjson.sig`, 'sec')).toThrow('Invalid JWT payload JSON');
+    expect(() => verifyJwt(`${validHeader}.badjson.sig`, 'sec')).toThrow('Invalid JWT signature');
 
     const invalidAlgHeader = base64UrlEncode(JSON.stringify({ alg: 'none', typ: 'JWT' }));
     const validPayload = base64UrlEncode(JSON.stringify({ userId: 1 }));

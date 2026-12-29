@@ -30,6 +30,23 @@ const TRANSIENT_NETWORK_CODES = new Set([
 function isTransientError(error) {
   if (!error) return false;
 
+  // 0. Never retry programming errors
+  if (
+    error instanceof TypeError ||
+    error instanceof ReferenceError ||
+    error instanceof SyntaxError ||
+    error instanceof RangeError ||
+    error instanceof URIError ||
+    error instanceof EvalError
+  ) {
+    return false;
+  }
+
+  // Explicit opt-in / opt-out flag on error objects
+  if (typeof error.isTransient === 'boolean') {
+    return error.isTransient;
+  }
+
   // 1. Check network error code
   if (error.code && TRANSIENT_NETWORK_CODES.has(error.code)) {
     return true;
@@ -46,19 +63,19 @@ function isTransientError(error) {
     if (status >= 400 && status < 500) {
       return false;
     }
-    // Internal server errors 500
+    // Internal server errors 500+
     if (status >= 500) {
       return true;
     }
   }
 
-  // 3. Fallback: Check common error message keywords
+  // 3. Fallback: Check common transient error message keywords
   const message = error.message || '';
-  if (/timeout|connection reset|temporarily unavailable|network error/i.test(message)) {
+  if (/timeout|timed out|connection reset|temporarily unavailable|network error|socket hang up|econnreset|etimedout/i.test(message)) {
     return true;
   }
 
-  return true;
+  return false;
 }
 
 /**

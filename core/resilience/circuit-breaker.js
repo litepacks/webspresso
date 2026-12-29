@@ -89,6 +89,7 @@ class CircuitBreaker extends EventEmitter {
 
     /** @type {Array<{ time: number, success: boolean }>} Rolling window samples */
     this._samples = [];
+    this._samplesHead = 0;
     this._failureCount = 0;
 
     this.metrics = {
@@ -119,6 +120,7 @@ class CircuitBreaker extends EventEmitter {
     const oldState = this.state;
     this.state = newState;
     this._stateEpoch = (this._stateEpoch || 0) + 1;
+    this._halfOpenInFlight = 0;
     this.lastStateChange = Date.now();
 
     if (newState === STATE_CLOSED) {
@@ -166,12 +168,14 @@ class CircuitBreaker extends EventEmitter {
   reset() {
     this.state = STATE_CLOSED;
     this._stateEpoch = (this._stateEpoch || 0) + 1;
+    this._halfOpenInFlight = 0;
     this.consecutiveFailures = 0;
     this.consecutiveSuccesses = 0;
     this.lastStateChange = Date.now();
     this.lastFailureTime = null;
     this.lastSuccessTime = null;
     this._samples = [];
+    this._samplesHead = 0;
     this._failureCount = 0;
 
     this.metrics.totalCalls = 0;
@@ -185,29 +189,32 @@ class CircuitBreaker extends EventEmitter {
   }
 
   /**
-   * Prune sample measurements outside the rolling window
+   * Prune sample measurements outside the rolling window using an amortized O(1) head pointer
    * @private
    */
   _pruneSamples() {
-    if (this._samples.length === 0) return;
-    const cutoff = Date.now() - this.rollingWindowMs;
-    if (this._samples[0].time >= cutoff) return;
-
-    let validIndex = 0;
     const len = this._samples.length;
-    while (validIndex < len && this._samples[validIndex].time < cutoff) {
-      if (!this._samples[validIndex].success) {
+    if (this._samplesHead >= len) return;
+    const cutoff = Date.now() - this.rollingWindowMs;
+    if (this._samples[this._samplesHead].time >= cutoff) return;
+
+    while (this._samplesHead < len && this._samples[this._samplesHead].time < cutoff) {
+      if (!this._samples[this._samplesHead].success) {
         this._failureCount--;
       }
-      validIndex++;
+      this._samplesHead++;
     }
 
-    if (validIndex >= len) {
+    if (this._failureCount < 0) this._failureCount = 0;
+
+    if (this._samplesHead >= len) {
       this._samples = [];
+      this._samplesHead = 0;
       this._failureCount = 0;
-    } else {
-      this._samples = this._samples.slice(validIndex);
-      if (this._failureCount < 0) this._failureCount = 0;
+    } else if (this._samplesHead >= 64 && this._samplesHead * 2 >= len) {
+      // Compact only when at least 50% of buffer is consumed and >= 64 slots
+      this._samples = this._samples.slice(this._samplesHead);
+      this._samplesHead = 0;
     }
   }
 
@@ -228,8 +235,9 @@ class CircuitBreaker extends EventEmitter {
    */
   getFailureRate() {
     this._pruneSamples();
-    if (this._samples.length === 0) return 0;
-    return this._failureCount / this._samples.length;
+    const activeCount = this._samples.length - this._samplesHead;
+    if (activeCount <= 0) return 0;
+    return this._failureCount / activeCount;
   }
 
   /**
@@ -279,7 +287,7 @@ class CircuitBreaker extends EventEmitter {
         this._transitionTo(STATE_OPEN);
       } else if (
         this.failureRateThreshold !== null &&
-        this._samples.length >= this.minimumRequests &&
+        (this._samples.length - this._samplesHead) >= this.minimumRequests &&
         this.getFailureRate() >= this.failureRateThreshold
       ) {
         this._transitionTo(STATE_OPEN);
@@ -384,7 +392,9 @@ class CircuitBreaker extends EventEmitter {
         clearTimeout(timerId);
         timerId = null;
       }
-      if (isTrialCall) this._halfOpenInFlight = Math.max(0, this._halfOpenInFlight - 1);
+      if (isTrialCall && (this._stateEpoch || 0) === callEpoch) {
+        this._halfOpenInFlight = Math.max(0, this._halfOpenInFlight - 1);
+      }
     }
   }
 

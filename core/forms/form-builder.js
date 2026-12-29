@@ -6,6 +6,8 @@
 
 const { escapeHtml } = require('../utils/html');
 
+const VALID_HTML_ATTR_KEY_RE = /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/;
+
 /**
  * Render a single form field with label, input, and validation error message
  * @param {string} name - Field name
@@ -44,14 +46,20 @@ function renderField(name, options = {}, ctx = {}) {
   const hasError = fieldErrors.length > 0;
   const inputClass = `${className}${hasError ? ` ${errorClass}` : ''}`.trim();
 
-  const extraAttrs = Object.entries(attributes)
-    .map(([k, v]) => `${escapeHtml(k)}="${escapeHtml(v)}"`)
+  const safeAttrEntries = attributes && typeof attributes === 'object'
+    ? Object.entries(attributes).filter(([k]) => typeof k === 'string' && VALID_HTML_ATTR_KEY_RE.test(k))
+    : [];
+  const extraAttrs = safeAttrEntries
+    .map(([k, v]) => `${k}="${escapeHtml(v)}"`)
     .join(' ');
+
+  const numericRows = Number(rows);
+  const safeRows = Number.isFinite(numericRows) && numericRows >= 1 ? Math.floor(numericRows) : 4;
 
   let inputHtml = '';
 
   if (type === 'textarea') {
-    inputHtml = `<textarea id="field_${escapeHtml(name)}" name="${escapeHtml(name)}" class="${escapeHtml(inputClass)}" placeholder="${escapeHtml(placeholder)}"${required ? ' required' : ''}${disabled ? ' disabled' : ''}${readonly ? ' readonly' : ''} rows="${rows}"${extraAttrs ? ' ' + extraAttrs : ''}>${escapeHtml(value)}</textarea>`;
+    inputHtml = `<textarea id="field_${escapeHtml(name)}" name="${escapeHtml(name)}" class="${escapeHtml(inputClass)}" placeholder="${escapeHtml(placeholder)}"${required ? ' required' : ''}${disabled ? ' disabled' : ''}${readonly ? ' readonly' : ''} rows="${safeRows}"${extraAttrs ? ' ' + extraAttrs : ''}>${escapeHtml(value)}</textarea>`;
   } else if (type === 'select') {
     const optsHtml = selectOptions
       .map((opt) => {
@@ -65,7 +73,7 @@ function renderField(name, options = {}, ctx = {}) {
   } else if (type === 'checkbox') {
     const isChecked = Boolean(value) && value !== '0' && value !== 'false';
     inputHtml = `<div class="form-check">
-      <input type="checkbox" id="field_${escapeHtml(name)}" name="${escapeHtml(name)}" value="true" class="form-check-input${hasError ? ` ${errorClass}` : ''}"${isChecked ? ' checked' : ''}${disabled ? ' disabled' : ''}${extraAttrs ? ' ' + extraAttrs : ''}>
+      <input type="checkbox" id="field_${escapeHtml(name)}" name="${escapeHtml(name)}" value="true" class="form-check-input${hasError ? ` ${escapeHtml(errorClass)}` : ''}"${isChecked ? ' checked' : ''}${disabled ? ' disabled' : ''}${extraAttrs ? ' ' + extraAttrs : ''}>
       <label class="form-check-label" for="field_${escapeHtml(name)}">${escapeHtml(label)}</label>
     </div>`;
   } else {
@@ -113,6 +121,7 @@ function renderFormFor(modelOrRepo, options = {}, ctx = {}) {
     submitLabel = 'Save',
     csrf = true,
     formClass = 'webspresso-form',
+    enctype,
   } = options;
 
   const includeSet = include ? new Set(include) : null;
@@ -137,12 +146,16 @@ function renderFormFor(modelOrRepo, options = {}, ctx = {}) {
   }
 
   const fieldsHtml = [];
+  let hasFileField = false;
 
   for (const [colName, meta] of model.columns.entries()) {
     if (excludeSet.has(colName)) continue;
     if (includeSet && !includeSet.has(colName)) continue;
 
     const fieldConfig = inferFieldConfig(colName, meta);
+    if (fieldConfig.type === 'file') {
+      hasFileField = true;
+    }
     fieldsHtml.push(renderField(colName, fieldConfig, ctx));
   }
 
@@ -158,7 +171,10 @@ function renderFormFor(modelOrRepo, options = {}, ctx = {}) {
     ? `  <div class="form-actions mt-4">\n    <button type="submit" class="btn btn-primary">${escapeHtml(submitLabel)}</button>\n  </div>`
     : '';
 
-  return `<form action="${escapeHtml(action)}" method="${escapeHtml(method)}" class="${escapeHtml(formClass)}">
+  const resolvedEnctype = enctype !== undefined ? enctype : (hasFileField ? 'multipart/form-data' : '');
+  const enctypeAttr = resolvedEnctype ? ` enctype="${escapeHtml(resolvedEnctype)}"` : '';
+
+  return `<form action="${escapeHtml(action)}" method="${escapeHtml(method)}" class="${escapeHtml(formClass)}"${enctypeAttr}>
 ${csrfHtml}  ${fieldsHtml.join('\n  ')}
 ${submitHtml}
 </form>`;

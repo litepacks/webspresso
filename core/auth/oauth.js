@@ -183,6 +183,10 @@ function createSignedState(payload, secret) {
  * @returns {Object} Unpacked state payload
  */
 function verifySignedState(stateString, secret, maxAgeMs = 10 * 60 * 1000) {
+  if (!secret || typeof secret !== 'string') {
+    throw new OAuthError('State signing secret is required', 'MISSING_SECRET');
+  }
+
   if (!stateString || typeof stateString !== 'string') {
     throw new OAuthError('Invalid or missing OAuth state parameter', 'INVALID_STATE');
   }

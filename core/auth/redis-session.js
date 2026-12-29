@@ -155,6 +155,30 @@ class InMemoryRedisClient extends EventEmitter {
     return results;
   }
 
+  async scan(cursor = '0', ...args) {
+    let pattern = '*';
+    let count = 100;
+    if (args.length === 1 && typeof args[0] === 'object' && args[0] !== null) {
+      if (args[0].MATCH || args[0].match) pattern = String(args[0].MATCH || args[0].match);
+      if (args[0].COUNT || args[0].count) count = Number(args[0].COUNT || args[0].count) || 100;
+    } else {
+      for (let i = 0; i < args.length; i++) {
+        const token = String(args[i]).toUpperCase();
+        if (token === 'MATCH' && i + 1 < args.length) {
+          pattern = String(args[++i]);
+        } else if (token === 'COUNT' && i + 1 < args.length) {
+          count = Number(args[++i]) || 100;
+        }
+      }
+    }
+    const allKeys = await this.keys(pattern);
+    const start = Math.max(0, parseInt(String(cursor), 10) || 0);
+    const batchSize = Math.max(1, count);
+    const batch = allKeys.slice(start, start + batchSize);
+    const nextCursor = start + batchSize < allKeys.length ? String(start + batchSize) : '0';
+    return [nextCursor, batch];
+  }
+
   async ping() {
     return 'PONG';
   }
@@ -183,6 +207,7 @@ class MiniRedisClient extends EventEmitter {
 
     let host = '127.0.0.1';
     let port = 6379;
+    let username = null;
     let password = null;
     let db = 0;
     let useTls = false;
@@ -192,6 +217,7 @@ class MiniRedisClient extends EventEmitter {
         const u = new URL(urlOrOptions);
         host = u.hostname || '127.0.0.1';
         port = u.port ? Number(u.port) : 6379;
+        username = u.username ? decodeURIComponent(u.username) : null;
         password = u.password ? decodeURIComponent(u.password) : null;
         useTls = u.protocol === 'rediss:';
         if (u.pathname && u.pathname.length > 1) {
@@ -201,9 +227,11 @@ class MiniRedisClient extends EventEmitter {
       } catch {
         // Fallback to default host/port
       }
-    } else if (typeof urlOrOptions === 'object') {
+      this.tlsOptions = {};
+    } else if (typeof urlOrOptions === 'object' && urlOrOptions !== null) {
       host = urlOrOptions.host || '127.0.0.1';
       port = urlOrOptions.port ? Number(urlOrOptions.port) : 6379;
+      username = urlOrOptions.username ? String(urlOrOptions.username) : null;
       password = urlOrOptions.password || null;
       db = urlOrOptions.db || 0;
       useTls = Boolean(urlOrOptions.tls);
@@ -218,6 +246,7 @@ class MiniRedisClient extends EventEmitter {
 
     this.host = host;
     this.port = port;
+    this.username = username;
     this.password = password;
     this.db = db;
     this.useTls = useTls;
@@ -234,8 +263,10 @@ class MiniRedisClient extends EventEmitter {
    * Ensure TCP/TLS connection to Redis server
    * @returns {Promise<void>}
    */
-  async connect() {
-    if (this.connected && this.socket) return;
+  connect() {
+    if (this.connected && this.socket && !this.socket.destroyed) {
+      return Promise.resolve();
+    }
     if (this._connectPromise) {
       return this._connectPromise;
     }
@@ -244,24 +275,47 @@ class MiniRedisClient extends EventEmitter {
     this.status = 'connecting';
 
     this._connectPromise = new Promise((resolve, reject) => {
+      let settled = false;
+      const settleResolve = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const settleReject = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+
+      let socket = null;
+
       const onConnect = async () => {
         try {
+          if (!socket || socket.destroyed || this.socket !== socket) {
+            throw new Error('Redis connection closed');
+          }
           if (this.password) {
-            await this.sendCommand(['AUTH', this.password], { bypassConnect: true });
+            const authCmd = this.username
+              ? ['AUTH', this.username, this.password]
+              : ['AUTH', this.password];
+            await this.sendCommand(authCmd, { bypassConnect: true });
           }
           if (this.db > 0) {
             await this.sendCommand(['SELECT', String(this.db)], { bypassConnect: true });
+          }
+          if (!socket || socket.destroyed || this.socket !== socket) {
+            throw new Error('Redis connection closed');
           }
           this.connected = true;
           this.connecting = false;
           this.status = 'ready';
           this._connectPromise = null;
           this.emit('ready');
-          resolve();
+          settleResolve();
         } catch (err) {
           this._connectPromise = null;
           this.destroy();
-          reject(err);
+          settleReject(err);
         }
       };
 
@@ -270,13 +324,15 @@ class MiniRedisClient extends EventEmitter {
         this.connected = false;
         this._connectPromise = null;
         this.status = 'error';
-        this.emit('error', err);
+        if (this.listenerCount('error') > 0) {
+          this.emit('error', err);
+        }
         // Reject all queued commands
         while (this._queue.length > 0) {
           const item = this._queue.shift();
           item.reject(err);
         }
-        reject(err);
+        settleReject(err);
       };
 
       try {
@@ -289,43 +345,63 @@ class MiniRedisClient extends EventEmitter {
               : true,
             ...(this.tlsOptions || {}),
           };
-          this.socket = tls.connect(tlsConnectOpts, onConnect);
+          socket = tls.connect(tlsConnectOpts, onConnect);
         } else {
-          this.socket = net.createConnection({ host: this.host, port: this.port }, onConnect);
+          socket = net.createConnection({ host: this.host, port: this.port }, onConnect);
         }
+        this.socket = socket;
       } catch (err) {
         return onError(err);
       }
 
-      this.socket.setNoDelay(true);
-      this.socket.setKeepAlive(true, 10000);
+      if (!socket || socket.destroyed) {
+        return onError(new Error('Redis socket unavailable'));
+      }
 
-      this.socket.on('data', (chunk) => {
+      if (typeof socket.setNoDelay === 'function') {
+        socket.setNoDelay(true);
+      }
+      if (typeof socket.setKeepAlive === 'function') {
+        socket.setKeepAlive(true, 10000);
+      }
+
+      socket.on('data', (chunk) => {
         const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8');
         this._buffer = this._buffer.length === 0 ? bufChunk : Buffer.concat([this._buffer, bufChunk]);
         this._processBuffer();
       });
 
-      this.socket.on('error', (err) => {
+      socket.on('error', (err) => {
         if (this.connecting) {
           onError(err);
-        } else {
+        } else if (this.listenerCount('error') > 0) {
           this.emit('error', err);
         }
       });
 
-      this.socket.on('close', () => {
+      socket.on('close', () => {
+        const wasConnecting = this.connecting;
         this.connected = false;
         this.connecting = false;
         this.status = 'close';
         this._buffer = Buffer.alloc(0);
+        if (this.socket === socket) {
+          this.socket = null;
+        }
+        const closeErr = new Error('Redis connection closed');
         while (this._queue.length > 0) {
           const item = this._queue.shift();
-          item.reject(new Error('Redis connection closed'));
+          item.reject(closeErr);
+        }
+        if (wasConnecting && this._connectPromise) {
+          this._connectPromise = null;
+          settleReject(closeErr);
         }
         this.emit('close');
       });
     });
+
+    return this._connectPromise;
   }
 
   /**
@@ -411,8 +487,13 @@ class MiniRedisClient extends EventEmitter {
    * @returns {Promise<any>}
    */
   async sendCommand(args, opts = {}) {
-    if (!this.connected && !opts.bypassConnect) {
+    if ((!this.connected || !this.socket || this.socket.destroyed) && !opts.bypassConnect) {
       await this.connect();
+    }
+
+    const socket = this.socket;
+    if (!socket || socket.destroyed || socket.writable === false) {
+      throw new Error('Redis socket is not connected');
     }
 
     return new Promise((resolve, reject) => {
@@ -424,7 +505,13 @@ class MiniRedisClient extends EventEmitter {
       }
 
       this._queue.push({ resolve, reject });
-      this.socket.write(payload);
+      try {
+        socket.write(payload);
+      } catch (err) {
+        const idx = this._queue.findIndex((item) => item.reject === reject);
+        if (idx !== -1) this._queue.splice(idx, 1);
+        reject(err);
+      }
     });
   }
 
@@ -477,13 +564,30 @@ class MiniRedisClient extends EventEmitter {
     return Array.isArray(res) ? res : [];
   }
 
+  async scan(cursor = '0', ...args) {
+    const cmd = ['SCAN', String(cursor)];
+    if (args.length === 1 && typeof args[0] === 'object' && args[0] !== null) {
+      if (args[0].MATCH || args[0].match) cmd.push('MATCH', String(args[0].MATCH || args[0].match));
+      if (args[0].COUNT || args[0].count) cmd.push('COUNT', String(args[0].COUNT || args[0].count));
+    } else {
+      for (const arg of args) {
+        cmd.push(String(arg));
+      }
+    }
+    const res = await this.sendCommand(cmd);
+    if (Array.isArray(res) && res.length >= 2) {
+      return [String(res[0]), Array.isArray(res[1]) ? res[1] : []];
+    }
+    return ['0', []];
+  }
+
   async ping() {
     return await this.sendCommand(['PING']);
   }
 
   async quit() {
     try {
-      if (this.connected && this.socket) {
+      if (this.connected && this.socket && !this.socket.destroyed) {
         await this.sendCommand(['QUIT']);
       }
     } catch {
@@ -497,10 +601,16 @@ class MiniRedisClient extends EventEmitter {
   destroy() {
     this.connected = false;
     this.connecting = false;
+    this._connectPromise = null;
     this.status = 'end';
-    if (this.socket) {
-      this.socket.destroy();
-      this.socket = null;
+    const socket = this.socket;
+    this.socket = null;
+    if (socket && !socket.destroyed && typeof socket.destroy === 'function') {
+      socket.destroy();
+    }
+    while (this._queue.length > 0) {
+      const item = this._queue.shift();
+      item.reject(new Error('Redis connection destroyed'));
     }
   }
 
@@ -579,6 +689,72 @@ async function invokeRedis(client, method, args) {
       );
     }
   });
+}
+
+/**
+ * Non-blocking cursor-based SCAN loop over Redis keys matching `pattern`.
+ * Supports MiniRedisClient, InMemoryRedisClient, ioredis, node-redis v4, and raw sendCommand.
+ * Falls back to `keys()` only if the custom mock client does not expose `scan` or `sendCommand`.
+ *
+ * @param {Object} client
+ * @param {string} pattern
+ * @param {number} [count=100]
+ * @returns {Promise<string[]>}
+ */
+async function scanRedisKeys(client, pattern, count = 100) {
+  if (!client) return [];
+
+  const hasScan = typeof client.scan === 'function';
+  const hasSendCommand = typeof client.sendCommand === 'function';
+
+  if (!hasScan && !hasSendCommand) {
+    if (typeof client.keys === 'function') {
+      const res = await invokeRedis(client, 'keys', [pattern]);
+      return Array.isArray(res) ? res : [];
+    }
+    return [];
+  }
+
+  const isNodeRedisV4 = hasScan && typeof client.scanIterator === 'function';
+  const found = new Set();
+  const seenCursors = new Set();
+  let cursor = '0';
+
+  while (true) {
+    let res;
+    if (hasScan) {
+      if (isNodeRedisV4) {
+        res = await client.scan(cursor, { MATCH: pattern, COUNT: count });
+      } else {
+        res = await invokeRedis(client, 'scan', [cursor, 'MATCH', pattern, 'COUNT', count]);
+      }
+    } else {
+      res = await client.sendCommand(['SCAN', cursor, 'MATCH', pattern, 'COUNT', String(count)]);
+    }
+
+    let nextCursor = '0';
+    let batch = [];
+
+    if (Array.isArray(res)) {
+      nextCursor = String(res[0] ?? '0');
+      batch = Array.isArray(res[1]) ? res[1] : [];
+    } else if (res && typeof res === 'object') {
+      nextCursor = String(res.cursor ?? '0');
+      batch = Array.isArray(res.keys) ? res.keys : [];
+    }
+
+    for (const k of batch) {
+      found.add(String(k));
+    }
+
+    if (nextCursor === '0' || seenCursors.has(nextCursor)) {
+      break;
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+
+  return Array.from(found);
 }
 
 /**
@@ -712,12 +888,12 @@ class RedisSessionStore extends BaseStore {
   }
 
   /**
-   * Fetch all active sessions
+   * Fetch all active sessions (uses non-blocking SCAN)
    * @param {Function} [callback]
    */
   all(callback = () => {}) {
     const pattern = `${this.prefix}*`;
-    invokeRedis(this.client, 'keys', [pattern])
+    scanRedisKeys(this.client, pattern)
       .then(async (keys) => {
         if (!Array.isArray(keys) || keys.length === 0) {
           return callback(null, []);
@@ -741,26 +917,29 @@ class RedisSessionStore extends BaseStore {
   }
 
   /**
-   * Active sessions count
+   * Active sessions count (uses non-blocking SCAN)
    * @param {Function} [callback]
    */
   length(callback = () => {}) {
     const pattern = `${this.prefix}*`;
-    invokeRedis(this.client, 'keys', [pattern])
+    scanRedisKeys(this.client, pattern)
       .then((keys) => callback(null, Array.isArray(keys) ? keys.length : 0))
       .catch((err) => callback(err));
   }
 
   /**
-   * Delete all sessions
+   * Delete all sessions (uses non-blocking SCAN and chunked DEL)
    * @param {Function} [callback]
    */
   clear(callback = () => {}) {
     const pattern = `${this.prefix}*`;
-    invokeRedis(this.client, 'keys', [pattern])
+    scanRedisKeys(this.client, pattern)
       .then(async (keys) => {
         if (Array.isArray(keys) && keys.length > 0) {
-          await invokeRedis(this.client, 'del', keys);
+          const CHUNK_SIZE = 500;
+          for (let i = 0; i < keys.length; i += CHUNK_SIZE) {
+            await invokeRedis(this.client, 'del', keys.slice(i, i + CHUNK_SIZE));
+          }
         }
         return callback(null);
       })

@@ -35,6 +35,8 @@ class TextStreamController extends EventEmitter {
     this.isClosed = false;
     this._cleanupBound = this._handleClose.bind(this);
     this._abortBound = null;
+    this._socket = null;
+    this._prevSocketTimeout = null;
 
     this._init();
   }
@@ -47,7 +49,7 @@ class TextStreamController extends EventEmitter {
     // 0. AbortSignal listener
     if (this.signal) {
       if (this.signal.aborted) {
-        this._handleClose();
+        this.close();
         return;
       }
       this._abortBound = () => this.close();
@@ -62,7 +64,11 @@ class TextStreamController extends EventEmitter {
     // 2. Optimize socket for streaming
     const socket = this.req ? this.req.socket : null;
     if (socket) {
-      if (typeof socket.setTimeout === 'function') socket.setTimeout(0);
+      if (typeof socket.setTimeout === 'function') {
+        this._socket = socket;
+        this._prevSocketTimeout = typeof socket.timeout === 'number' ? socket.timeout : null;
+        socket.setTimeout(0);
+      }
       if (typeof socket.setNoDelay === 'function') socket.setNoDelay(true);
       if (typeof socket.setKeepAlive === 'function') socket.setKeepAlive(true);
     }
@@ -74,11 +80,24 @@ class TextStreamController extends EventEmitter {
         ? (this.options.contentType || 'application/x-ndjson; charset=utf-8')
         : (this.options.contentType || 'text/plain; charset=utf-8');
 
+      const isHttp2 = Boolean(
+        this.req && typeof this.req.httpVersionMajor === 'number' && this.req.httpVersionMajor >= 2
+      );
+      const existingConn =
+        this.res && typeof this.res.getHeader === 'function'
+          ? String(this.res.getHeader('connection') || '').toLowerCase()
+          : '';
+      const isShuttingDown = Boolean(
+        existingConn === 'close' ||
+        (this.req && this.req.app && this.req.app.isShuttingDown) ||
+        (this.options && this.options.isShuttingDown)
+      );
+
       const customHeaders = this.options.headers || {};
       const headers = {
         'Content-Type': contentType,
         'Cache-Control': 'no-cache, no-transform',
-        'Connection': 'keep-alive',
+        ...(!isHttp2 && !isShuttingDown ? { 'Connection': 'keep-alive' } : {}),
         'X-Content-Type-Options': 'nosniff',
         ...customHeaders,
       };
@@ -129,6 +148,16 @@ class TextStreamController extends EventEmitter {
     this.res.removeListener('finish', this._cleanupBound);
     this.res.removeListener('error', this._cleanupBound);
 
+    if (this._socket && typeof this._socket.setTimeout === 'function' && !this._socket.destroyed) {
+      if (this._prevSocketTimeout !== null && this._prevSocketTimeout !== undefined) {
+        try {
+          this._socket.setTimeout(this._prevSocketTimeout);
+        } catch (_) {}
+      }
+    }
+    this._socket = null;
+    this._prevSocketTimeout = null;
+
     this.emit('close');
   }
 
@@ -177,7 +206,11 @@ class TextStreamController extends EventEmitter {
         const canContinue = this.res.write(payload);
         this._flush();
 
-        if (!canContinue && !this.res.destroyed && !this.res.writableEnded && this.isOpen) {
+        if (!canContinue) {
+          if (this.res.destroyed || this.res.writableEnded || !this.isOpen || this.isClosed) {
+            resolve(false);
+            return;
+          }
           const onDrain = () => {
             cleanup();
             resolve(true);
@@ -187,14 +220,18 @@ class TextStreamController extends EventEmitter {
             resolve(false);
           };
           const cleanup = () => {
+            this.removeListener('close', onClose);
             if (this.res) {
               this.res.removeListener('drain', onDrain);
               this.res.removeListener('close', onClose);
+              this.res.removeListener('finish', onClose);
               this.res.removeListener('error', onClose);
             }
           };
+          this.once('close', onClose);
           this.res.once('drain', onDrain);
           this.res.once('close', onClose);
+          this.res.once('finish', onClose);
           this.res.once('error', onClose);
         } else {
           resolve(true);

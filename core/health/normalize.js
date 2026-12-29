@@ -71,7 +71,16 @@ function normalizeHealthConfig(options) {
 
   // String shorthand: healthCheck: '/healthz' or healthCheck: '/api/health'
   if (typeof raw === 'string') {
-    const cleanPath = raw.startsWith('/') ? raw : `/${raw}`;
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return {
+        ...DEFAULT_HEALTH_CONFIG,
+        enabled: false,
+        checks: {},
+        headers: { ...DEFAULT_HEALTH_CONFIG.headers },
+      };
+    }
+    const cleanPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
     return {
       ...DEFAULT_HEALTH_CONFIG,
       enabled: true,

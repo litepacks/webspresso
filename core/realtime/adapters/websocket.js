@@ -96,6 +96,7 @@ class WebSocketAdapter {
     this._listeners = new Map();
     this._activeSubscriptions = new Map();
     this._isOpen = false;
+    this._pendingConnectReject = null;
   }
 
   isConnected() {
@@ -143,16 +144,28 @@ class WebSocketAdapter {
 
     return new Promise((resolve, reject) => {
       let isSettled = false;
+      const settleResolve = () => {
+        if (isSettled) return;
+        isSettled = true;
+        this._pendingConnectReject = null;
+        resolve();
+      };
+      const settleReject = (err) => {
+        if (isSettled) return;
+        isSettled = true;
+        this._pendingConnectReject = null;
+        reject(err);
+      };
+      this._pendingConnectReject = settleReject;
 
       try {
         this.socket = protocols ? new this.WebSocketClass(url, protocols) : new this.WebSocketClass(url);
       } catch (err) {
-        return reject(err);
+        return settleReject(err);
       }
 
       this.socket.onopen = () => {
         this._isOpen = true;
-        isSettled = true;
 
         if (authTransport === 'message' && context.auth && context.auth.token) {
           try {
@@ -166,7 +179,7 @@ class WebSocketAdapter {
           }
         }
 
-        resolve();
+        settleResolve();
       };
 
       this.socket.onclose = (event) => {
@@ -180,18 +193,12 @@ class WebSocketAdapter {
 
         this._emit('disconnected', { code, reason });
 
-        if (!isSettled) {
-          isSettled = true;
-          reject(new Error(`WebSocket connection closed before opening: ${code} ${reason}`));
-        }
+        settleReject(new Error(`WebSocket connection closed before opening: ${code} ${reason}`));
       };
 
       this.socket.onerror = (err) => {
         this._emit('error', err);
-        if (!isSettled) {
-          isSettled = true;
-          reject(err || new Error('WebSocket connection failed'));
-        }
+        settleReject(err || new Error('WebSocket connection failed'));
       };
 
       this.socket.onmessage = (event) => {
@@ -211,11 +218,7 @@ class WebSocketAdapter {
     }
 
     if (!message || typeof message !== 'object') {
-      for (const subs of this._activeSubscriptions.values()) {
-        for (const cb of subs.values()) {
-          cb.received?.(message);
-        }
-      }
+      this._emit('message', message);
       return;
     }
 
@@ -240,11 +243,7 @@ class WebSocketAdapter {
       return;
     }
 
-    for (const subs of this._activeSubscriptions.values()) {
-      for (const cb of subs.values()) {
-        cb.received?.(message);
-      }
-    }
+    this._emit('message', message);
   }
 
   subscribe(identifier, params, callbacks) {
@@ -315,6 +314,11 @@ class WebSocketAdapter {
         // Socket close
       }
       this.socket = null;
+    }
+    if (this._pendingConnectReject) {
+      const rejectPending = this._pendingConnectReject;
+      this._pendingConnectReject = null;
+      rejectPending(new Error('WebSocket disconnected while connecting'));
     }
   }
 

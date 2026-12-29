@@ -9,6 +9,8 @@
 
 const { Job } = require('../job');
 
+const MAX_CLOUDFLARE_DELAY_SECONDS = 43200; // Cloudflare Queues maximum delaySeconds (12 hours)
+
 class CloudflareQueueAdapter {
   /**
    * @param {Object} options
@@ -34,13 +36,27 @@ class CloudflareQueueAdapter {
       name: jobInstance.name,
       data: jobInstance.data,
       priority: jobInstance.priority,
+      timeout: jobInstance.timeout,
       runAt: jobInstance.runAt ? jobInstance.runAt.toISOString() : null,
       createdAt: jobInstance.createdAt ? jobInstance.createdAt.toISOString() : new Date().toISOString(),
     };
 
     const sendOptions = {};
-    if (jobInstance.delay && typeof jobInstance.delay === 'number') {
-      sendOptions.delaySeconds = Math.max(0, Math.floor(jobInstance.delay / 1000));
+    let delayMs = 0;
+    if (typeof job?.delay === 'number' && Number.isFinite(job.delay) && job.delay > 0) {
+      delayMs = job.delay;
+    } else if (jobInstance.runAt instanceof Date && !Number.isNaN(jobInstance.runAt.getTime())) {
+      delayMs = jobInstance.runAt.getTime() - Date.now();
+    }
+
+    if (delayMs > 0) {
+      const delaySeconds = Math.min(
+        MAX_CLOUDFLARE_DELAY_SECONDS,
+        Math.max(0, Math.ceil(delayMs / 1000))
+      );
+      if (delaySeconds > 0) {
+        sendOptions.delaySeconds = delaySeconds;
+      }
     }
 
     await this.queue.send(message, sendOptions);
@@ -86,30 +102,20 @@ class CloudflareQueueAdapter {
         name: jobName,
         data: payload.data || {},
         priority: payload.priority || 0,
+        timeout: payload.timeout !== undefined
+          ? payload.timeout
+          : (handlerDef.options?.timeout !== undefined ? handlerDef.options.timeout : queueManager.defaultTimeout),
         runAt: payload.runAt ? new Date(payload.runAt) : new Date(),
       });
 
       try {
-        job.status = 'running';
-        job.startedAt = new Date();
-        queueManager.emit('job:start', job);
-
-        const result = await handlerDef.handler(job, { queue: queueManager, message });
-        job.status = 'completed';
-        job.result = result;
-        job.completedAt = new Date();
-        queueManager.emit('job:complete', job, result);
+        await queueManager._runHandler(job, { message });
 
         if (typeof message.ack === 'function') {
           message.ack();
         }
         processed++;
       } catch (err) {
-        job.status = 'failed';
-        job.error = err.message;
-        job.failedAt = new Date();
-        queueManager.emit('job:failed', job, err);
-
         if (typeof message.retry === 'function') {
           message.retry();
         }

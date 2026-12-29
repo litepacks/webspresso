@@ -132,6 +132,42 @@ class SessionManager {
   }
 
   /**
+   * Destroy or scrub a physical session in sessionStore while preserving isolated adminUser sessions
+   * @param {string} sessionId
+   * @private
+   */
+  async _destroyPhysicalSession(sessionId) {
+    if (!sessionId || !this.sessionStore) return;
+
+    try {
+      // If store supports get/set, preserve isolated adminUser session if present
+      if (typeof this.sessionStore.get === 'function' && typeof this.sessionStore.set === 'function') {
+        const sess = await new Promise((resolve) => {
+          this.sessionStore.get(sessionId, (err, data) => resolve(err ? null : data));
+        });
+        if (sess && typeof sess === 'object' && sess.adminUser) {
+          delete sess.userId;
+          delete sess.loggedInAt;
+          delete sess.user;
+          delete sess.twoFactorVerified;
+          delete sess.twoFactorPending;
+          delete sess.twoFactorUserId;
+          await new Promise((resolve) => {
+            this.sessionStore.set(sessionId, sess, () => resolve());
+          });
+          return;
+        }
+      }
+
+      if (typeof this.sessionStore.destroy === 'function') {
+        await new Promise((resolve) => this.sessionStore.destroy(sessionId, () => resolve()));
+      }
+    } catch (err) {
+      // Continue even if session store operation errors
+    }
+  }
+
+  /**
    * Revoke a specific session
    * @param {string} sessionId
    * @param {Object} [options]
@@ -145,14 +181,8 @@ class SessionManager {
     this._lastTouchMap.delete(sessionId);
     const success = await this.tracker.revoke(sessionId);
 
-    // If express-session store is available, destroy physical session
-    if (this.sessionStore && typeof this.sessionStore.destroy === 'function') {
-      try {
-        await new Promise((resolve) => this.sessionStore.destroy(sessionId, () => resolve()));
-      } catch (err) {
-        // Continue even if session store destroy errors
-      }
-    }
+    // If express-session store is available, destroy/scrub physical session (preserving adminUser)
+    await this._destroyPhysicalSession(sessionId);
 
     if (this.emitter) {
       this.emitter.emit('session:revoked', {
@@ -174,7 +204,24 @@ class SessionManager {
   async revokeOtherSessions(userId, currentSessionId) {
     if (!userId) return 0;
 
+    let otherSessionIds = [];
+    if (typeof this.tracker.list === 'function') {
+      try {
+        const sessions = await this.tracker.list(userId, currentSessionId);
+        otherSessionIds = (sessions || [])
+          .map((s) => s && s.session_id)
+          .filter((sid) => sid && sid !== currentSessionId);
+      } catch (_) {
+        otherSessionIds = [];
+      }
+    }
+
     const count = await this.tracker.revokeOthers(userId, currentSessionId);
+
+    for (const sid of otherSessionIds) {
+      this._lastTouchMap.delete(sid);
+      await this._destroyPhysicalSession(sid);
+    }
 
     if (this.emitter) {
       this.emitter.emit('sessions:revoked_others', {
@@ -195,7 +242,22 @@ class SessionManager {
   async revokeAllSessions(userId) {
     if (!userId) return 0;
 
+    let sessionIds = [];
+    if (typeof this.tracker.list === 'function') {
+      try {
+        const sessions = await this.tracker.list(userId);
+        sessionIds = (sessions || []).map((s) => s && s.session_id).filter(Boolean);
+      } catch (_) {
+        sessionIds = [];
+      }
+    }
+
     const count = await this.tracker.revokeAll(userId);
+
+    for (const sid of sessionIds) {
+      this._lastTouchMap.delete(sid);
+      await this._destroyPhysicalSession(sid);
+    }
 
     if (this.emitter) {
       this.emitter.emit('sessions:revoked_all', {
@@ -214,7 +276,7 @@ class SessionManager {
  * @returns {Function} Express route handler
  */
 function createListSessionsHandler(authManager) {
-  return async function listSessionsHandler(req, res) {
+  return async function listSessionsHandler(req, res, next) {
     if (!req.user || !req.user.id) {
       return res.status(401).json({ error: 'Authentication required' });
     }
@@ -224,7 +286,13 @@ function createListSessionsHandler(authManager) {
       const sessions = await authManager.listSessions(req.user.id, currentSessionId);
       return res.json({ ok: true, sessions });
     } catch (err) {
-      return res.status(500).json({ error: err.message || 'Failed to list sessions' });
+      if (typeof next === 'function') {
+        return next(err);
+      }
+      const { normalizeError, toErrorResponseObject } = require('../errors');
+      const isDev = process.env.NODE_ENV !== 'production';
+      const normalized = normalizeError(err, isDev);
+      return res.status(normalized.status || 500).json(toErrorResponseObject(normalized, isDev));
     }
   };
 }
@@ -235,7 +303,7 @@ function createListSessionsHandler(authManager) {
  * @returns {Function} Express route handler
  */
 function createRevokeSessionHandler(authManager) {
-  return async function revokeSessionHandler(req, res) {
+  return async function revokeSessionHandler(req, res, next) {
     if (!req.user || !req.user.id) {
       return res.status(401).json({ error: 'Authentication required' });
     }
@@ -269,7 +337,13 @@ function createRevokeSessionHandler(authManager) {
 
       return res.json({ ok: true, message: 'Session revoked successfully' });
     } catch (err) {
-      return res.status(500).json({ error: err.message || 'Failed to revoke session' });
+      if (typeof next === 'function') {
+        return next(err);
+      }
+      const { normalizeError, toErrorResponseObject } = require('../errors');
+      const isDev = process.env.NODE_ENV !== 'production';
+      const normalized = normalizeError(err, isDev);
+      return res.status(normalized.status || 500).json(toErrorResponseObject(normalized, isDev));
     }
   };
 }

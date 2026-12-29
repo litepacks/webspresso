@@ -10,7 +10,7 @@
 
 const https = require('https');
 const crypto = require('crypto');
-const { makeHttpRequest } = require('./gcp');
+const { makeHttpRequest, sanitizeErrorBody } = require('./gcp');
 
 /**
  * Derives HMAC-SHA256 hash
@@ -168,25 +168,49 @@ class AwsSecretProvider {
       return null;
     }
 
-    // 1. Duck-typed AWS SDK client support
+    // 1. Official AWS SDK v3 client or duck-typed client support
     if (this.client && typeof this.client.send === 'function') {
       try {
-        if (this.service === 'ssm') {
-          const res = await this.client.send({
-            Name: secretName,
-            WithDecryption: true,
-          });
-          return res?.Parameter?.Value ?? null;
-        } else {
-          const res = await this.client.send({
-            SecretId: secretName,
-          });
-          if (res?.SecretString) return res.SecretString;
-          if (res?.SecretBinary) {
-            return Buffer.from(res.SecretBinary).toString('utf8');
+        const input = this.service === 'ssm'
+          ? { Name: secretName, WithDecryption: true }
+          : { SecretId: secretName };
+
+        let command = input;
+        if (typeof this.options.createCommand === 'function') {
+          command = this.options.createCommand(input);
+        } else if (typeof this.options.Command === 'function') {
+          command = new this.options.Command(input);
+        } else if (this.client.config && this.client.middlewareStack) {
+          // Real AWS SDK v3 client detected: instantiate the corresponding SDK v3 Command
+          const pkgName = this.service === 'ssm'
+            ? '@aws-sdk/client-ssm'
+            : '@aws-sdk/client-secrets-manager';
+          const cmdName = this.service === 'ssm'
+            ? 'GetParameterCommand'
+            : 'GetSecretValueCommand';
+          let CommandCtor = null;
+          try {
+            CommandCtor = require(pkgName)[cmdName];
+          } catch (_) {
+            CommandCtor = null;
           }
-          return null;
+          if (typeof CommandCtor !== 'function') {
+            throw new Error(
+              `[AwsSecretProvider] AWS SDK v3 client requires ${cmdName} from "${pkgName}" (or pass options.Command / options.createCommand).`
+            );
+          }
+          command = new CommandCtor(input);
         }
+
+        const res = await this.client.send(command);
+        if (this.service === 'ssm') {
+          return res?.Parameter?.Value ?? null;
+        }
+        if (res?.SecretString) return res.SecretString;
+        if (res?.SecretBinary) {
+          return Buffer.from(res.SecretBinary).toString('utf8');
+        }
+        return null;
       } catch (err) {
         if (
           err.name === 'ResourceNotFoundException' ||
@@ -252,11 +276,11 @@ class AwsSecretProvider {
       if (type.includes('ResourceNotFoundException') || type.includes('ParameterNotFound')) {
         return null;
       }
-      throw new Error(`[AwsSecretProvider] AWS ${this.service} error for "${secretName}": HTTP ${res.statusCode} ${res.data}`);
+      throw new Error(`[AwsSecretProvider] AWS ${this.service} error for "${secretName}": HTTP ${res.statusCode} ${sanitizeErrorBody(res.data)}`);
     }
 
     if (res.statusCode !== 200) {
-      throw new Error(`[AwsSecretProvider] AWS ${this.service} request failed: HTTP ${res.statusCode} ${res.data}`);
+      throw new Error(`[AwsSecretProvider] AWS ${this.service} request failed: HTTP ${res.statusCode} ${sanitizeErrorBody(res.data)}`);
     }
 
     if (this.service === 'ssm') {

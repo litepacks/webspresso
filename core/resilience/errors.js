@@ -23,7 +23,7 @@ class CircuitBreakerOpenError extends ServiceUnavailableError {
     const message = `Circuit breaker '${breakerName}' is OPEN and failing fast`;
     super(message, {
       code: 'CIRCUIT_BREAKER_OPEN',
-      expose: true,
+      expose: false,
       ...options,
     });
 
@@ -48,7 +48,7 @@ class CircuitBreakerTimeoutError extends GatewayTimeoutError {
     const message = `Execution in circuit breaker '${breakerName}' timed out after ${timeoutMs}ms`;
     super(message, {
       code: 'CIRCUIT_BREAKER_TIMEOUT',
-      expose: true,
+      expose: false,
       ...options,
     });
 

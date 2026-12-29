@@ -39,6 +39,34 @@ function getStatusTitle(status) {
 }
 
 /**
+ * Validate and clamp a candidate HTTP error status code to the valid 400..599 integer range.
+ * Non-HTTP or malformed values (< 400, > 599, NaN, non-integer, non-number) clamp to 500.
+ * @param {unknown} status
+ * @param {unknown} [statusCode]
+ * @returns {{ status: number, clamped: boolean }}
+ */
+function resolveHttpErrorStatus(status, statusCode) {
+  const candidate = status !== undefined ? status : statusCode;
+  if (candidate === undefined) {
+    return { status: 500, clamped: false };
+  }
+  if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate >= 400 && candidate <= 599) {
+    return { status: candidate, clamped: false };
+  }
+  if (
+    status !== undefined &&
+    typeof status !== 'number' &&
+    typeof statusCode === 'number' &&
+    Number.isInteger(statusCode) &&
+    statusCode >= 400 &&
+    statusCode <= 599
+  ) {
+    return { status: statusCode, clamped: false };
+  }
+  return { status: 500, clamped: true };
+}
+
+/**
  * Normalize any thrown value (Error, string, object, null) into a standardized HttpError or WebspressoError
  * @param {unknown} err - The raw thrown error
  * @param {boolean} [isDev=false] - Whether in development environment
@@ -54,17 +82,41 @@ function normalizeError(err, isDev = false) {
 
   // If already a WebspressoError / HttpError
   if (err instanceof WebspressoError) {
+    if (err.status !== undefined) {
+      const { clamped } = resolveHttpErrorStatus(err.status);
+      if (clamped) {
+        const clampedErr = new HttpError(
+          500,
+          isDev ? (err.message || getStatusTitle(500)) : getStatusTitle(500),
+          {
+            code: err.code || 'INTERNAL_SERVER_ERROR',
+            details: err.details,
+            cause: err,
+            headers: err.headers,
+            expose: false,
+          }
+        );
+        if (err.stack) clampedErr.stack = err.stack;
+        if (err.route) clampedErr.route = err.route;
+        if (err.method) clampedErr.method = err.method;
+        if (err.source) clampedErr.source = err.source;
+        if (err.module) clampedErr.module = err.module;
+        if (err.phase) clampedErr.phase = err.phase;
+        if (err.requestId) clampedErr.requestId = err.requestId;
+        return clampedErr;
+      }
+    }
     return err;
   }
 
   // If standard JavaScript Error (TypeError, RangeError, standard Error)
   if (err instanceof Error) {
-    const status = typeof err.status === 'number'
-      ? err.status
-      : (typeof err.statusCode === 'number' ? err.statusCode : 500);
+    const { status, clamped } = resolveHttpErrorStatus(err.status, err.statusCode);
 
     const isClientError = status < 500;
-    const expose = typeof err.expose === 'boolean' ? err.expose : isClientError;
+    const expose = clamped
+      ? false
+      : (typeof err.expose === 'boolean' ? err.expose : isClientError);
 
     // Body parser / payload limit error mapping (HTTP 413)
     if (status === 413 || err.type === 'entity.too.large' || err.type === 'parameters.too.many') {
@@ -159,12 +211,12 @@ function normalizeError(err, isDev = false) {
 
   // If plain object thrown (e.g. { message: 'Failed', status: 400 })
   if (typeof err === 'object') {
-    const status = typeof err.status === 'number'
-      ? err.status
-      : (typeof err.statusCode === 'number' ? err.statusCode : 500);
+    const { status, clamped } = resolveHttpErrorStatus(err.status, err.statusCode);
 
     const isClientError = status < 500;
-    const expose = typeof err.expose === 'boolean' ? err.expose : isClientError;
+    const expose = clamped
+      ? false
+      : (typeof err.expose === 'boolean' ? err.expose : isClientError);
 
     if (status === 413 || err.type === 'entity.too.large' || err.type === 'parameters.too.many') {
       const code = err.code || (err.type === 'parameters.too.many' ? 'PARAMETERS_TOO_MANY' : 'PAYLOAD_TOO_LARGE');
@@ -193,7 +245,7 @@ function normalizeError(err, isDev = false) {
 
     const msg = typeof err.message === 'string' ? err.message : getStatusTitle(status);
 
-    const httpErr = new HttpError(status, (status < 500 || isDev) ? msg : getStatusTitle(status), {
+    const httpErr = new HttpError(status, (expose || isDev) ? msg : getStatusTitle(status), {
       code: err.code,
       details: err.details,
       headers: err.headers,
@@ -220,13 +272,15 @@ function normalizeError(err, isDev = false) {
  * @returns {Record<string, unknown>}
  */
 function toErrorResponseObject(error, isDev = false) {
-  const status = typeof error.status === 'number' ? error.status : 500;
+  const { status, clamped } = resolveHttpErrorStatus(error.status, error.statusCode);
   const errorTitle = error.name === 'ValidationError'
     ? 'Validation Error'
     : getStatusTitle(status);
 
   let shouldExpose;
-  if (typeof error.expose === 'boolean') {
+  if (clamped) {
+    shouldExpose = isDev;
+  } else if (typeof error.expose === 'boolean') {
     shouldExpose = error.expose || isDev;
   } else {
     shouldExpose = isDev || status < 500;

@@ -102,11 +102,16 @@ class BaseRepository {
     );
     await this.events.dispatch(this._eventName('beforeUpdate'), beforeCtx);
 
-    const merged = { ...existing, ...beforeCtx.payload.data, id };
-    this._store.setAt(idx, merged);
+    const currentIdx = this._store.findIndex(id);
+    if (currentIdx === -1) {
+      throw new Error(`Record not found: ${id}`);
+    }
+    const current = this._store.getAt(currentIdx);
+    const merged = { ...current, ...beforeCtx.payload.data, id };
+    this._store.setAt(currentIdx, merged);
 
     const afterCtx = this.events.buildContext(
-      { record: merged, previous: existing },
+      { record: merged, previous: current },
       { source: this.source },
     );
     await this.events.publish(this._eventName('afterUpdate'), afterCtx);
@@ -130,7 +135,11 @@ class BaseRepository {
     );
     await this.events.dispatch(this._eventName('beforeDelete'), beforeCtx);
 
-    const removed = this._store.deleteAt(idx);
+    const currentIdx = this._store.findIndex(id);
+    if (currentIdx === -1) {
+      throw new Error(`Record not found: ${id}`);
+    }
+    const removed = this._store.deleteAt(currentIdx);
 
     const afterCtx = this.events.buildContext(
       { id, record: removed },

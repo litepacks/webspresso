@@ -44,7 +44,9 @@ class MemoryRateLimitStore {
 
     let timestamps = this.hits.get(key);
     if (!timestamps || timestamps.length === 0) {
-      if (!this.hits.has(key) && this.hits.size >= this.maxKeys) {
+      if (this.hits.has(key)) {
+        this.hits.delete(key);
+      } else if (this.hits.size >= this.maxKeys) {
         const oldestKey = this.hits.keys().next().value;
         if (oldestKey !== undefined) this.hits.delete(oldestKey);
       }
@@ -64,6 +66,8 @@ class MemoryRateLimitStore {
       }
       if (validIndex >= len) {
         timestamps = [now];
+        // Refresh key recency for true LRU eviction order
+        this.hits.delete(key);
         this.hits.set(key, timestamps);
         return {
           totalHits: 1,
@@ -71,12 +75,15 @@ class MemoryRateLimitStore {
         };
       }
       timestamps = timestamps.slice(validIndex);
-      this.hits.set(key, timestamps);
     }
 
     if (timestamps.length < this.maxHitsPerKey) {
       timestamps.push(now);
     }
+
+    // Refresh key recency in Map insertion order (true LRU)
+    this.hits.delete(key);
+    this.hits.set(key, timestamps);
 
     const oldest = timestamps[0];
     const resetTime = new Date(oldest + windowMs);

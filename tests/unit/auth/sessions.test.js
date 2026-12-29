@@ -57,19 +57,23 @@ describe('Active Devices & Session Management (core/auth/sessions)', () => {
     it('getClientIp extracts IP correctly from various headers and fallbacks', () => {
       expect(getClientIp(null)).toBe('127.0.0.1');
 
-      // Direct x-forwarded-for single IP
-      expect(getClientIp({ headers: { 'x-forwarded-for': '203.0.113.195' } })).toBe('203.0.113.195');
+      const trustedOpts = { trustProxy: true };
+
+      // Direct x-forwarded-for single IP (when trustProxy is explicitly enabled)
+      expect(getClientIp({ headers: { 'x-forwarded-for': '203.0.113.195' } }, '127.0.0.1', trustedOpts))
+        .toBe('203.0.113.195');
 
       // Comma-separated x-forwarded-for
-      expect(getClientIp({ headers: { 'x-forwarded-for': '203.0.113.195, 70.41.3.18, 150.172.238.178' } }))
+      expect(getClientIp({ headers: { 'x-forwarded-for': '203.0.113.195, 70.41.3.18, 150.172.238.178' } }, '127.0.0.1', trustedOpts))
         .toBe('203.0.113.195');
 
       // Array format x-forwarded-for
-      expect(getClientIp({ headers: { 'x-forwarded-for': ['198.51.100.1', '192.168.1.1'] } }))
+      expect(getClientIp({ headers: { 'x-forwarded-for': ['198.51.100.1', '192.168.1.1'] } }, '127.0.0.1', trustedOpts))
         .toBe('198.51.100.1');
 
       // x-real-ip
-      expect(getClientIp({ headers: { 'x-real-ip': '198.51.100.42' } })).toBe('198.51.100.42');
+      expect(getClientIp({ headers: { 'x-real-ip': '198.51.100.42' } }, '127.0.0.1', trustedOpts))
+        .toBe('198.51.100.42');
 
       // req.ip
       expect(getClientIp({ ip: '10.0.0.5' })).toBe('10.0.0.5');
@@ -474,9 +478,11 @@ describe('Active Devices & Session Management (core/auth/sessions)', () => {
     });
 
     it('login tracks session and req.auth provides sessions list and revocation', async () => {
+      const trustProxyApp = { get: (k) => (k === 'trust proxy' ? true : undefined) };
       const mockReq = {
         sessionID: 'user-session-1',
         session: { userId: null },
+        app: trustProxyApp,
         headers: {
           'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/128.0 Safari/537.36',
           'x-forwarded-for': '198.51.100.77',

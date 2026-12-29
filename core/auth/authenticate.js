@@ -54,7 +54,16 @@ async function authenticateRequest(req, res, authManager) {
 
     if (!isSessionValid) {
       delete req.session.userId;
-      if (typeof req.session.destroy === 'function') {
+      delete req.session.loggedInAt;
+      delete req.session.twoFactorVerified;
+      delete req.session.twoFactorPending;
+      delete req.session.twoFactorUserId;
+      // Preserve isolated admin panel session if present
+      if (req.session.adminUser) {
+        if (typeof req.session.save === 'function') {
+          req.session.save(() => {});
+        }
+      } else if (typeof req.session.destroy === 'function') {
         req.session.destroy(() => {});
       }
     } else {
@@ -67,6 +76,10 @@ async function authenticateRequest(req, res, authManager) {
         return req.user;
       } else {
         delete req.session.userId;
+        delete req.session.loggedInAt;
+        delete req.session.twoFactorVerified;
+        delete req.session.twoFactorPending;
+        delete req.session.twoFactorUserId;
       }
     }
   }
@@ -75,11 +88,36 @@ async function authenticateRequest(req, res, authManager) {
   if (!req.user && authManager.rememberTokens && typeof authManager.verifyRememberToken === 'function') {
     const user = await authManager.verifyRememberToken(req, res);
     if (user) {
-      req.user = user;
+      // Regenerate session BEFORE attaching req.user to prevent session fixation
+      if (req.session && typeof req.session.regenerate === 'function') {
+        const preservedAdminUser = req.session.adminUser;
+        try {
+          await new Promise((resolve, reject) => {
+            req.session.regenerate((err) => {
+              if (err) {
+                reject(err);
+              } else {
+                if (preservedAdminUser !== undefined) {
+                  req.session.adminUser = preservedAdminUser;
+                }
+                resolve();
+              }
+            });
+          });
+        } catch (_) {
+          // Fail closed if session regeneration fails
+          return null;
+        }
+      }
+
       if (req.session) {
+        delete req.session.twoFactorVerified;
+        delete req.session.twoFactorPending;
+        delete req.session.twoFactorUserId;
         req.session.userId = user.id;
         req.session.loggedInAt = Date.now();
       }
+      req.user = user;
       if (req.sessionID && authManager.sessionManager) {
         authManager.trackSession(req.sessionID, user.id, req).catch(() => {});
       }

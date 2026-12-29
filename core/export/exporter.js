@@ -68,6 +68,20 @@ function urlToFilePath(urlPath, outDir, cleanUrls = true) {
 }
 
 /**
+ * Escapes XML special characters for safe inclusion in sitemap.xml
+ * @param {string} str
+ * @returns {string}
+ */
+function escapeXml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+/**
  * Generates sitemap.xml content for prerendered routes
  * @param {Array<string>} urls
  * @param {string} baseUrl
@@ -78,7 +92,7 @@ function generateSitemapXml(urls, baseUrl) {
   const items = urls
     .filter((u) => u !== '/404')
     .map((url) => {
-      const loc = `${base}${url === '/' ? '/' : url}`;
+      const loc = escapeXml(`${base}${url === '/' ? '/' : url}`);
       return `  <url>\n    <loc>${loc}</loc>\n    <changefreq>daily</changefreq>\n  </url>`;
     });
 
@@ -118,6 +132,9 @@ async function exportStaticSite(options = {}) {
   const sitemap = options.sitemap || Boolean(options.baseUrl);
   const baseUrl = options.baseUrl || 'https://example.com';
   const concurrency = Math.max(1, parseInt(options.concurrency, 10) || 5);
+  const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+    ? options.timeoutMs
+    : 30000;
   const silent = options.silent === true;
   const extraRoutes = options.extraRoutes || [];
 
@@ -132,31 +149,14 @@ async function exportStaticSite(options = {}) {
   }
   fs.mkdirSync(outDir, { recursive: true });
 
-  // 2. Discover routes
-  const discoveredRoutes = await discoverExportRoutes({
-    pagesDir,
-    db: options.db,
-    extraRoutes,
-  });
-
-  if (discoveredRoutes.length === 0) {
-    log('⚠️  No static renderable page routes discovered.');
-    return {
-      total: 0,
-      rendered: 0,
-      skipped: 0,
-      errors: [],
-      outDir,
-      durationMs: Date.now() - startTime,
-    };
-  }
-
-  log(`📄 Discovered ${discoveredRoutes.length} route(s) to prerender.`);
-
-  // 3. Resolve or initialize Express Application
-  let appInstance = options.app;
+  // 2. Resolve or initialize Express Application BEFORE route discovery so created.db is available
+  let appInstance = options.app || null;
+  let createdApp = false;
   let serverInstance = null;
   let appClose = null;
+  let resolvedDb = options.db ||
+    (appInstance && (appInstance.db || (typeof appInstance.get === 'function' ? appInstance.get('db') : null))) ||
+    null;
 
   if (!appInstance) {
     const createAppFn = options.createApp || require('../../src/server').createApp;
@@ -169,30 +169,72 @@ async function exportStaticSite(options = {}) {
       },
       options.serverConfig || {}
     );
-    const created = createAppFn(config);
-    appInstance = created.app || created;
-    if (created.db && !options.db) {
-      options.db = created.db;
+    const created = await createAppFn(config);
+    createdApp = true;
+    appInstance = (created && created.app) || created;
+
+    if (created && typeof created.close === 'function') {
+      appClose = () => created.close('static_export_complete');
+    } else if (appInstance && typeof appInstance.close === 'function') {
+      appClose = () => appInstance.close('static_export_complete');
+    } else if (appInstance && appInstance.shutdownManager && typeof appInstance.shutdownManager.close === 'function') {
+      appClose = () => appInstance.shutdownManager.close('static_export_complete');
+    }
+
+    if (!resolvedDb) {
+      resolvedDb = (created && created.db) ||
+        (appInstance && appInstance.db) ||
+        (appInstance && typeof appInstance.get === 'function' ? appInstance.get('db') : null) ||
+        null;
     }
   }
 
-  // 4. Start ephemeral HTTP listener
-  serverInstance = http.createServer(appInstance);
-  await new Promise((resolve, reject) => {
-    serverInstance.listen(0, '127.0.0.1', (err) => {
-      if (err) return reject(err);
-      resolve();
-    });
-  });
-
-  const { port } = serverInstance.address();
-  const hostUrl = `http://127.0.0.1:${port}`;
-
+  let discoveredRoutes = [];
   const renderedUrls = [];
   const errors = [];
   let renderedCount = 0;
 
   try {
+    // 3. Discover routes using resolved DB (available even when created by createApp)
+    discoveredRoutes = await discoverExportRoutes({
+      pagesDir,
+      db: resolvedDb,
+      extraRoutes,
+    });
+
+    if (discoveredRoutes.length === 0) {
+      log('⚠️  No static renderable page routes discovered.');
+      return {
+        total: 0,
+        rendered: 0,
+        skipped: 0,
+        errors: [],
+        outDir,
+        durationMs: Date.now() - startTime,
+      };
+    }
+
+    log(`📄 Discovered ${discoveredRoutes.length} route(s) to prerender.`);
+
+    // 4. Start ephemeral HTTP listener
+    serverInstance = http.createServer(appInstance);
+    await new Promise((resolve, reject) => {
+      const onError = (err) => {
+        serverInstance.removeListener('listening', onListening);
+        reject(err);
+      };
+      const onListening = () => {
+        serverInstance.removeListener('error', onError);
+        resolve();
+      };
+      serverInstance.once('error', onError);
+      serverInstance.once('listening', onListening);
+      serverInstance.listen(0, '127.0.0.1');
+    });
+
+    const { port } = serverInstance.address();
+    const hostUrl = `http://127.0.0.1:${port}`;
+
     // 5. Render routes with concurrency pool
     const queue = [...discoveredRoutes];
     const worker = async () => {
@@ -200,16 +242,22 @@ async function exportStaticSite(options = {}) {
         const item = queue.shift();
         if (!item) break;
 
-        const targetUrl = `${hostUrl}${item.path}`;
-        const destFile = urlToFilePath(item.path, outDir, cleanUrls);
-
         try {
-          const res = await fetch(targetUrl, {
+          const targetUrl = `${hostUrl}${item.path}`;
+          const destFile = urlToFilePath(item.path, outDir, cleanUrls);
+
+          const fetchOptions = {
+            redirect: 'manual',
             headers: {
               'User-Agent': 'Webspresso-Static-Exporter',
               'Accept': 'text/html,application/xhtml+xml,application/xml,application/json,*/*',
             },
-          });
+          };
+          if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            fetchOptions.signal = AbortSignal.timeout(timeoutMs);
+          }
+
+          const res = await fetch(targetUrl, fetchOptions);
 
           if (res.status >= 400 && !item.isNotFound && item.path !== '/404') {
             const errBody = await res.text();
@@ -251,10 +299,21 @@ async function exportStaticSite(options = {}) {
       log(`  ✓ Generated: sitemap.xml (${renderedUrls.length} URLs)`);
     }
   } finally {
-    // Graceful close of ephemeral server
-    await new Promise((resolve) => {
-      serverInstance.close(resolve);
-    });
+    // Graceful close of ephemeral HTTP server
+    if (serverInstance && serverInstance.listening) {
+      await new Promise((resolve) => {
+        serverInstance.close(resolve);
+        if (typeof serverInstance.closeIdleConnections === 'function') {
+          serverInstance.closeIdleConnections();
+        }
+      });
+    }
+    // Tear down app resources (DB, caches, monitors, plugins) when created by exporter
+    if (createdApp && typeof appClose === 'function') {
+      try {
+        await appClose();
+      } catch (_) {}
+    }
   }
 
   const durationMs = Date.now() - startTime;
@@ -272,6 +331,7 @@ async function exportStaticSite(options = {}) {
 
 module.exports = {
   copyDirRecursive,
+  escapeXml,
   urlToFilePath,
   generateSitemapXml,
   exportStaticSite,

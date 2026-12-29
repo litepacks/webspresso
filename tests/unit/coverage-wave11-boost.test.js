@@ -191,9 +191,9 @@ describe('Coverage Boost: HonoHttpAdapter, RateLimit Utils/Redis & FeatureFlags'
 
     expect(extractClientIp(null)).toBe('127.0.0.1');
     expect(extractClientIp({ ip: '10.1.1.1' })).toBe('10.1.1.1');
-    expect(extractClientIp({ headers: { 'cf-connecting-ip': '1.1.1.1' } }, { trustProxy: true })).toBe('1.1.1.1');
-    expect(extractClientIp({ headers: { 'fastly-client-ip': '2.2.2.2' } }, { trustProxy: true })).toBe('2.2.2.2');
-    expect(extractClientIp({ headers: { 'true-client-ip': '3.3.3.3' } }, { trustProxy: true })).toBe('3.3.3.3');
+    expect(extractClientIp({ headers: { 'cf-connecting-ip': '1.1.1.1' } }, { trustProxy: true, trustedCdnHeader: 'cf-connecting-ip' })).toBe('1.1.1.1');
+    expect(extractClientIp({ headers: { 'fastly-client-ip': '2.2.2.2' } }, { trustProxy: true, trustedCdnHeader: 'fastly-client-ip' })).toBe('2.2.2.2');
+    expect(extractClientIp({ headers: { 'true-client-ip': '3.3.3.3' } }, { trustProxy: true, trustedCdnHeader: 'true-client-ip' })).toBe('3.3.3.3');
     expect(extractClientIp({ headers: { 'x-forwarded-for': '4.4.4.4, 5.5.5.5' } }, { trustProxy: true })).toBe('4.4.4.4');
     expect(extractClientIp({ headers: { 'x-real-ip': '6.6.6.6' } }, { trustProxy: true })).toBe('6.6.6.6');
     expect(extractClientIp({ headers: { 'x-real-ip': '6.6.6.6' }, socket: { remoteAddress: '::ffff:192.168.1.5' } }, { trustProxy: false })).toBe('192.168.1.5');
@@ -218,9 +218,9 @@ describe('Coverage Boost: HonoHttpAdapter, RateLimit Utils/Redis & FeatureFlags'
     const multiStore = new RedisRateLimitStore({ client: { multi: () => multiChain } });
     expect((await multiStore.increment('k2', 60000)).totalHits).toBe(4);
 
-    // Path 3: sendCommand
+    // Path 3: sendCommand (atomic MULTI/EXEC)
     const cmdStore = new RedisRateLimitStore({
-      client: { sendCommand: vi.fn(async (args) => (args[0] === 'ZCARD' ? 2 : 1)) },
+      client: { sendCommand: vi.fn(async (args) => (args[0] === 'EXEC' ? [0, 1, 2, 1] : 'QUEUED')) },
     });
     expect((await cmdStore.increment('k3', 60000)).totalHits).toBe(2);
 

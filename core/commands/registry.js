@@ -52,19 +52,23 @@ function createCommandRegistry(options = {}) {
   const commands = new Map();
 
   function register(cmdDef) {
-    if (!cmdDef || typeof cmdDef !== 'object') {
+    if (!cmdDef || typeof cmdDef !== 'object' || Array.isArray(cmdDef)) {
       throw new TypeError('Invalid command definition object');
     }
-    const def = typeof cmdDef.handle === 'function' && defIsNormalized(cmdDef)
-      ? cmdDef
-      : defineCommand(cmdDef);
+    if (typeof cmdDef.name !== 'string' || !cmdDef.name.trim()) {
+      throw new TypeError('Command definition must specify a non-empty string "name"');
+    }
+    const handleFn = cmdDef.handle || cmdDef.run;
+    if (typeof handleFn !== 'function') {
+      throw new TypeError(`Command "${cmdDef.name.trim()}" must provide an executable "handle" function`);
+    }
+    if (cmdDef.options !== undefined && !Array.isArray(cmdDef.options)) {
+      throw new TypeError(`Command "${cmdDef.name.trim()}" options must be an array`);
+    }
 
+    const def = defineCommand(cmdDef);
     commands.set(def.name, def);
     return def;
-  }
-
-  function defIsNormalized(obj) {
-    return typeof obj.name === 'string' && typeof obj.handle === 'function' && Array.isArray(obj.options);
   }
 
   function load() {

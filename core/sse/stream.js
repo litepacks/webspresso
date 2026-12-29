@@ -72,7 +72,10 @@ class ServerSentEventsStream extends EventEmitter {
     this.isOpen = true;
     this.isClosed = false;
     this._heartbeatTimer = null;
+    this._signal = options.signal || (req && req.signal) || null;
     this._cleanupBound = this._handleClose.bind(this);
+    this._onReqCloseBound = this._handleReqClose.bind(this);
+    this._onAbortBound = this._handleAbort.bind(this);
 
     this._init();
   }
@@ -82,6 +85,12 @@ class ServerSentEventsStream extends EventEmitter {
    * @private
    */
   _init() {
+    if (this._signal && this._signal.aborted) {
+      this.isOpen = false;
+      this.isClosed = true;
+      return;
+    }
+
     // 1. Opt out of HTTP compression (zlib buffering breaks streaming)
     if (typeof this.res.compress === 'function') {
       this.res.compress(false);
@@ -136,11 +145,14 @@ class ServerSentEventsStream extends EventEmitter {
     if (heartbeatMs > 0) {
       const commentText = this.options.heartbeatComment || 'ping';
       this._heartbeatTimer = setInterval(() => {
-        if (!this.isOpen || this.isClosed) {
+        if (!this.isOpen || this.isClosed || this.res.destroyed || this.res.writableEnded) {
           this._stopHeartbeat();
+          if (!this.isClosed) {
+            this._handleClose();
+          }
           return;
         }
-        this.comment(commentText);
+        this.heartbeat(commentText);
       }, heartbeatMs);
 
       if (typeof this._heartbeatTimer.unref === 'function') {
@@ -148,14 +160,25 @@ class ServerSentEventsStream extends EventEmitter {
       }
     }
 
-    // 6. Listen for connection close from either client or server
-    if (this.req) {
-      this.req.on('close', this._cleanupBound);
+    // 6. Wire AbortSignal cancellation if provided
+    if (this._signal && typeof this._signal.addEventListener === 'function') {
+      this._signal.addEventListener('abort', this._onAbortBound, { once: true });
+    }
+
+    // 7. Listen for connection close from client or server.
+    // On Node 16+, IncomingMessage emits 'close' as soon as the request body finishes reading
+    // (req.complete === true), which would prematurely close POST SSE streams.
+    if (this.req && typeof this.req.on === 'function') {
+      if (this.req.complete !== true) {
+        this.req.on('close', this._onReqCloseBound);
+      }
       this.req.on('aborted', this._cleanupBound);
     }
-    this.res.on('close', this._cleanupBound);
-    this.res.on('finish', this._cleanupBound);
-    this.res.on('error', this._cleanupBound);
+    if (this.res && typeof this.res.on === 'function') {
+      this.res.on('close', this._cleanupBound);
+      this.res.on('finish', this._cleanupBound);
+      this.res.on('error', this._cleanupBound);
+    }
   }
 
   /**
@@ -170,6 +193,25 @@ class ServerSentEventsStream extends EventEmitter {
   }
 
   /**
+   * Handle IncomingMessage close event safely (ignoring normal body-complete close on Node 16+).
+   * @private
+   */
+  _handleReqClose() {
+    if (this.req && this.req.complete === true) {
+      return;
+    }
+    this._handleClose();
+  }
+
+  /**
+   * Handle AbortSignal cancellation.
+   * @private
+   */
+  _handleAbort() {
+    this.close();
+  }
+
+  /**
    * Handle socket/connection termination.
    * @private
    */
@@ -180,13 +222,18 @@ class ServerSentEventsStream extends EventEmitter {
 
     this._stopHeartbeat();
 
-    if (this.req) {
-      this.req.removeListener('close', this._cleanupBound);
+    if (this._signal && typeof this._signal.removeEventListener === 'function') {
+      this._signal.removeEventListener('abort', this._onAbortBound);
+    }
+    if (this.req && typeof this.req.removeListener === 'function') {
+      this.req.removeListener('close', this._onReqCloseBound);
       this.req.removeListener('aborted', this._cleanupBound);
     }
-    this.res.removeListener('close', this._cleanupBound);
-    this.res.removeListener('finish', this._cleanupBound);
-    this.res.removeListener('error', this._cleanupBound);
+    if (this.res && typeof this.res.removeListener === 'function') {
+      this.res.removeListener('close', this._cleanupBound);
+      this.res.removeListener('finish', this._cleanupBound);
+      this.res.removeListener('error', this._cleanupBound);
+    }
 
     this.emit('close');
   }
@@ -262,15 +309,21 @@ class ServerSentEventsStream extends EventEmitter {
             resolve(false);
           };
           const cleanup = () => {
-            if (this.res) {
+            if (this.res && typeof this.res.removeListener === 'function') {
               this.res.removeListener('drain', onDrain);
               this.res.removeListener('close', onClose);
+              this.res.removeListener('finish', onClose);
               this.res.removeListener('error', onClose);
             }
+            this.removeListener('close', onClose);
           };
-          this.res.once('drain', onDrain);
-          this.res.once('close', onClose);
-          this.res.once('error', onClose);
+          if (typeof this.res.once === 'function') {
+            this.res.once('drain', onDrain);
+            this.res.once('close', onClose);
+            this.res.once('finish', onClose);
+            this.res.once('error', onClose);
+          }
+          this.once('close', onClose);
         } else {
           resolve(true);
         }
@@ -311,6 +364,9 @@ class ServerSentEventsStream extends EventEmitter {
    * @returns {boolean}
    */
   heartbeat(comment = 'ping') {
+    if (this.res && this.res.writableNeedDrain) {
+      return false;
+    }
     return this.comment(comment);
   }
 

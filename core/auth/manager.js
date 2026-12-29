@@ -283,13 +283,20 @@ class AuthManager extends EventEmitter {
       if (isRedisStore) {
         const { createRedisSessionStore } = require('./redis-session');
         const redisUrl = process.env.REDIS_URL || config.redisUrl || config.redis?.url;
-        config.store = createRedisSessionStore({
+        const store = createRedisSessionStore({
           url: redisUrl,
           client: config.redisClient || config.redis?.client,
           prefix: config.redisPrefix || 'sess:',
           ttl: config.ttl,
         });
+        config.store = store;
+        this.config.session.store = store;
       }
+    }
+
+    // Wire session store into sessionManager so revocations destroy physical sessions
+    if (config.store && this.sessionManager && !this.sessionManager.sessionStore) {
+      this.sessionManager.sessionStore = config.store;
     }
 
     const mergedCookie = {
@@ -388,41 +395,17 @@ class AuthManager extends EventEmitter {
         if (!user || !user.id) {
           throw new AuthenticationError('Invalid user object', 'INVALID_USER');
         }
-        
-        // Set session if active
-        if (req.session) {
-          req.session.userId = user.id;
-          req.session.loggedInAt = Date.now();
-        }
-        
-        // Set req.user
-        req.user = user;
 
-        // Handle remember me
-        if (options.remember && self.rememberTokens && self.config.rememberMe.enabled) {
-          await self.createRememberToken(user.id, res);
-        }
-        
-        // Regenerate session ID for security if supported (preserving isolated adminUser session)
+        // Regenerate session ID BEFORE setting req.user or remember-me cookie (prevents session fixation)
         if (req.session && typeof req.session.regenerate === 'function') {
           const preservedAdminUser = req.session.adminUser;
-          return new Promise((resolve, reject) => {
-            req.session.regenerate(async (err) => {
+          await new Promise((resolve, reject) => {
+            req.session.regenerate((err) => {
               if (err) {
                 reject(new AuthenticationError('Session regeneration failed', 'SESSION_ERROR'));
               } else {
-                // Restore userId and any isolated adminUser after regenerate
-                req.session.userId = user.id;
-                req.session.loggedInAt = Date.now();
                 if (preservedAdminUser !== undefined) {
                   req.session.adminUser = preservedAdminUser;
-                }
-                if (req.sessionID && self.sessionManager) {
-                  try {
-                    await self.sessionManager.track(req.sessionID, user.id, req);
-                  } catch (e) {
-                    // Non-blocking
-                  }
                 }
                 resolve();
               }
@@ -430,7 +413,24 @@ class AuthManager extends EventEmitter {
           });
         }
 
-        // Track active session if sessionManager is active and not regenerated
+        // Clear any stale 2FA verification state on login/regeneration
+        this.clear2Fa();
+
+        // Set session if active
+        if (req.session) {
+          req.session.userId = user.id;
+          req.session.loggedInAt = Date.now();
+        }
+
+        // Set req.user
+        req.user = user;
+
+        // Handle remember me after session regeneration succeeds
+        if (options.remember && self.rememberTokens && self.config.rememberMe.enabled) {
+          await self.createRememberToken(user.id, res);
+        }
+
+        // Track active session if sessionManager is active
         if (req.sessionID && self.sessionManager) {
           try {
             await self.sessionManager.track(req.sessionID, user.id, req);
@@ -1284,6 +1284,12 @@ class AuthManager extends EventEmitter {
     }
 
     const revocationStore = options.refreshRevocationStore || this.jwt?.refreshRevocationStore || this.config?.jwt?.refreshRevocationStore || null;
+    if (!revocationStore && process.env.NODE_ENV === 'production' && !this._warnedMemoryRefreshStore) {
+      this._warnedMemoryRefreshStore = true;
+      console.warn(
+        '[Webspresso Security Warning] Using in-memory JWT refresh token revocation store in production. Configure jwt.refreshRevocationStore (e.g. Redis) for multi-instance deployments.'
+      );
+    }
     if (!this._revokedRefreshJtis) {
       this._revokedRefreshJtis = new Map();
     }
@@ -1293,7 +1299,9 @@ class AuthManager extends EventEmitter {
       ? payload.exp * 1000
       : now + 30 * 24 * 60 * 60 * 1000;
 
-    // Claim jti BEFORE awaiting findUserById to prevent TOCTOU concurrent replay
+    // Acquire in-flight lock and check revocation BEFORE awaiting findUserById (prevents TOCTOU replay),
+    // but only commit/burn the JTI AFTER findUserById succeeds so transient DB errors don't burn valid tokens.
+    let acquiredPending = false;
     if (payload.jti) {
       if (!this._pendingRefreshJtis) {
         this._pendingRefreshJtis = new Set();
@@ -1303,66 +1311,71 @@ class AuthManager extends EventEmitter {
       }
       if (rotate) {
         this._pendingRefreshJtis.add(payload.jti);
+        acquiredPending = true;
       }
-      try {
+    }
+
+    try {
+      if (payload.jti) {
         if (revocationStore && typeof revocationStore.has === 'function') {
-          if (rotate && typeof revocationStore.claim === 'function') {
+          const isRevoked = await revocationStore.has(payload.jti);
+          if (isRevoked) {
+            throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
+          }
+        } else if (this._revokedRefreshJtis.has(payload.jti)) {
+          const expMs = this._revokedRefreshJtis.get(payload.jti);
+          if (expMs > now) {
+            throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
+          }
+          this._revokedRefreshJtis.delete(payload.jti);
+        }
+      }
+
+      const user = await this.findUserById(payload.id);
+      if (!user) {
+        throw new AuthenticationError('User not found for refresh token', 'USER_NOT_FOUND');
+      }
+
+      const accessToken = this.generateUserToken(user, options.accessOptions);
+      const newRefreshToken = rotate ? this.generateRefreshToken(user, options.refreshOptions) : refreshToken;
+
+      // Commit JTI revocation only after user lookup and token generation succeed
+      if (payload.jti && rotate) {
+        if (revocationStore) {
+          if (typeof revocationStore.claim === 'function') {
             const claimed = await revocationStore.claim(payload.jti, expiresAtMs);
             if (!claimed) {
               throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
             }
-          } else {
-            const isRevoked = await revocationStore.has(payload.jti);
-            if (isRevoked) {
-              throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
-            }
-            if (rotate && typeof revocationStore.add === 'function') {
-              await revocationStore.add(payload.jti, expiresAtMs);
-            }
+          } else if (typeof revocationStore.add === 'function') {
+            await revocationStore.add(payload.jti, expiresAtMs);
           }
         } else {
-          if (this._revokedRefreshJtis.has(payload.jti)) {
-            const expMs = this._revokedRefreshJtis.get(payload.jti);
-            if (expMs > now) {
-              throw new AuthenticationError('Refresh token has already been used or revoked', 'REFRESH_TOKEN_REVOKED');
+          // Prune expired entries and enforce bounded cap (LRU eviction) to prevent unbounded memory growth
+          if (this._revokedRefreshJtis.size >= 5000) {
+            for (const [k, expMs] of this._revokedRefreshJtis.entries()) {
+              if (expMs <= now) this._revokedRefreshJtis.delete(k);
             }
-            this._revokedRefreshJtis.delete(payload.jti);
-          }
-          if (rotate) {
-            // Prune expired entries and enforce bounded cap (LRU eviction) to prevent unbounded memory growth
-            if (this._revokedRefreshJtis.size >= 5000) {
-              for (const [k, expMs] of this._revokedRefreshJtis.entries()) {
-                if (expMs <= now) this._revokedRefreshJtis.delete(k);
-              }
-              while (this._revokedRefreshJtis.size >= 5000) {
-                const oldestKey = this._revokedRefreshJtis.keys().next().value;
-                if (oldestKey === undefined) break;
-                this._revokedRefreshJtis.delete(oldestKey);
-              }
+            while (this._revokedRefreshJtis.size >= 5000) {
+              const oldestKey = this._revokedRefreshJtis.keys().next().value;
+              if (oldestKey === undefined) break;
+              this._revokedRefreshJtis.delete(oldestKey);
             }
-            this._revokedRefreshJtis.set(payload.jti, expiresAtMs);
           }
-        }
-      } finally {
-        if (rotate) {
-          this._pendingRefreshJtis.delete(payload.jti);
+          this._revokedRefreshJtis.set(payload.jti, expiresAtMs);
         }
       }
+
+      return {
+        accessToken,
+        refreshToken: newRefreshToken,
+        user,
+      };
+    } finally {
+      if (acquiredPending && payload.jti) {
+        this._pendingRefreshJtis.delete(payload.jti);
+      }
     }
-
-    const user = await this.findUserById(payload.id);
-    if (!user) {
-      throw new AuthenticationError('User not found for refresh token', 'USER_NOT_FOUND');
-    }
-
-    const accessToken = this.generateUserToken(user, options.accessOptions);
-    const newRefreshToken = rotate ? this.generateRefreshToken(user, options.refreshOptions) : refreshToken;
-
-    return {
-      accessToken,
-      refreshToken: newRefreshToken,
-      user,
-    };
   }
 
   /**

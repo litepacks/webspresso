@@ -5,6 +5,105 @@
 
 const { z } = require('zod');
 
+const ISO_DATE_SCHEMA = typeof z.iso?.date === 'function'
+  ? z.iso.date()
+  : z.string().date();
+
+let sanitizeHtmlLib = null;
+try {
+  sanitizeHtmlLib = require('sanitize-html');
+} catch {
+  sanitizeHtmlLib = null;
+}
+
+const ALLOWED_URL_PROTOCOLS = new Set(['http:', 'https:']);
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+/**
+ * Default HTML sanitizer for rich-text fields (prevents Stored XSS).
+ * @param {string} html
+ * @returns {string}
+ */
+function defaultSanitizeRichHtml(html) {
+  if (typeof html !== 'string' || !html) return '';
+  if (sanitizeHtmlLib) {
+    return sanitizeHtmlLib(html, {
+      allowedTags: sanitizeHtmlLib.defaults.allowedTags.concat(['img', 'h1', 'h2', 'span']),
+      allowedAttributes: {
+        ...sanitizeHtmlLib.defaults.allowedAttributes,
+        '*': ['class'],
+        a: ['href', 'name', 'target', 'rel'],
+        img: ['src', 'alt', 'title', 'width', 'height'],
+      },
+      allowedSchemes: ['http', 'https', 'mailto'],
+      allowedSchemesByTag: {
+        img: ['http', 'https'],
+      },
+      allowProtocolRelative: false,
+    });
+  }
+  // Safe fallback if sanitize-html is unavailable: strip tags
+  return html.replace(/<[^>]*>/g, '');
+}
+
+/**
+ * Validate URL or image path against safe protocol allowlist (http:, https:, or safe relative paths).
+ * Blocks javascript:, data:, vbscript:, file:, protocol-relative //, and control-character bypasses.
+ * @param {string} trimmed
+ * @param {'url'|'image'} fieldType
+ * @param {string} fieldName
+ */
+function assertSafeUrl(trimmed, fieldType, fieldName) {
+  if (CONTROL_CHAR_RE.test(trimmed)) {
+    throw new Error(`Field "${fieldName}" contains disallowed control characters`);
+  }
+
+  // Reject protocol-relative URLs (//evil.com or /\evil.com)
+  if (trimmed.startsWith('//') || trimmed.startsWith('/\\') || trimmed.startsWith('\\')) {
+    throw new Error(`Field "${fieldName}" must use http:, https:, or a safe relative path`);
+  }
+
+  // Allow safe relative paths (/path, ./path, ../path, #anchor, ?query)
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('./') ||
+    trimmed.startsWith('../') ||
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('?')
+  ) {
+    return;
+  }
+
+  // Check absolute URL with protocol allowlist
+  if (SCHEME_PREFIX_RE.test(trimmed)) {
+    let parsed;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error(`Field "${fieldName}" must be a valid URL`);
+    }
+    if (!ALLOWED_URL_PROTOCOLS.has(parsed.protocol)) {
+      throw new Error(`Field "${fieldName}" has disallowed URL protocol "${parsed.protocol}"`);
+    }
+    return;
+  }
+
+  // Bare relative path (no scheme colon)
+  if (fieldType === 'image') {
+    // Disallow colons before first slash to prevent malformed scheme tricks
+    const firstSlash = trimmed.indexOf('/');
+    const head = firstSlash === -1 ? trimmed : trimmed.slice(0, firstSlash);
+    if (head.includes(':')) {
+      throw new Error(`Field "${fieldName}" must use http:, https:, or a safe relative path`);
+    }
+    return;
+  }
+
+  // For 'url' fields, non-relative strings must be valid http(s) URLs
+  throw new Error(`Field "${fieldName}" must be a valid URL`);
+}
+
 /** @type {Set<string>} */
 const FIELD_TYPES = new Set([
   'text',
@@ -53,12 +152,21 @@ function normalizeFieldValue(value, field, options = {}) {
       if (typeof value !== 'string') {
         throw new Error(`Field "${field.name}" must be a string`);
       }
-      return options.sanitizeRichHtml ? options.sanitizeRichHtml(value) : value;
+      const sanitizer = typeof options.sanitizeRichHtml === 'function'
+        ? options.sanitizeRichHtml
+        : defaultSanitizeRichHtml;
+      return sanitizer(value);
     }
 
     case 'number': {
+      if (typeof value === 'string' && value.trim() === '') {
+        throw new Error(`Field "${field.name}" must be a number`);
+      }
+      if (typeof value !== 'number' && typeof value !== 'string') {
+        throw new Error(`Field "${field.name}" must be a number`);
+      }
       const num = typeof value === 'number' ? value : Number(value);
-      if (Number.isNaN(num)) {
+      if (!Number.isFinite(num)) {
         throw new Error(`Field "${field.name}" must be a number`);
       }
       return num;
@@ -79,13 +187,8 @@ function normalizeFieldValue(value, field, options = {}) {
       if (field.required && !trimmed) {
         throw new Error(`Field "${field.name}" is required`);
       }
-      if (trimmed && field.type === 'url') {
-        try {
-          // eslint-disable-next-line no-new
-          new URL(trimmed);
-        } catch {
-          throw new Error(`Field "${field.name}" must be a valid URL`);
-        }
+      if (trimmed) {
+        assertSafeUrl(trimmed, field.type, field.name);
       }
       return trimmed || null;
     }
@@ -94,7 +197,7 @@ function normalizeFieldValue(value, field, options = {}) {
       if (typeof value !== 'string') {
         throw new Error(`Field "${field.name}" must be a date string`);
       }
-      const parsed = z.string().date().safeParse(value);
+      const parsed = ISO_DATE_SCHEMA.safeParse(value);
       if (!parsed.success) {
         throw new Error(`Field "${field.name}" must be a valid date (YYYY-MM-DD)`);
       }
@@ -177,4 +280,6 @@ module.exports = {
   normalizeFieldValue,
   normalizeEntryData,
   toAdminCustomField,
+  defaultSanitizeRichHtml,
+  assertSafeUrl,
 };

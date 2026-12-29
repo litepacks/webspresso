@@ -6,63 +6,241 @@
 
 'use strict';
 
+const { safeJsonStringify } = require('../utils/json');
+
 const DEFAULT_REDACT_KEYS = [
   'password',
   'passwd',
+  'passphrase',
   'secret',
   'token',
   'authorization',
   'cookie',
   'apikey',
   'api_key',
+  'api-key',
+  'x-api-key',
   'access_token',
   'refresh_token',
   'private_key',
   'credit_card',
   'creditcard',
   'cvv',
+  'ssn',
+  '_csrf',
+  'csrf',
+  'otp',
 ];
 
 /**
- * Deeply redact sensitive keys in objects
- * @param {any} val
+ * Normalize a key for separator-insensitive redaction matching.
+ * Strips hyphens, underscores, and whitespace, then lowercases.
+ * @param {string} key
+ * @returns {string}
+ */
+function normalizeRedactKey(key) {
+  return String(key).toLowerCase().replace(/[-_\s]+/g, '');
+}
+
+const NORMALIZED_DEFAULT_REDACT_KEYS = Array.from(
+  new Set(DEFAULT_REDACT_KEYS.map(normalizeRedactKey).filter(Boolean))
+);
+
+/**
+ * Prepare a deduplicated array of normalized redaction patterns.
+ * @param {string[]} [redactKeys]
+ * @returns {string[]}
+ */
+function prepareNormalizedKeys(redactKeys) {
+  if (!redactKeys || redactKeys === DEFAULT_REDACT_KEYS) {
+    return NORMALIZED_DEFAULT_REDACT_KEYS;
+  }
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < redactKeys.length; i++) {
+    const norm = normalizeRedactKey(redactKeys[i]);
+    if (norm && !seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  }
+  return out;
+}
+
+/**
+ * Check if a key name matches any sensitive redaction pattern (separator-insensitive).
+ * @param {string} key
  * @param {string[]} [redactKeys=DEFAULT_REDACT_KEYS]
- * @param {Set<any>} [visited=new Set()]
+ * @returns {boolean}
+ */
+function isSensitiveKey(key, redactKeys = DEFAULT_REDACT_KEYS) {
+  if (typeof key !== 'string' || !key) return false;
+  const normalized = normalizeRedactKey(key);
+  if (!normalized) return false;
+  const patterns = prepareNormalizedKeys(redactKeys);
+  for (let i = 0; i < patterns.length; i++) {
+    if (normalized.includes(patterns[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Redact sensitive query parameters in a URL or relative path string.
+ * Preserves non-sensitive parameters, fragments, and original encoding.
+ * @param {string} urlStr
+ * @param {string[]} [redactKeys=DEFAULT_REDACT_KEYS]
+ * @returns {string}
+ */
+function redactUrlQuery(urlStr, redactKeys = DEFAULT_REDACT_KEYS) {
+  if (typeof urlStr !== 'string' || !urlStr.includes('?')) {
+    return urlStr;
+  }
+
+  const hashIdx = urlStr.indexOf('#');
+  const beforeHash = hashIdx === -1 ? urlStr : urlStr.slice(0, hashIdx);
+  const hashPart = hashIdx === -1 ? '' : urlStr.slice(hashIdx);
+
+  const queryIdx = beforeHash.indexOf('?');
+  if (queryIdx === -1) {
+    return urlStr;
+  }
+
+  const base = beforeHash.slice(0, queryIdx);
+  const query = beforeHash.slice(queryIdx + 1);
+  if (!query) {
+    return urlStr;
+  }
+
+  const patterns = prepareNormalizedKeys(redactKeys);
+  const parts = query.split('&');
+  let changed = false;
+
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+
+    const eqIdx = part.indexOf('=');
+    const rawKey = eqIdx === -1 ? part : part.slice(0, eqIdx);
+    let decodedKey = rawKey;
+    try {
+      decodedKey = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+    } catch (_) {
+      // Keep rawKey if malformed percent-encoding
+    }
+
+    const normKey = normalizeRedactKey(decodedKey);
+    let sensitive = false;
+    if (normKey) {
+      for (let j = 0; j < patterns.length; j++) {
+        if (normKey.includes(patterns[j])) {
+          sensitive = true;
+          break;
+        }
+      }
+    }
+
+    if (sensitive) {
+      parts[i] = eqIdx === -1 ? `${rawKey}=[REDACTED]` : `${rawKey}=[REDACTED]`;
+      changed = true;
+    }
+  }
+
+  if (!changed) {
+    return urlStr;
+  }
+  return `${base}?${parts.join('&')}${hashPart}`;
+}
+
+/**
+ * Internal recursive redaction worker using pre-normalized patterns and WeakSet cycle guard.
+ * @param {any} val
+ * @param {string[]} patterns
+ * @param {WeakSet<object>|Set<any>} visited
  * @returns {any}
  */
-function redactSensitive(val, redactKeys = DEFAULT_REDACT_KEYS, visited = new Set()) {
+function redactValue(val, patterns, visited) {
   if (typeof val === 'bigint') return val.toString();
   if (!val || typeof val !== 'object') return val;
   if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val.toISOString();
+  if (val instanceof RegExp) return val.toString();
   if (visited.has(val)) return '[Circular]';
   visited.add(val);
 
   try {
     if (Array.isArray(val)) {
-      return val.map((item) => redactSensitive(item, redactKeys, visited));
+      return val.map((item) => redactValue(item, patterns, visited));
+    }
+
+    if (val instanceof Set) {
+      const arr = [];
+      for (const item of val) {
+        arr.push(redactValue(item, patterns, visited));
+      }
+      return arr;
+    }
+
+    if (val instanceof Map) {
+      const obj = {};
+      for (const [k, v] of val.entries()) {
+        const keyStr = typeof k === 'string' ? k : String(k);
+        const normKey = normalizeRedactKey(keyStr);
+        const sensitive = normKey !== '' && patterns.some((p) => normKey.includes(p));
+        const safeVal = sensitive ? '[REDACTED]' : redactValue(v, patterns, visited);
+        if (keyStr === '__proto__') {
+          Object.defineProperty(obj, '__proto__', {
+            value: safeVal,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          });
+        } else {
+          obj[keyStr] = safeVal;
+        }
+      }
+      return obj;
     }
 
     if (val instanceof Error) {
-      return {
+      const serialized = {
         message: val.message,
         name: val.name,
         stack: val.stack,
-        ...(val.code ? { code: val.code } : {}),
-        ...(val.status ? { status: val.status } : {}),
+        ...(val.code !== undefined ? { code: val.code } : {}),
+        ...(val.status !== undefined ? { status: val.status } : {}),
       };
+      if (val.cause !== undefined) {
+        serialized.cause = redactValue(val.cause, patterns, visited);
+      }
+      for (const [key, value] of Object.entries(val)) {
+        if (
+          key === 'message' ||
+          key === 'name' ||
+          key === 'stack' ||
+          key === 'code' ||
+          key === 'status' ||
+          key === 'cause'
+        ) {
+          continue;
+        }
+        const normKey = normalizeRedactKey(key);
+        const sensitive = normKey !== '' && patterns.some((p) => normKey.includes(p));
+        serialized[key] = sensitive ? '[REDACTED]' : redactValue(value, patterns, visited);
+      }
+      return serialized;
     }
 
     const result = {};
-    const lowerKeys = redactKeys.map((k) => k.toLowerCase());
-
     for (const [key, value] of Object.entries(val)) {
-      const isSensitive = lowerKeys.some((k) => key.toLowerCase().includes(k));
-      if (isSensitive) {
+      const normKey = normalizeRedactKey(key);
+      const sensitive = normKey !== '' && patterns.some((p) => normKey.includes(p));
+      if (sensitive) {
         result[key] = '[REDACTED]';
       } else if (typeof value === 'bigint') {
         result[key] = value.toString();
       } else if (typeof value === 'object' && value !== null) {
-        result[key] = redactSensitive(value, redactKeys, visited);
+        result[key] = redactValue(value, patterns, visited);
       } else {
         result[key] = value;
       }
@@ -72,6 +250,18 @@ function redactSensitive(val, redactKeys = DEFAULT_REDACT_KEYS, visited = new Se
   } finally {
     visited.delete(val);
   }
+}
+
+/**
+ * Deeply redact sensitive keys in objects (separator-insensitive, WeakSet cycle guard, Map/Set/Error.cause support)
+ * @param {any} val
+ * @param {string[]} [redactKeys=DEFAULT_REDACT_KEYS]
+ * @param {WeakSet<object>|Set<any>} [visited=new WeakSet()]
+ * @returns {any}
+ */
+function redactSensitive(val, redactKeys = DEFAULT_REDACT_KEYS, visited = new WeakSet()) {
+  const patterns = prepareNormalizedKeys(redactKeys);
+  return redactValue(val, patterns, visited);
 }
 
 const GCP_SEVERITY_MAP = {
@@ -138,7 +328,7 @@ function formatGcp(entry, options = {}) {
 
     payload.httpRequest = {
       requestMethod: httpRequest.method || 'GET',
-      requestUrl: httpRequest.url || '/',
+      requestUrl: redactUrlQuery(httpRequest.url || '/', options.redact),
       status: httpRequest.status || 200,
       ...(httpRequest.responseSize ? { responseSize: httpRequest.responseSize } : {}),
       ...(httpRequest.userAgent ? { userAgent: httpRequest.userAgent } : {}),
@@ -151,7 +341,6 @@ function formatGcp(entry, options = {}) {
   const cleanedMeta = redactSensitive(meta, options.redact);
   Object.assign(payload, cleanedMeta);
 
-  const { safeJsonStringify } = require('../utils/json');
   return safeJsonStringify(payload);
 }
 
@@ -187,7 +376,7 @@ function formatAws(entry, options = {}) {
   if (httpRequest) {
     payload.http = {
       method: httpRequest.method || 'GET',
-      path: httpRequest.url || '/',
+      path: redactUrlQuery(httpRequest.url || '/', options.redact),
       status: httpRequest.status || 200,
       ...(typeof httpRequest.latencyMs === 'number' ? { durationMs: httpRequest.latencyMs } : {}),
       ...(httpRequest.ip ? { ip: httpRequest.ip } : {}),
@@ -198,7 +387,6 @@ function formatAws(entry, options = {}) {
   const cleanedMeta = redactSensitive(meta, options.redact);
   Object.assign(payload, cleanedMeta);
 
-  const { safeJsonStringify } = require('../utils/json');
   return safeJsonStringify(payload);
 }
 
@@ -210,13 +398,16 @@ function formatAws(entry, options = {}) {
  */
 function formatJson(entry, options = {}) {
   const { level = 'info', message = '', timestamp = new Date().toISOString(), ...meta } = entry;
+  const cleanedMeta = redactSensitive(meta, options.redact);
+  if (cleanedMeta.httpRequest && typeof cleanedMeta.httpRequest.url === 'string') {
+    cleanedMeta.httpRequest.url = redactUrlQuery(cleanedMeta.httpRequest.url, options.redact);
+  }
   const payload = {
     timestamp,
     level,
     message,
-    ...redactSensitive(meta, options.redact),
+    ...cleanedMeta,
   };
-  const { safeJsonStringify } = require('../utils/json');
   return safeJsonStringify(payload);
 }
 
@@ -226,7 +417,6 @@ function formatJson(entry, options = {}) {
  * @returns {string}
  */
 function formatPretty(entry, options = {}) {
-  const { safeJsonStringify } = require('../utils/json');
   const {
     level = 'info',
     message = '',
@@ -256,7 +446,8 @@ function formatPretty(entry, options = {}) {
     const status = httpRequest.status || 200;
     const statusColor = status >= 500 ? colors.error : status >= 400 ? colors.warn : colors.green;
     const latency = httpRequest.latencyMs !== undefined ? `${httpRequest.latencyMs}ms` : '';
-    return `${colors.dim}${timeStr}${colors.reset} ${badge} ${colors.bold}${httpRequest.method}${colors.reset} ${httpRequest.url} ${statusColor}${status}${colors.reset} ${colors.dim}${latency}${colors.reset}`;
+    const safeUrl = redactUrlQuery(httpRequest.url || '/', options.redact);
+    return `${colors.dim}${timeStr}${colors.reset} ${badge} ${colors.bold}${httpRequest.method}${colors.reset} ${safeUrl} ${statusColor}${status}${colors.reset} ${colors.dim}${latency}${colors.reset}`;
   }
 
   const hasMeta = Object.keys(meta).length > 0;
@@ -267,6 +458,10 @@ function formatPretty(entry, options = {}) {
 }
 
 module.exports = {
+  DEFAULT_REDACT_KEYS,
+  normalizeRedactKey,
+  isSensitiveKey,
+  redactUrlQuery,
   redactSensitive,
   formatGcp,
   formatAws,

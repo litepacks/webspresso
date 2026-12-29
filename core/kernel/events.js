@@ -43,11 +43,13 @@ function buildContext(payload, meta) {
 const EMPTY_ARRAY = Object.freeze([]);
 
 /**
+ * @param {{ onError?: (err: any, eventName: string, ctx: KernelEventContext) => void }} [options]
  * @returns {{ dispatch: Function, publish: Function, on: Function, off: Function, buildContext: typeof buildContext }}
  */
-function createEventBus() {
+function createEventBus(options = {}) {
   /** @type {Map<string, Array<(ctx: KernelEventContext) => any>>} */
   const listeners = new Map();
+  const onError = options && typeof options.onError === 'function' ? options.onError : null;
 
   /**
    * @param {string} eventName
@@ -78,8 +80,9 @@ function createEventBus() {
   async function dispatch(eventName, ctx) {
     const list = listeners.get(eventName);
     if (!list || list.length === 0) return undefined;
+    const snapshot = list.slice();
     let last;
-    for (const fn of list) {
+    for (const fn of snapshot) {
       last = await fn(ctx);
     }
     return last;
@@ -92,11 +95,32 @@ function createEventBus() {
   async function publish(eventName, ctx) {
     const list = listeners.get(eventName);
     if (!list || list.length === 0) return;
-    const promises = [];
-    for (const fn of list) {
-      promises.push(Promise.resolve(fn(ctx)));
+    const snapshot = list.slice();
+    const promises = snapshot.map((fn) =>
+      Promise.resolve().then(() => fn(ctx))
+    );
+    const results = await Promise.allSettled(promises);
+    const errors = [];
+    for (const r of results) {
+      if (r.status === 'rejected') {
+        if (onError) {
+          try {
+            onError(r.reason, eventName, ctx);
+          } catch (_) {}
+        } else {
+          errors.push(r.reason);
+        }
+      }
     }
-    await Promise.all(promises);
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(
+        errors,
+        `${errors.length} listener(s) failed for event "${eventName}"`
+      );
+    }
   }
 
   return { dispatch, publish, on, off, buildContext };

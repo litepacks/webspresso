@@ -20,26 +20,43 @@ const DEFAULT_LIMITS = Object.freeze({
 
 /**
  * Parses byte size strings (e.g. '100kb', '5mb', '1gb') into integer bytes.
- * If already a number or cannot be parsed, returns the value.
+ * Rejects negative, NaN, non-finite, invalid types, and malformed numeric byte strings.
  *
  * @param {string|number} value
  * @returns {number|string}
  */
 function parseByteSize(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return Math.max(0, Math.floor(value));
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0) {
+      throw new RangeError(`Invalid byte size: ${value}. Expected a non-negative finite number.`);
+    }
+    return Math.floor(value);
   }
   if (typeof value !== 'string') {
-    return value;
+    throw new TypeError(`Invalid byte size type: ${typeof value}. Expected a non-negative number or byte size string.`);
   }
 
   const trimmed = value.trim();
+  if (trimmed === '') {
+    return value;
+  }
+
+  if (/^-/.test(trimmed) || /^(?:nan|infinity|\+infinity)$/i.test(trimmed)) {
+    throw new RangeError(`Invalid byte size: "${value}". Negative or non-finite values are not allowed.`);
+  }
+
   const match = /^([0-9]+(?:\.[0-9]+)?)\s*([a-zA-Z]+)?$/i.exec(trimmed);
   if (!match) {
+    if (/^[0-9.+]/.test(trimmed)) {
+      throw new RangeError(`Malformed byte size: "${value}".`);
+    }
     return value;
   }
 
   const num = parseFloat(match[1]);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new RangeError(`Invalid byte size: "${value}".`);
+  }
   const unit = (match[2] || 'b').toLowerCase();
 
   const multipliers = {
@@ -61,10 +78,14 @@ function parseByteSize(value) {
   };
 
   if (unit in multipliers) {
-    return Math.floor(num * multipliers[unit]);
+    const bytes = Math.floor(num * multipliers[unit]);
+    if (!Number.isFinite(bytes) || bytes < 0) {
+      throw new RangeError(`Byte size overflow: "${value}".`);
+    }
+    return bytes;
   }
 
-  return value;
+  throw new RangeError(`Unknown byte size unit "${match[2]}" in "${value}".`);
 }
 
 /**

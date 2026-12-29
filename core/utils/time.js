@@ -16,19 +16,22 @@
  */
 function parseDurationSec(duration, defaultSec = 3600) {
   if (typeof duration === 'number') {
-    return duration;
+    return Number.isFinite(duration) ? duration : defaultSec;
   }
   if (typeof duration !== 'string') {
     return defaultSec;
   }
 
-  const match = duration.trim().match(/^(\d+)\s*([smhdw])?$/i);
+  const match = duration.trim().match(/^(\d+(?:\.\d+)?)\s*([smhdw])?$/i);
   if (!match) {
     const parsed = parseInt(duration, 10);
-    return isNaN(parsed) ? defaultSec : parsed;
+    return Number.isFinite(parsed) ? parsed : defaultSec;
   }
 
-  const value = parseInt(match[1], 10);
+  const value = parseFloat(match[1]);
+  if (!Number.isFinite(value)) {
+    return defaultSec;
+  }
   const unit = (match[2] || 's').toLowerCase();
 
   switch (unit) {
@@ -47,32 +50,55 @@ function parseDurationSec(duration, defaultSec = 3600) {
  *
  * @param {string|number|boolean|unknown} ttl - Duration string ('5s', '1m', '2h', '1d', '100'), ms number, or boolean
  * @param {number} [defaultMs=60000] - Default milliseconds if input is invalid or missing
+ * @param {Object} [options] - Optional parsing modifiers for callers with distinct bare-number/zero semantics
+ * @param {'s'|'ms'} [options.defaultUnit='s'] - Unit assumed for unitless numeric strings
+ * @param {boolean} [options.allowZero=false] - Whether 0 is accepted as a valid duration instead of falling back to defaultMs
+ * @param {boolean} [options.strict=false] - Disable trailing-character parseInt fallback
  * @returns {number} Milliseconds
  */
-function parseDurationMs(ttl, defaultMs = 60000) {
+function parseDurationMs(ttl, defaultMs = 60000, options = {}) {
+  const defaultUnit = options.defaultUnit || 's';
+  const allowZero = options.allowZero === true;
+  const strict = options.strict === true;
+
   if (typeof ttl === 'number') {
-    return ttl > 0 ? ttl : defaultMs;
+    if (!Number.isFinite(ttl)) {
+      return defaultMs;
+    }
+    if (allowZero ? ttl >= 0 : ttl > 0) {
+      return ttl;
+    }
+    return defaultMs;
   }
-  if (ttl === true || !ttl) {
+  if (ttl === true || ttl === false || ttl === null || ttl === undefined || ttl === '') {
     return defaultMs;
   }
   if (typeof ttl === 'string') {
-    const match = ttl.trim().match(/^(\d+)\s*([smhdw]|ms)?$/i);
+    const match = ttl.trim().match(/^(\d+(?:\.\d+)?)\s*(ms|[smhdw])?$/i);
     if (match) {
-      const val = parseInt(match[1], 10);
-      const unit = (match[2] || 's').toLowerCase();
+      const val = parseFloat(match[1]);
+      if (!Number.isFinite(val)) {
+        return defaultMs;
+      }
+      const unit = (match[2] || defaultUnit).toLowerCase();
+      let ms;
       switch (unit) {
-        case 'ms': return val;
-        case 's': return val * 1_000;
-        case 'm': return val * 60_000;
-        case 'h': return val * 3_600_000;
-        case 'd': return val * 86_400_000;
-        case 'w': return val * 604_800_000;
-        default: return val * 1_000;
+        case 'ms': ms = val; break;
+        case 's': ms = val * 1_000; break;
+        case 'm': ms = val * 60_000; break;
+        case 'h': ms = val * 3_600_000; break;
+        case 'd': ms = val * 86_400_000; break;
+        case 'w': ms = val * 604_800_000; break;
+        default: ms = val * 1_000; break;
+      }
+      return (allowZero ? ms >= 0 : ms > 0) ? ms : defaultMs;
+    }
+    if (!strict) {
+      const num = parseInt(ttl, 10);
+      if (Number.isFinite(num) && (allowZero ? num >= 0 : num > 0)) {
+        return num;
       }
     }
-    const num = parseInt(ttl, 10);
-    return !Number.isNaN(num) && num > 0 ? num : defaultMs;
   }
   return defaultMs;
 }

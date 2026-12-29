@@ -6,26 +6,68 @@
  * @module core/studio/ui
  */
 
-function renderStudioHtml() {
+const { escapeHtml } = require('../utils/html');
+
+const DEFAULT_TAILWIND_CDN = 'https://unpkg.com/@tailwindcss/browser@4.1.11/dist/index.global.js';
+const DEFAULT_EUIX_CDN = 'https://unpkg.com/euixjs@1.0.0/dist/EUIXEngine.umd.js';
+
+function buildScriptTag(src, integrity) {
+  const attrs = [
+    `src="${escapeHtml(src)}"`,
+    'crossorigin="anonymous"',
+    'referrerpolicy="no-referrer"',
+  ];
+  if (integrity && typeof integrity === 'string') {
+    attrs.push(`integrity="${escapeHtml(integrity)}"`);
+  }
+  return `<script ${attrs.join(' ')}></script>`;
+}
+
+/**
+ * Render the Studio HTML page with pinned CDN assets, optional SRI/local overrides, and CSRF token meta.
+ * @param {Object} [options={}]
+ * @param {string} [options.csrfToken]
+ * @param {string} [options.tailwindSrc]
+ * @param {string} [options.tailwindIntegrity]
+ * @param {string} [options.euixSrc]
+ * @param {string} [options.euixIntegrity]
+ * @param {boolean} [options.offline=false]
+ */
+function renderStudioHtml(options = {}) {
+  const csrfToken = typeof options.csrfToken === 'string' ? options.csrfToken : '';
+  const offline = options.offline === true;
+  const tailwindSrc = options.tailwindSrc || DEFAULT_TAILWIND_CDN;
+  const euixSrc = options.euixSrc || DEFAULT_EUIX_CDN;
+
+  const cdnScripts = offline
+    ? '<!-- Offline mode: external CDN scripts disabled -->'
+    : `<!-- Tailwind CSS v4 Browser Runtime (pinned version) -->
+  ${buildScriptTag(tailwindSrc, options.tailwindIntegrity)}
+  
+  <!-- EUIX Engine (pinned version) -->
+  ${buildScriptTag(euixSrc, options.euixIntegrity)}`;
+
+  const csrfMeta = csrfToken
+    ? `\n  <meta name="studio-csrf-token" content="${escapeHtml(csrfToken)}">`
+    : '';
+
   return `<!DOCTYPE html>
 <html lang="en" class="dark">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">${csrfMeta}
   <title>Webspresso DB Studio</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   
-  <!-- Tailwind CSS v4 Browser Runtime -->
-  <script src="https://unpkg.com/@tailwindcss/browser@4"></script>
-  
-  <!-- EUIX Engine (Litepacks Declarative Reactive UI Engine with SWR API Client) -->
-  <script src="https://unpkg.com/euixjs@latest/dist/EUIXEngine.umd.js"></script>
+  ${cdnScripts}
 
   <style>
     body {
       font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      background-color: #020617;
+      color: #f1f5f9;
     }
     .font-mono {
       font-family: 'JetBrains Mono', monospace;
@@ -89,7 +131,7 @@ function renderStudioHtml() {
         auto_fetch="false"
         loading="isLoadingSql"
       >
-        <body>{"sql": "{data.sqlQuery}"}</body>
+        <body>{JSON.stringify({ sql: data.sqlQuery })}</body>
       </api_endpoint>
 
       <!-- 5. Live Telemetry & Metrics -->
@@ -140,6 +182,13 @@ function renderStudioHtml() {
 
       <watch path="page">
         <step action="REVALIDATE_API" tag="get_rows" />
+      </watch>
+
+      <watch path="columns">
+        <step action="SET_STATE">
+          <path>data.pkField</path>
+          <value>{((data.columns || []).find(function (c) { return c.isPrimaryKey; }) || {}).name || 'id'}</value>
+        </step>
       </watch>
     </data_model>
 
@@ -313,7 +362,7 @@ function renderStudioHtml() {
                           </td>
                         </tr>
                       </if>
-                      <for_each items="{data.tableResult.rows}" var="row" key="id">
+                      <for_each items="{data.tableResult.rows}" var="row" key="{data.pkField || '_idx'}">
                         <tr class="hover:bg-slate-850 transition">
                           <for_each items="{data.columns}" var="col" key="name">
                             <td class="px-4 py-2.5 whitespace-nowrap text-slate-300">
@@ -656,6 +705,51 @@ function renderStudioHtml() {
   </uid_spec>
   </script>
 
+  <!-- Studio CSRF Header Bridge & Local Fallback -->
+  <script>
+    (function () {
+      var meta = document.querySelector('meta[name="studio-csrf-token"]');
+      var token = meta ? meta.getAttribute('content') : '';
+      if (token && typeof window.fetch === 'function') {
+        var origFetch = window.fetch;
+        window.fetch = function (input, init) {
+          var url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (url.indexOf('/_studio/api') === 0) {
+            init = Object.assign({}, init || {});
+            var headers = new Headers(init.headers || {});
+            if (!headers.has('X-Studio-CSRF-Token')) {
+              headers.set('X-Studio-CSRF-Token', token);
+            }
+            init.headers = headers;
+          }
+          return origFetch.call(this, input, init);
+        };
+      }
+      if (token && typeof window.XMLHttpRequest === 'function') {
+        var origOpen = XMLHttpRequest.prototype.open;
+        var origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (method, url) {
+          this._studioApiUrl = typeof url === 'string' && url.indexOf('/_studio/api') === 0;
+          return origOpen.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function () {
+          if (this._studioApiUrl) {
+            try { this.setRequestHeader('X-Studio-CSRF-Token', token); } catch (_) {}
+          }
+          return origSend.apply(this, arguments);
+        };
+      }
+      window.addEventListener('DOMContentLoaded', function () {
+        if (!window.EUIX) {
+          var mount = document.getElementById('app');
+          if (mount && !mount.innerHTML.trim()) {
+            mount.innerHTML = '<div style="padding:24px;font-family:monospace;color:#e2e8f0;">Webspresso DB Studio UI runtime unavailable (offline or CDN blocked). API endpoints remain accessible at /_studio/api/*</div>';
+          }
+        }
+      });
+    })();
+  </script>
+
   <!-- Live SSE Telemetry Stream Bridge -->
   <script>
     if (typeof EventSource !== 'undefined') {
@@ -678,4 +772,6 @@ function renderStudioHtml() {
 
 module.exports = {
   renderStudioHtml,
+  DEFAULT_TAILWIND_CDN,
+  DEFAULT_EUIX_CDN,
 };

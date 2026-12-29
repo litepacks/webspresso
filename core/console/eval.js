@@ -28,30 +28,69 @@ function wrapBlock(code) {
  * Evaluate JavaScript code in the Webspresso console context and return the result
  * @param {string} code - JavaScript code or expression
  * @param {Object} [options] - Options passed to buildConsoleContext
+ * @param {number} [options.timeoutMs] - Optional execution timeout in milliseconds
  * @returns {Promise<{ result: any, output: string, error?: Error }>}
  */
 async function evaluateInConsole(code, options = {}) {
   const { context, teardown } = await buildConsoleContext(options);
+  const timeoutMs = typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+    ? options.timeoutMs
+    : undefined;
+  let timer = null;
 
   try {
-    const sandbox = { ...context, console, process };
+    const sandbox = {
+      console,
+      process,
+      Buffer,
+      URL,
+      URLSearchParams,
+      TextEncoder,
+      TextDecoder,
+      AbortController,
+      AbortSignal,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      setImmediate,
+      clearImmediate,
+      ...(typeof structuredClone === 'function' ? { structuredClone } : {}),
+      ...(typeof fetch === 'function' ? { fetch } : {}),
+      ...context,
+    };
     vm.createContext(sandbox);
 
-    let result;
+    const vmOpts = timeoutMs ? { timeout: timeoutMs } : undefined;
     const trimmed = code.trim();
 
+    let evalPromise;
     try {
       // 1. Try as a single expression with implicit return
       const exprWrapper = `(async () => {\n  return (${trimmed});\n})()`;
-      result = await vm.runInContext(exprWrapper, sandbox);
+      evalPromise = Promise.resolve(vm.runInContext(exprWrapper, sandbox, vmOpts));
     } catch (syntaxErr) {
       if (syntaxErr?.name === 'SyntaxError' || syntaxErr instanceof SyntaxError) {
         // 2. Fall back to multi-statement block
         const blockWrapper = `(async () => {\n${wrapBlock(trimmed)}\n})()`;
-        result = await vm.runInContext(blockWrapper, sandbox);
+        evalPromise = Promise.resolve(vm.runInContext(blockWrapper, sandbox, vmOpts));
       } else {
         throw syntaxErr;
       }
+    }
+
+    let result;
+    if (timeoutMs) {
+      evalPromise.catch(() => {});
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Console evaluation timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+        if (typeof timer?.unref === 'function') timer.unref();
+      });
+      result = await Promise.race([evalPromise, timeoutPromise]);
+    } else {
+      result = await evalPromise;
     }
 
     const output = util.inspect(result, {
@@ -64,6 +103,7 @@ async function evaluateInConsole(code, options = {}) {
   } catch (error) {
     return { error, output: null };
   } finally {
+    if (timer) clearTimeout(timer);
     await teardown();
   }
 }

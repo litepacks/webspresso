@@ -14,8 +14,11 @@ const {
 const { validateServiceInput } = require('./validator');
 const { parseTtlMs } = require('./memoize');
 const {
+  ambientTransactionStorage,
   runWithAmbientTransaction,
   hasAmbientTransaction,
+  onTransactionCommit,
+  onTransactionRollback,
 } = require('../orm/transaction');
 const { ensureArray } = require('../utils/object');
 const {
@@ -23,7 +26,7 @@ const {
   circuitBreakerRegistry,
   retry,
 } = require('../resilience');
-const { runWithContext } = require('../context/request');
+const { runWithContext, getContext } = require('../context/request');
 
 const SERVICE_CALL_STACK_SYMBOL = Symbol.for('webspresso.service.call_stack');
 
@@ -209,12 +212,14 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
     throw notFoundErr;
   }
 
+  const inputCtx = ctx && typeof ctx === 'object' ? ctx : {};
+
   // Check authorization requirements
-  await checkServiceAuth(serviceDef, ctx, options);
+  await checkServiceAuth(serviceDef, inputCtx, options);
 
   // Check call stack depth for circular service invocations
-  const activeStack = Array.isArray(ctx[SERVICE_CALL_STACK_SYMBOL])
-    ? ctx[SERVICE_CALL_STACK_SYMBOL]
+  const activeStack = Array.isArray(inputCtx[SERVICE_CALL_STACK_SYMBOL])
+    ? inputCtx[SERVICE_CALL_STACK_SYMBOL]
     : [];
 
   if (activeStack.includes(name)) {
@@ -226,11 +231,32 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
     throw circularErr;
   }
 
-  // Configure execution context
-  const executionContext = Object.create(ctx);
+  // Configure execution context, preserving active outer ALS context fields underneath explicit ctx
+  const outerCtx = getContext();
+  let baseCtx = inputCtx;
+  if (outerCtx && outerCtx !== inputCtx && !Object.prototype.isPrototypeOf.call(outerCtx, inputCtx)) {
+    baseCtx = Object.create(outerCtx);
+    for (const key in inputCtx) {
+      baseCtx[key] = inputCtx[key];
+    }
+    if (Array.isArray(inputCtx[SERVICE_CALL_STACK_SYMBOL])) {
+      baseCtx[SERVICE_CALL_STACK_SYMBOL] = inputCtx[SERVICE_CALL_STACK_SYMBOL];
+    }
+    if (
+      inputCtx.db !== undefined &&
+      outerCtx.db !== undefined &&
+      inputCtx.db !== outerCtx.db &&
+      inputCtx.trx === undefined
+    ) {
+      baseCtx.trx = undefined;
+    }
+  }
+
+  const executionContext = Object.create(baseCtx);
   executionContext[SERVICE_CALL_STACK_SYMBOL] = [...activeStack, name];
   executionContext.service = (subName, subInput, subOpts) =>
-    executeService(registry, subName, subInput, executionContext, subOpts);
+    executeService(registry, subName, subInput, (subOpts && subOpts.ctx) || executionContext, subOpts);
+  executionContext.service._registry = registry;
   executionContext.service.call = executionContext.service;
   executionContext.service.execute = executionContext.service;
   executionContext.service.invalidate = (subName, subInput, subCtx) =>
@@ -345,99 +371,141 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
 
       // Check if knex or transaction-capable database is present
       const knexInstance = db && (db.knex || (typeof db.transaction === 'function' ? db : null));
-      const alreadyInTx = Boolean(activeCtx.trx || hasAmbientTransaction());
+      const alreadyInTx = Boolean(activeCtx.trx || (knexInstance && hasAmbientTransaction(knexInstance)));
 
       if (shouldUseTx && knexInstance && !alreadyInTx) {
         let committedCallbacks = [];
-        const txResult = await knexInstance.transaction(async (trxOrCtx) => {
-          const actualTrx = (trxOrCtx && trxOrCtx.trx) ? trxOrCtx.trx : trxOrCtx;
-          return await runWithAmbientTransaction(actualTrx, async () => {
-            const { ambientTransactionStorage } = require('../orm/transaction');
-            const store = ambientTransactionStorage.getStore();
-            if (store && Array.isArray(store.afterCommitCallbacks)) {
-              committedCallbacks = store.afterCommitCallbacks;
-            }
-            const txCtx = Object.create(activeCtx);
-            txCtx.trx = actualTrx;
-            if (activeCtx.db && typeof activeCtx.db.getRepository === 'function') {
-              const { createRepository } = require('../orm/repository');
-              const { createQueryBuilder } = require('../orm/query-builder');
-              txCtx.db = Object.assign(Object.create(activeCtx.db), {
-                knex: actualTrx,
-                trx: actualTrx,
-                transaction: (cb, sContext) => {
-                  if (typeof activeCtx.db.transaction === 'function') {
-                    return activeCtx.db.transaction(cb, sContext);
-                  }
-                  return actualTrx.transaction(cb);
-                },
-                getRepository: (modelName, scopeCtx) => {
-                  const origRepo = activeCtx.db.getRepository(modelName, scopeCtx);
-                  if (!origRepo || !origRepo.model) {
-                    return origRepo || null;
-                  }
-                  return createRepository(
-                    origRepo.model,
-                    actualTrx,
-                    scopeCtx,
-                    origRepo.cacheLayer || activeCtx.db.ormCacheLayer || null
-                  );
-                },
-                query: (modelName, scopeCtx) => {
-                  if (typeof activeCtx.db.query === 'function') {
-                    const origRepo = activeCtx.db.getRepository(modelName, scopeCtx);
-                    if (origRepo && origRepo.model) {
-                      return createQueryBuilder(
+        let rolledBackCallbacks = [];
+        let originalError = null;
+        let txResult;
+        try {
+          txResult = await knexInstance.transaction(async (trxOrCtx) => {
+            const actualTrx = (trxOrCtx && trxOrCtx.trx) ? trxOrCtx.trx : trxOrCtx;
+            try {
+              return await runWithAmbientTransaction(actualTrx, async () => {
+                const store = ambientTransactionStorage.getStore();
+                if (store && Array.isArray(store.afterCommitCallbacks)) {
+                  committedCallbacks = store.afterCommitCallbacks;
+                }
+                if (store && Array.isArray(store.afterRollbackCallbacks)) {
+                  rolledBackCallbacks = store.afterRollbackCallbacks;
+                }
+                const txCtx = Object.create(activeCtx);
+                txCtx.trx = actualTrx;
+                txCtx.afterCommit = (fn) => {
+                  onTransactionCommit(fn, knexInstance);
+                  return txCtx;
+                };
+                txCtx.afterRollback = (fn) => {
+                  onTransactionRollback(fn, knexInstance);
+                  return txCtx;
+                };
+                if (activeCtx.db && typeof activeCtx.db.getRepository === 'function') {
+                  const { createRepository } = require('../orm/repository');
+                  const { createQueryBuilder } = require('../orm/query-builder');
+                  txCtx.db = Object.assign(Object.create(activeCtx.db), {
+                    knex: actualTrx,
+                    trx: actualTrx,
+                    transaction: (cb, sContext) => {
+                      if (typeof activeCtx.db.transaction === 'function') {
+                        return activeCtx.db.transaction(cb, sContext);
+                      }
+                      return actualTrx.transaction(cb);
+                    },
+                    getRepository: (modelName, scopeCtx) => {
+                      const origRepo = activeCtx.db.getRepository(modelName, scopeCtx);
+                      if (!origRepo || !origRepo.model) {
+                        return origRepo || null;
+                      }
+                      return createRepository(
                         origRepo.model,
                         actualTrx,
                         scopeCtx,
                         origRepo.cacheLayer || activeCtx.db.ormCacheLayer || null
                       );
-                    }
-                    return activeCtx.db.query(modelName, scopeCtx);
-                  }
-                  return null;
-                },
-              });
-            } else {
-              txCtx.db = actualTrx;
-            }
-            txCtx.service = (subName, subInput, subOpts) =>
-              executeService(registry, subName, subInput, txCtx, subOpts);
-            txCtx.service.call = txCtx.service;
-            txCtx.service.execute = txCtx.service;
-            txCtx.service.invalidate = (subName, subInput, subCtx) =>
-              registry.invalidate(subName, subInput, subCtx || txCtx);
-            txCtx.service.clearCache = (subName) =>
-              registry.clearCache(subName);
-            txCtx.service.invalidateByTag = (tag, serviceName) =>
-              registry.invalidateByTag(tag, serviceName);
-            txCtx.service.invalidateByTags = (tags, serviceName) =>
-              registry.invalidateByTags(tags, serviceName);
-            txCtx.service.invalidateTag = txCtx.service.invalidateByTag;
-            txCtx.service.invalidateTags = txCtx.service.invalidateByTags;
-            txCtx.breaker = (bName, bOpts) =>
-              circuitBreakerRegistry.getBreaker(bName, bOpts);
-            txCtx.retry = retry;
-            const handlerRun = runWithContext(txCtx, () => serviceDef.handler(currentInput, txCtx));
-            if (!timeoutSignal) {
-              return await handlerRun;
-            }
-            // Reject inside the transaction callback on timeout so knex rolls back instead of
-            // committing work the caller already saw fail (and may retry).
-            handlerRun.catch(() => {});
-            return await Promise.race([
-              handlerRun,
-              new Promise((_, reject) => {
-                if (timeoutSignal.aborted) {
-                  reject(timeoutSignal.reason);
-                  return;
+                    },
+                    query: (modelName, scopeCtx) => {
+                      if (typeof activeCtx.db.query === 'function') {
+                        const origRepo = activeCtx.db.getRepository(modelName, scopeCtx);
+                        if (origRepo && origRepo.model) {
+                          return createQueryBuilder(
+                            origRepo.model,
+                            actualTrx,
+                            scopeCtx,
+                            origRepo.cacheLayer || activeCtx.db.ormCacheLayer || null
+                          );
+                        }
+                        return activeCtx.db.query(modelName, scopeCtx);
+                      }
+                      return null;
+                    },
+                    afterCommit: (fn) => {
+                      onTransactionCommit(fn, knexInstance);
+                      return txCtx.db;
+                    },
+                    afterRollback: (fn) => {
+                      onTransactionRollback(fn, knexInstance);
+                      return txCtx.db;
+                    },
+                  });
+                } else {
+                  txCtx.db = actualTrx;
                 }
-                timeoutSignal.addEventListener('abort', () => reject(timeoutSignal.reason), { once: true });
-              }),
-            ]);
+                txCtx.service = (subName, subInput, subOpts) =>
+                  executeService(registry, subName, subInput, (subOpts && subOpts.ctx) || txCtx, subOpts);
+                txCtx.service._registry = registry;
+                txCtx.service.call = txCtx.service;
+                txCtx.service.execute = txCtx.service;
+                txCtx.service.invalidate = (subName, subInput, subCtx) =>
+                  registry.invalidate(subName, subInput, subCtx || txCtx);
+                txCtx.service.clearCache = (subName) =>
+                  registry.clearCache(subName);
+                txCtx.service.invalidateByTag = (tag, serviceName) =>
+                  registry.invalidateByTag(tag, serviceName);
+                txCtx.service.invalidateByTags = (tags, serviceName) =>
+                  registry.invalidateByTags(tags, serviceName);
+                txCtx.service.invalidateTag = txCtx.service.invalidateByTag;
+                txCtx.service.invalidateTags = txCtx.service.invalidateByTags;
+                txCtx.breaker = (bName, bOpts) =>
+                  circuitBreakerRegistry.getBreaker(bName, bOpts);
+                txCtx.retry = retry;
+                const handlerRun = runWithContext(txCtx, () => serviceDef.handler(currentInput, txCtx));
+                if (!timeoutSignal) {
+                  return await handlerRun;
+                }
+                // Reject inside the transaction callback on timeout so knex rolls back instead of
+                // committing work the caller already saw fail (and may retry).
+                handlerRun.catch(() => {});
+                return await Promise.race([
+                  handlerRun,
+                  new Promise((_, reject) => {
+                    if (timeoutSignal.aborted) {
+                      reject(timeoutSignal.reason);
+                      return;
+                    }
+                    timeoutSignal.addEventListener('abort', () => reject(timeoutSignal.reason), { once: true });
+                  }),
+                ]);
+              }, { isolated: true, knex: knexInstance });
+            } catch (err) {
+              originalError = err;
+              throw err;
+            }
           });
-        });
+        } catch (err) {
+          const finalErr = (originalError && err !== originalError) ? originalError : err;
+          if (originalError && err !== originalError && !originalError.cause) {
+            originalError.cause = err;
+          }
+          for (const cb of rolledBackCallbacks) {
+            try {
+              await cb(finalErr);
+            } catch (_) {
+              // Never mask the original transaction rollback error
+            }
+          }
+          throw finalErr;
+        }
 
         for (const cb of committedCallbacks) {
           await cb();

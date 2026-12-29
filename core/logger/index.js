@@ -213,10 +213,13 @@ function createLogMiddleware(logger, options = {}) {
     });
 
     const startTime = Date.now();
-    const url = req.originalUrl || req.url;
+    const url = req.originalUrl || req.url || '/';
+    const pathname = url.split('?')[0];
+    let logged = false;
 
     res.on('finish', () => {
-      const pathname = url.split('?')[0];
+      if (logged) return;
+      logged = true;
       if (excludePaths.has(pathname)) return;
 
       const durationMs = Date.now() - startTime;
@@ -235,13 +238,39 @@ function createLogMiddleware(logger, options = {}) {
         url,
         status,
         latencyMs: durationMs,
-        userAgent: req.headers['user-agent'] || '',
+        userAgent: (req.headers && req.headers['user-agent']) || '',
         ip: req.ip || req.socket?.remoteAddress || '',
       };
 
       const logMsg = `${req.method} ${pathname} ${status} (${durationMs}ms)`;
 
       req.logger.log(level, logMsg, {
+        httpRequest,
+      });
+    });
+
+    res.on('close', () => {
+      if (logged || res.writableEnded) return;
+      logged = true;
+      if (excludePaths.has(pathname)) return;
+
+      const durationMs = Date.now() - startTime;
+      const status = res.statusCode || 499;
+
+      const httpRequest = {
+        method: req.method,
+        url,
+        status,
+        latencyMs: durationMs,
+        aborted: true,
+        userAgent: (req.headers && req.headers['user-agent']) || '',
+        ip: req.ip || req.socket?.remoteAddress || '',
+      };
+
+      const logMsg = `${req.method} ${pathname} ABORTED (${durationMs}ms)`;
+
+      req.logger.log('warn', logMsg, {
+        aborted: true,
         httpRequest,
       });
     });

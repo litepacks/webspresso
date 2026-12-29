@@ -43,41 +43,46 @@ describe('core/rate-limit: extractClientIp', () => {
     expect(extractClientIp(req)).toBe('192.168.1.1');
   });
 
-  it('extracts Cloudflare connecting IP', () => {
+  it('extracts Cloudflare connecting IP only when proxy and trustedCdnHeader are explicitly opted in', () => {
     const req = {
       headers: {
         'cf-connecting-ip': '203.0.113.195',
         'x-forwarded-for': '198.51.100.1',
       },
     };
-    expect(extractClientIp(req)).toBe('203.0.113.195');
+    expect(extractClientIp(req)).toBe('127.0.0.1');
+    expect(extractClientIp(req, { trustProxy: true })).toBe('198.51.100.1');
+    expect(extractClientIp(req, { trustProxy: true, trustedCdnHeader: 'cf-connecting-ip' })).toBe('203.0.113.195');
   });
 
-  it('extracts Fastly / Akamai client IP', () => {
+  it('extracts Fastly / Akamai client IP only when proxy and trustedCdnHeader are explicitly opted in', () => {
     const req = {
       headers: {
         'fastly-client-ip': '198.51.100.5',
       },
     };
-    expect(extractClientIp(req)).toBe('198.51.100.5');
+    expect(extractClientIp(req)).toBe('127.0.0.1');
+    expect(extractClientIp(req, { trustProxy: true, trustedCdnHeader: 'fastly-client-ip' })).toBe('198.51.100.5');
   });
 
-  it('extracts first IP from X-Forwarded-For chain', () => {
+  it('extracts first IP from X-Forwarded-For chain when trustProxy is true (fail-closed by default)', () => {
     const req = {
       headers: {
         'x-forwarded-for': '203.0.113.195, 70.41.3.18, 150.172.238.178',
       },
     };
-    expect(extractClientIp(req)).toBe('203.0.113.195');
+    expect(extractClientIp(req)).toBe('127.0.0.1');
+    expect(extractClientIp(req, { trustProxy: true })).toBe('203.0.113.195');
   });
 
-  it('extracts X-Real-IP if no preceding headers', () => {
+  it('extracts X-Real-IP if no preceding headers when trustProxy is true (fail-closed by default)', () => {
     const req = {
       headers: {
         'x-real-ip': '198.51.100.22',
       },
     };
-    expect(extractClientIp(req)).toBe('198.51.100.22');
+    expect(extractClientIp(req)).toBe('127.0.0.1');
+    expect(extractClientIp(req, { trustProxy: true })).toBe('198.51.100.22');
   });
 
   it('extracts socket remote address and normalizes IPv4-mapped IPv6', () => {
