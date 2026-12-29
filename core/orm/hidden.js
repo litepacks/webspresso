@@ -284,7 +284,15 @@ function applyWithPlan(plan, model, value, seen) {
         const rel = hiddenRels[r];
         const related = item[rel.name];
         if (!related || typeof related !== 'object') continue;
-        applyWithPlan(rel.plan, rel.model, related, seen);
+        const relPlan = rel.plan;
+        const relSubRels = relPlan.hiddenRelations !== null ? relPlan.hiddenRelations : getHiddenRelations(relPlan, rel.model);
+        if (relSubRels.length === 0 && relPlan.descriptor && !Array.isArray(related)) {
+          if (!Object.prototype.hasOwnProperty.call(related, 'toJSON')) {
+            Object.defineProperty(related, 'toJSON', relPlan.descriptor);
+          }
+        } else {
+          applyWithPlan(relPlan, rel.model, related, seen);
+        }
       }
     }
     try { value[HIDDEN_APPLIED_PLAN] = plan; } catch {}
