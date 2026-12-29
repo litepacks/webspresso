@@ -63,6 +63,7 @@ async function createFullstackApp(options = {}) {
     listenersDir: path.join(ROOT, 'listeners'),
     queueAutoStart: options.queueAutoStart,
     logging: options.logging,
+    ...(options.adapter ? { adapter: options.adapter } : {}),
     secret,
     db,
     auth,

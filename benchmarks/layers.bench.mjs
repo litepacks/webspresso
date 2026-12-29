@@ -17,6 +17,8 @@ const UserRepo = db.getRepository('User');
 let createCounter = 0;
 
 describe('Services (fullstack-app)', () => {
+  afterAll(() => app.resetWriteBloat());
+
   bench('post.list — validate + paginate + include(author, category)', async () => {
     await service('post.list', { page: 2, perPage: 10 });
   });
