@@ -272,11 +272,19 @@ function applyWithPlan(plan, model, value, seen) {
       }
     }
 
-    seen = seen || new WeakSet();
+    // Cycle-safe WeakSet-free general array traversal using HIDDEN_APPLIED_PLAN marker
     for (let i = 0; i < len; i++) {
       const item = value[i];
-      if (item && typeof item === 'object') {
-        applySingleRecord(plan, model, item, seen);
+      if (!item || typeof item !== 'object' || item[HIDDEN_APPLIED_PLAN] === plan) continue;
+      if (plan.descriptor && !Object.prototype.hasOwnProperty.call(item, 'toJSON')) {
+        Object.defineProperty(item, 'toJSON', plan.descriptor);
+      }
+      try { item[HIDDEN_APPLIED_PLAN] = plan; } catch {}
+      for (let r = 0; r < rLen; r++) {
+        const rel = hiddenRels[r];
+        const related = item[rel.name];
+        if (!related || typeof related !== 'object') continue;
+        applyWithPlan(rel.plan, rel.model, related, seen);
       }
     }
     try { value[HIDDEN_APPLIED_PLAN] = plan; } catch {}

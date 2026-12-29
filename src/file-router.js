@@ -1905,8 +1905,8 @@ function mountPages(app, options) {
             ...njkTpl.metaPatch,
           },
           fsy: pluginDynamicHelpers
-            ? { ...baseHelpers, ...pluginStaticHelpers, ...pluginDynamicHelpers }
-            : { ...baseHelpers, ...pluginStaticHelpers },
+            ? Object.assign(baseHelpers, pluginStaticHelpers, pluginDynamicHelpers)
+            : (pluginStaticHelpers !== EMPTY_OBJECT ? Object.assign(baseHelpers, pluginStaticHelpers) : baseHelpers),
           clientRuntime,
         };
         
@@ -2019,6 +2019,9 @@ function mountPages(app, options) {
           ctx.fsy?.assetManager || getAssetManager()
         );
         ctx.data = pageAssetBundle.data;
+        const rawSsrUrl = req.url || '/';
+        const ssrQIdx = rawSsrUrl.indexOf('?');
+        const ssrPath = ssrQIdx === -1 ? rawSsrUrl : rawSsrUrl.slice(0, ssrQIdx);
         const renderContext = {
           ...ctx.data,
           meta: ctx.meta,
@@ -2027,7 +2030,7 @@ function mountPages(app, options) {
           fsy: ctx.fsy,
           clientRuntime: ctx.clientRuntime,
           req: {
-            path: req.path,
+            path: ssrPath,
             query: req.query,
             params: req.params
           }
@@ -2048,9 +2051,15 @@ function mountPages(app, options) {
           getRenderCtx: () => renderContext,
         });
         
-        // Render the template
-        const templatePath = route.file.split(path.sep).join('/');
-        const nearestLoading = findNearestLoadingTemplate(absolutePagesDir, route.file, isDev);
+        // Render the template (cache normalized templatePath & nearestLoading in production)
+        const templatePath = route._cachedTemplatePath || (route._cachedTemplatePath = route.file.split(path.sep).join('/'));
+        const nearestLoading = !isDev && route._cachedNearestLoading !== undefined
+          ? route._cachedNearestLoading
+          : (() => {
+              const found = findNearestLoadingTemplate(absolutePagesDir, route.file, isDev);
+              if (!isDev) route._cachedNearestLoading = found;
+              return found;
+            })();
         if (nearestLoading) {
           renderContext.loadingTemplate = nearestLoading.loadingRelPath;
         }
