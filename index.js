@@ -2,10 +2,6 @@
  * Webspresso - Minimal file-based SSR framework for Node.js
  */
 
-const { createCoreApp, CoreApp } = require('./core/app');
-const { resolveClientRuntime } = require('./src/client-runtime/resolve');
-const { CLIENT_RUNTIME_BASE } = require('./src/client-runtime/constants');
-
 // Lazy-loaded createApp to avoid eagerly loading Express on pure core/utility imports
 let _createApp = null;
 function createApp(options = {}) {
@@ -14,84 +10,6 @@ function createApp(options = {}) {
   }
   return _createApp(options);
 }
-const {
-  attachDbMiddleware,
-  getAppContext,
-  getDb,
-  hasDb,
-  getShutdownManager,
-  hasShutdownManager,
-  getServiceRegistry,
-  hasServiceRegistry,
-  getCache,
-  hasCache,
-  resetAppContext,
-  setAppContext,
-  requestContextStorage,
-  runWithContext,
-  withContext,
-  getContext,
-  useContext,
-  useDb,
-  useAuth,
-  useUser,
-  useLogger,
-  useReq,
-  useRes,
-  useParams,
-  useQuery,
-  useService,
-  useQueue,
-  useCache,
-  useBreaker,
-  useTransaction,
-} = require('./core/context');
-const {
-  createServiceRegistry,
-  defineService,
-  ServiceRegistry,
-} = require('./core/services');
-const { ShutdownManager, NodeHttpAdapter } = require('./core/shutdown');
-const errors = require('./core/errors');
-const { 
-  mountPages, 
-  filePathToRoute, 
-  extractMethodFromFilename,
-  isRouteGroupSegment,
-  stripRouteGroups,
-  scanDirectory,
-  loadI18n,
-  createTranslator,
-  detectLocale,
-  parseNjkFrontmatter,
-  frontmatterToPatches,
-  loadNjkRouteTemplate,
-  clearNjkFrontmatterCaches,
-} = require('./src/file-router');
-const { 
-  createHelpers, 
-  utils, 
-  AssetManager, 
-  configureAssets, 
-  getAssetManager 
-} = require('./src/helpers');
-const cascading = require('./src/routing/cascading');
-const {
-  PluginManager,
-  createPluginManager,
-  getPluginManager,
-  resetPluginManager
-} = require('./core/plugins');
-
-// Discovery, Pages, API, Modules & Routing primitives
-const { definePage } = require('./src/pages/define-page');
-const { defineApi } = require('./src/api/define-api');
-const { defineModule } = require('./src/modules/define-module');
-const { scanRoutes, discoverAppRoutes } = require('./src/discovery/scan-routes');
-const { generateRouteManifest, loadRouteManifest } = require('./src/discovery/route-manifest');
-const { parseFileRoute } = require('./src/discovery/file-route-parser');
-const { compileRouteTable, RouteTable } = require('./src/routing/route-table');
-const { mountDiscoveredRoutes } = require('./src/routing/mount-discovered-routes');
 
 // Lazy-loaded ORM accessor
 let _orm = null;
@@ -102,258 +20,10 @@ function getOrm() {
   return _orm;
 }
 
-// Lazy-loaded built-in plugins
+// Lazy-loaded built-in plugins (plugins/index.js itself only defines lazy getters)
 const plugins = require('./plugins');
 
-module.exports = {
-  // Main API
-  createApp,
-  createCoreApp,
-  CoreApp,
-  resolveClientRuntime,
-  CLIENT_RUNTIME_BASE,
-
-  attachDbMiddleware,
-  getAppContext,
-  getDb,
-  hasDb,
-  getShutdownManager,
-  hasShutdownManager,
-  getServiceRegistry,
-  hasServiceRegistry,
-  getCache,
-  hasCache,
-  resetAppContext,
-  setAppContext,
-
-  // Ambient Request & Execution Context (AsyncLocalStorage)
-  context: require('./core/context'),
-  appContext: require('./core/context').appContext,
-  requestContext: require('./core/context').requestContext,
-  requestContextStorage,
-  runWithContext,
-  withContext,
-  getContext,
-  useContext,
-  useDb,
-  useAuth,
-  useUser,
-  useLogger,
-  useReq,
-  useRes,
-  useParams,
-  useQuery,
-  useService,
-  useQueue,
-  useCache,
-  useBreaker,
-  useTransaction,
-
-  // Services Layer
-  services: require('./core/services'),
-  createServiceRegistry,
-  defineService,
-  service: defineService,
-  ServiceRegistry,
-  memoize: require('./core/services').memoize,
-  parseTtlMs: require('./core/services').parseTtlMs,
-  stableCacheKey: require('./core/services').stableCacheKey,
-  sanitizeInput: require('./core/services').sanitizeInput,
-  maskSensitiveData: require('./core/services').maskSensitiveData,
-  discoverServices: require('./core/services').discoverServices,
-  filePathToServiceName: require('./core/services').filePathToServiceName,
-  toCamelCase: require('./core/services').toCamelCase,
-  validateServiceInput: require('./core/services').validateServiceInput,
-  executeService: require('./core/services').executeService,
-
-  // Shutdown & Lifecycle
-  ShutdownManager,
-  NodeHttpAdapter,
-
-  // Exceptions & Error Handling
-  errors,
-  WebspressoError: errors.WebspressoError,
-  HttpError: errors.HttpError,
-  BadRequestError: errors.BadRequestError,
-  UnauthorizedError: errors.UnauthorizedError,
-  ForbiddenError: errors.ForbiddenError,
-  NotFoundError: errors.NotFoundError,
-  MethodNotAllowedError: errors.MethodNotAllowedError,
-  ConflictError: errors.ConflictError,
-  PayloadTooLargeError: errors.PayloadTooLargeError,
-  UnsupportedMediaTypeError: errors.UnsupportedMediaTypeError,
-  UnprocessableEntityError: errors.UnprocessableEntityError,
-  RequestTimeoutError: errors.RequestTimeoutError,
-  TooManyRequestsError: errors.TooManyRequestsError,
-  ServiceUnavailableError: errors.ServiceUnavailableError,
-  GatewayTimeoutError: errors.GatewayTimeoutError,
-  CircuitBreakerOpenError: errors.CircuitBreakerOpenError,
-  CircuitBreakerTimeoutError: errors.CircuitBreakerTimeoutError,
-  ValidationError: errors.ValidationError,
-  ConfigurationError: errors.ConfigurationError,
-  PluginError: errors.PluginError,
-  SecurityError: errors.SecurityError,
-  RequestError: errors.RequestError,
-  RequestAbortedError: errors.RequestAbortedError,
-  RouterError: errors.RouterError,
-  RouteNotFoundError: errors.RouteNotFoundError,
-  RouteGenerationError: errors.RouteGenerationError,
-  normalizeError: errors.normalizeError,
-  toErrorResponseObject: errors.toErrorResponseObject,
-  
-  // Router utilities (for advanced use)
-  mountPages,
-  filePathToRoute,
-  extractMethodFromFilename,
-  isRouteGroupSegment,
-  stripRouteGroups,
-  scanDirectory,
-  loadI18n,
-  createTranslator,
-  detectLocale,
-  parseNjkFrontmatter,
-  frontmatterToPatches,
-  loadNjkRouteTemplate,
-  clearNjkFrontmatterCaches,
-  
-  // Template helpers
-  createHelpers,
-  utils,
-
-  // Asset management
-  AssetManager,
-  configureAssets,
-  getAssetManager,
-  
-  // Plugin system
-  PluginManager,
-  createPluginManager,
-  getPluginManager,
-  resetPluginManager,
-
-  // Discovery, Pages, API, Modules & Routing primitives
-  definePage,
-  page: definePage,
-  defineApi,
-  api: defineApi,
-  defineModule,
-  module: defineModule,
-  scanRoutes,
-  discoverAppRoutes,
-  generateRouteManifest,
-  loadRouteManifest,
-  parseFileRoute,
-  compileRouteTable,
-  RouteTable,
-  mountDiscoveredRoutes,
-
-  // SSR Cascading Layouts & Middleware
-  cascading,
-  getDirectoryChain: cascading.getDirectoryChain,
-  templateHasExtends: cascading.templateHasExtends,
-  findCascadingMiddlewareFiles: cascading.findCascadingMiddlewareFiles,
-  loadCascadingMiddlewares: cascading.loadCascadingMiddlewares,
-  runMiddleware: cascading.runMiddleware,
-  runMiddlewareChain: cascading.runMiddlewareChain,
-  findCascadingLayouts: cascading.findCascadingLayouts,
-  executeCascadingLayoutLoads: cascading.executeCascadingLayoutLoads,
-  applyCascadingLayouts: cascading.applyCascadingLayouts,
-  findNearestErrorBoundary: cascading.findNearestErrorBoundary,
-  findNearestLoadingTemplate: cascading.findNearestLoadingTemplate,
-  clearCascadingCaches: cascading.clearCascadingCaches,
-
-  resolveMiddlewares: require('./src/routing/middleware-resolver').resolveMiddlewares,
-  translateValidationIssues: require('./src/api/validation-i18n').translateValidationIssues,
-  getTranslatorForRequest: require('./src/api/validation-i18n').getTranslatorForRequest,
-
-  // HTTP Adapter & Pipeline Layer
-  HttpAdapter: require('./core/http').HttpAdapter,
-  ExpressHttpAdapter: require('./core/http').ExpressHttpAdapter,
-  createExpressHttpAdapter: require('./core/http').createExpressHttpAdapter,
-  HonoHttpAdapter: require('./core/http').HonoHttpAdapter,
-  createHonoHttpAdapter: require('./core/http').createHonoHttpAdapter,
-  runMiddlewares: require('./core/http').runMiddlewares,
-  createPipelineRunner: require('./core/http').createPipelineRunner,
-  enrichRouteError: require('./core/http').enrichRouteError,
-  executeApiPipeline: require('./core/http').executeApiPipeline,
-  executePagePipeline: require('./core/http').executePagePipeline,
-
-  // Authentication & Verification (lazy-loaded below to avoid eager auth subsystem import)
-
-  // Forms & Flash subsystem (AdonisJS & Django-inspired)
-  createFlashMiddleware: require('./core/forms').createFlashMiddleware,
-  normalizeErrors: require('./core/forms').normalizeErrors,
-  renderField: require('./core/forms').renderField,
-  renderFormFor: require('./core/forms').renderFormFor,
-
-  // Authorization & Policies (AdonisJS Bouncer & Django Permissions-inspired)
-  Bouncer: require('./core/auth/bouncer').Bouncer,
-  createBouncer: require('./core/auth/bouncer').createBouncer,
-  createBouncerMiddleware: require('./core/auth/bouncer').createBouncerMiddleware,
-  definePolicy: require('./core/auth/policy').definePolicy,
-  defineGate: require('./core/auth/policy').defineGate,
-  can: require('./core/auth/policy').can,
-  cannot: require('./core/auth/policy').cannot,
-  authorize: require('./core/auth/policy').authorize,
-
-  // Decoupled Events & Signals (AdonisJS Events & Django Signals-inspired)
-  EventDispatcher: require('./core/events').EventDispatcher,
-  createEventDispatcher: require('./core/events').createEventDispatcher,
-  events: require('./core/events').events,
-  Signal: require('./core/events').Signal,
-  defineSignal: require('./core/events').defineSignal,
-  defineListener: require('./core/events').defineListener,
-  loadListeners: require('./core/events').loadListeners,
-
-  // Shared Fetch, Crypto & HTML Utilities
-  fetchWithTimeout: require('./core/utils/fetch').fetchWithTimeout,
-  safeCompare: require('./core/utils/crypto').safeCompare,
-  sha256: require('./core/utils/crypto').sha256,
-  hmacSha256: require('./core/utils/crypto').hmacSha256,
-  randomToken: require('./core/utils/crypto').randomToken,
-  randomId: require('./core/utils/crypto').randomId,
-  base64UrlEncode: require('./core/utils/crypto').base64UrlEncode,
-  base64UrlDecode: require('./core/utils/crypto').base64UrlDecode,
-  escapeHtml: require('./core/utils/html').escapeHtml,
-  unescapeHtml: require('./core/utils/html').unescapeHtml,
-  walkDirectory: require('./core/utils/fs').walkDirectory,
-  walkDirectoryDetailed: require('./core/utils/fs').walkDirectoryDetailed,
-  stripTrailingSlash: require('./core/utils/url').stripTrailingSlash,
-  ensureLeadingSlash: require('./core/utils/url').ensureLeadingSlash,
-  ensureTrailingSlash: require('./core/utils/url').ensureTrailingSlash,
-  stripLeadingSlash: require('./core/utils/url').stripLeadingSlash,
-  joinUrl: require('./core/utils/url').joinUrl,
-  escapeRegExp: require('./core/utils/regex').escapeRegExp,
-  escapeRegex: require('./core/utils/regex').escapeRegExp,
-  globToRegExp: require('./core/utils/regex').globToRegExp,
-  parseDurationSec: require('./core/utils/time').parseDurationSec,
-  parseDuration: require('./core/utils/time').parseDurationSec,
-  parseDurationMs: require('./core/utils/time').parseDurationMs,
-  sleep: require('./core/utils/time').sleep,
-  safeJsonParse: require('./core/utils/json').safeJsonParse,
-  safeJsonStringify: require('./core/utils/json').safeJsonStringify,
-  isValidJson: require('./core/utils/json').isValidJson,
-  toSnakeCase: require('./core/utils/string').toSnakeCase,
-  snakeToCamel: require('./core/utils/string').snakeToCamel,
-  camelToSnake: require('./core/utils/string').camelToSnake,
-  toKebabCase: require('./core/utils/string').toKebabCase,
-  toPascalCase: require('./core/utils/string').toPascalCase,
-  ensureArray: require('./core/utils/object').ensureArray,
-  pick: require('./core/utils/object').pick,
-  omit: require('./core/utils/object').omit,
-  deepClone: require('./core/utils/object').deepClone,
-
-  // Timeout Utilities & Middleware
-  DEFAULT_TIMEOUTS: require('./core/utils/timeout').DEFAULT_TIMEOUTS,
-  normalizeTimeouts: require('./core/utils/timeout').normalizeTimeouts,
-  withTimeout: require('./core/utils/timeout').withTimeout,
-  createTimeoutMiddleware: require('./core/utils/timeout').createTimeoutMiddleware,
-  TimeoutError: require('./core/utils/timeout').TimeoutError,
-  PayloadTooLargeError: errors.PayloadTooLargeError,
-  BadRequestError: errors.BadRequestError,
-};
-
-function defineLazySubmodule(target, namespaceKey, loader, keys) {
+function defineLazySubmodule(target, namespaceKey, loader, keys, aliases) {
   let cached = null;
   const load = () => (cached || (cached = loader()));
   if (namespaceKey) {
@@ -371,7 +41,300 @@ function defineLazySubmodule(target, namespaceKey, loader, keys) {
       get: () => load()[key],
     });
   }
+  if (aliases) {
+    for (const [aliasKey, targetKey] of Object.entries(aliases)) {
+      Object.defineProperty(target, aliasKey, {
+        enumerable: true,
+        configurable: true,
+        get: () => load()[targetKey],
+      });
+    }
+  }
 }
+
+function lazyMod(loader) {
+  let cached = null;
+  return () => (cached || (cached = loader()));
+}
+
+const getApp = lazyMod(() => require('./core/app'));
+const getClientRuntimeResolve = lazyMod(() => require('./src/client-runtime/resolve'));
+const getClientRuntimeConstants = lazyMod(() => require('./src/client-runtime/constants'));
+const getContextMod = lazyMod(() => require('./core/context'));
+const getServicesMod = lazyMod(() => require('./core/services'));
+const getShutdownMod = lazyMod(() => require('./core/shutdown'));
+const getErrorsMod = lazyMod(() => require('./core/errors'));
+const getFileRouterMod = lazyMod(() => require('./src/file-router'));
+const getHelpersMod = lazyMod(() => require('./src/helpers'));
+const getPluginsCoreMod = lazyMod(() => require('./core/plugins'));
+const getDefinePageMod = lazyMod(() => require('./src/pages/define-page'));
+const getDefineApiMod = lazyMod(() => require('./src/api/define-api'));
+const getDefineModuleMod = lazyMod(() => require('./src/modules/define-module'));
+const getScanRoutesMod = lazyMod(() => require('./src/discovery/scan-routes'));
+const getRouteManifestMod = lazyMod(() => require('./src/discovery/route-manifest'));
+const getFileRouteParserMod = lazyMod(() => require('./src/discovery/file-route-parser'));
+const getRouteTableMod = lazyMod(() => require('./src/routing/route-table'));
+const getMountDiscoveredMod = lazyMod(() => require('./src/routing/mount-discovered-routes'));
+const getCascadingMod = lazyMod(() => require('./src/routing/cascading'));
+const getMiddlewareResolverMod = lazyMod(() => require('./src/routing/middleware-resolver'));
+const getValidationI18nMod = lazyMod(() => require('./src/api/validation-i18n'));
+const getHttpMod = lazyMod(() => require('./core/http'));
+const getFormsMod = lazyMod(() => require('./core/forms'));
+const getBouncerMod = lazyMod(() => require('./core/auth/bouncer'));
+const getPolicyMod = lazyMod(() => require('./core/auth/policy'));
+const getEventsMod = lazyMod(() => require('./core/events'));
+const getFetchMod = lazyMod(() => require('./core/utils/fetch'));
+const getCryptoMod = lazyMod(() => require('./core/utils/crypto'));
+const getHtmlMod = lazyMod(() => require('./core/utils/html'));
+const getFsMod = lazyMod(() => require('./core/utils/fs'));
+const getUrlMod = lazyMod(() => require('./core/utils/url'));
+const getRegexMod = lazyMod(() => require('./core/utils/regex'));
+const getTimeMod = lazyMod(() => require('./core/utils/time'));
+const getJsonMod = lazyMod(() => require('./core/utils/json'));
+const getStringMod = lazyMod(() => require('./core/utils/string'));
+const getObjectMod = lazyMod(() => require('./core/utils/object'));
+const getTimeoutMod = lazyMod(() => require('./core/utils/timeout'));
+
+module.exports = {
+  // Main API
+  createApp,
+  get createCoreApp() { return getApp().createCoreApp; },
+  get CoreApp() { return getApp().CoreApp; },
+  get resolveClientRuntime() { return getClientRuntimeResolve().resolveClientRuntime; },
+  get CLIENT_RUNTIME_BASE() { return getClientRuntimeConstants().CLIENT_RUNTIME_BASE; },
+
+  // Ambient Request & Execution Context (AsyncLocalStorage)
+  get context() { return getContextMod(); },
+  get appContext() { return getContextMod().appContext; },
+  get requestContext() { return getContextMod().requestContext; },
+  get attachDbMiddleware() { return getContextMod().attachDbMiddleware; },
+  get getAppContext() { return getContextMod().getAppContext; },
+  get getDb() { return getContextMod().getDb; },
+  get hasDb() { return getContextMod().hasDb; },
+  get getShutdownManager() { return getContextMod().getShutdownManager; },
+  get hasShutdownManager() { return getContextMod().hasShutdownManager; },
+  get getServiceRegistry() { return getContextMod().getServiceRegistry; },
+  get hasServiceRegistry() { return getContextMod().hasServiceRegistry; },
+  get getCache() { return getContextMod().getCache; },
+  get hasCache() { return getContextMod().hasCache; },
+  get resetAppContext() { return getContextMod().resetAppContext; },
+  get setAppContext() { return getContextMod().setAppContext; },
+  get requestContextStorage() { return getContextMod().requestContextStorage; },
+  get runWithContext() { return getContextMod().runWithContext; },
+  get withContext() { return getContextMod().withContext; },
+  get getContext() { return getContextMod().getContext; },
+  get useContext() { return getContextMod().useContext; },
+  get useDb() { return getContextMod().useDb; },
+  get useAuth() { return getContextMod().useAuth; },
+  get useUser() { return getContextMod().useUser; },
+  get useLogger() { return getContextMod().useLogger; },
+  get useReq() { return getContextMod().useReq; },
+  get useRes() { return getContextMod().useRes; },
+  get useParams() { return getContextMod().useParams; },
+  get useQuery() { return getContextMod().useQuery; },
+  get useService() { return getContextMod().useService; },
+  get useQueue() { return getContextMod().useQueue; },
+  get useCache() { return getContextMod().useCache; },
+  get useBreaker() { return getContextMod().useBreaker; },
+  get useTransaction() { return getContextMod().useTransaction; },
+
+  // Services Layer
+  get services() { return getServicesMod(); },
+  get createServiceRegistry() { return getServicesMod().createServiceRegistry; },
+  get defineService() { return getServicesMod().defineService; },
+  get service() { return getServicesMod().defineService; },
+  get ServiceRegistry() { return getServicesMod().ServiceRegistry; },
+  get memoize() { return getServicesMod().memoize; },
+  get parseTtlMs() { return getServicesMod().parseTtlMs; },
+  get stableCacheKey() { return getServicesMod().stableCacheKey; },
+  get sanitizeInput() { return getServicesMod().sanitizeInput; },
+  get maskSensitiveData() { return getServicesMod().maskSensitiveData; },
+  get discoverServices() { return getServicesMod().discoverServices; },
+  get filePathToServiceName() { return getServicesMod().filePathToServiceName; },
+  get toCamelCase() { return getServicesMod().toCamelCase; },
+  get validateServiceInput() { return getServicesMod().validateServiceInput; },
+  get executeService() { return getServicesMod().executeService; },
+
+  // Shutdown & Lifecycle
+  get ShutdownManager() { return getShutdownMod().ShutdownManager; },
+  get NodeHttpAdapter() { return getShutdownMod().NodeHttpAdapter; },
+
+  // Exceptions & Error Handling
+  get errors() { return getErrorsMod(); },
+  get WebspressoError() { return getErrorsMod().WebspressoError; },
+  get HttpError() { return getErrorsMod().HttpError; },
+  get BadRequestError() { return getErrorsMod().BadRequestError; },
+  get UnauthorizedError() { return getErrorsMod().UnauthorizedError; },
+  get ForbiddenError() { return getErrorsMod().ForbiddenError; },
+  get NotFoundError() { return getErrorsMod().NotFoundError; },
+  get MethodNotAllowedError() { return getErrorsMod().MethodNotAllowedError; },
+  get ConflictError() { return getErrorsMod().ConflictError; },
+  get PayloadTooLargeError() { return getErrorsMod().PayloadTooLargeError; },
+  get UnsupportedMediaTypeError() { return getErrorsMod().UnsupportedMediaTypeError; },
+  get UnprocessableEntityError() { return getErrorsMod().UnprocessableEntityError; },
+  get RequestTimeoutError() { return getErrorsMod().RequestTimeoutError; },
+  get TooManyRequestsError() { return getErrorsMod().TooManyRequestsError; },
+  get ServiceUnavailableError() { return getErrorsMod().ServiceUnavailableError; },
+  get GatewayTimeoutError() { return getErrorsMod().GatewayTimeoutError; },
+  get CircuitBreakerOpenError() { return getErrorsMod().CircuitBreakerOpenError; },
+  get CircuitBreakerTimeoutError() { return getErrorsMod().CircuitBreakerTimeoutError; },
+  get ValidationError() { return getErrorsMod().ValidationError; },
+  get ConfigurationError() { return getErrorsMod().ConfigurationError; },
+  get PluginError() { return getErrorsMod().PluginError; },
+  get SecurityError() { return getErrorsMod().SecurityError; },
+  get RequestError() { return getErrorsMod().RequestError; },
+  get RequestAbortedError() { return getErrorsMod().RequestAbortedError; },
+  get RouterError() { return getErrorsMod().RouterError; },
+  get RouteNotFoundError() { return getErrorsMod().RouteNotFoundError; },
+  get RouteGenerationError() { return getErrorsMod().RouteGenerationError; },
+  get normalizeError() { return getErrorsMod().normalizeError; },
+  get toErrorResponseObject() { return getErrorsMod().toErrorResponseObject; },
+
+  // Router utilities (for advanced use)
+  get mountPages() { return getFileRouterMod().mountPages; },
+  get filePathToRoute() { return getFileRouterMod().filePathToRoute; },
+  get extractMethodFromFilename() { return getFileRouterMod().extractMethodFromFilename; },
+  get isRouteGroupSegment() { return getFileRouterMod().isRouteGroupSegment; },
+  get stripRouteGroups() { return getFileRouterMod().stripRouteGroups; },
+  get scanDirectory() { return getFileRouterMod().scanDirectory; },
+  get loadI18n() { return getFileRouterMod().loadI18n; },
+  get createTranslator() { return getFileRouterMod().createTranslator; },
+  get detectLocale() { return getFileRouterMod().detectLocale; },
+  get parseNjkFrontmatter() { return getFileRouterMod().parseNjkFrontmatter; },
+  get frontmatterToPatches() { return getFileRouterMod().frontmatterToPatches; },
+  get loadNjkRouteTemplate() { return getFileRouterMod().loadNjkRouteTemplate; },
+  get clearNjkFrontmatterCaches() { return getFileRouterMod().clearNjkFrontmatterCaches; },
+
+  // Template helpers & Asset management
+  get createHelpers() { return getHelpersMod().createHelpers; },
+  get utils() { return getHelpersMod().utils; },
+  get AssetManager() { return getHelpersMod().AssetManager; },
+  get configureAssets() { return getHelpersMod().configureAssets; },
+  get getAssetManager() { return getHelpersMod().getAssetManager; },
+
+  // Plugin system
+  get PluginManager() { return getPluginsCoreMod().PluginManager; },
+  get createPluginManager() { return getPluginsCoreMod().createPluginManager; },
+  get getPluginManager() { return getPluginsCoreMod().getPluginManager; },
+  get resetPluginManager() { return getPluginsCoreMod().resetPluginManager; },
+
+  // Discovery, Pages, API, Modules & Routing primitives
+  get definePage() { return getDefinePageMod().definePage; },
+  get page() { return getDefinePageMod().definePage; },
+  get defineApi() { return getDefineApiMod().defineApi; },
+  get api() { return getDefineApiMod().defineApi; },
+  get defineModule() { return getDefineModuleMod().defineModule; },
+  get module() { return getDefineModuleMod().defineModule; },
+  get scanRoutes() { return getScanRoutesMod().scanRoutes; },
+  get discoverAppRoutes() { return getScanRoutesMod().discoverAppRoutes; },
+  get generateRouteManifest() { return getRouteManifestMod().generateRouteManifest; },
+  get loadRouteManifest() { return getRouteManifestMod().loadRouteManifest; },
+  get parseFileRoute() { return getFileRouteParserMod().parseFileRoute; },
+  get compileRouteTable() { return getRouteTableMod().compileRouteTable; },
+  get RouteTable() { return getRouteTableMod().RouteTable; },
+  get mountDiscoveredRoutes() { return getMountDiscoveredMod().mountDiscoveredRoutes; },
+
+  // SSR Cascading Layouts & Middleware
+  get cascading() { return getCascadingMod(); },
+  get getDirectoryChain() { return getCascadingMod().getDirectoryChain; },
+  get templateHasExtends() { return getCascadingMod().templateHasExtends; },
+  get findCascadingMiddlewareFiles() { return getCascadingMod().findCascadingMiddlewareFiles; },
+  get loadCascadingMiddlewares() { return getCascadingMod().loadCascadingMiddlewares; },
+  get runMiddleware() { return getCascadingMod().runMiddleware; },
+  get runMiddlewareChain() { return getCascadingMod().runMiddlewareChain; },
+  get findCascadingLayouts() { return getCascadingMod().findCascadingLayouts; },
+  get executeCascadingLayoutLoads() { return getCascadingMod().executeCascadingLayoutLoads; },
+  get applyCascadingLayouts() { return getCascadingMod().applyCascadingLayouts; },
+  get findNearestErrorBoundary() { return getCascadingMod().findNearestErrorBoundary; },
+  get findNearestLoadingTemplate() { return getCascadingMod().findNearestLoadingTemplate; },
+  get clearCascadingCaches() { return getCascadingMod().clearCascadingCaches; },
+
+  get resolveMiddlewares() { return getMiddlewareResolverMod().resolveMiddlewares; },
+  get translateValidationIssues() { return getValidationI18nMod().translateValidationIssues; },
+  get getTranslatorForRequest() { return getValidationI18nMod().getTranslatorForRequest; },
+
+  // HTTP Adapter & Pipeline Layer
+  get HttpAdapter() { return getHttpMod().HttpAdapter; },
+  get ExpressHttpAdapter() { return getHttpMod().ExpressHttpAdapter; },
+  get createExpressHttpAdapter() { return getHttpMod().createExpressHttpAdapter; },
+  get HonoHttpAdapter() { return getHttpMod().HonoHttpAdapter; },
+  get createHonoHttpAdapter() { return getHttpMod().createHonoHttpAdapter; },
+  get runMiddlewares() { return getHttpMod().runMiddlewares; },
+  get createPipelineRunner() { return getHttpMod().createPipelineRunner; },
+  get enrichRouteError() { return getHttpMod().enrichRouteError; },
+  get executeApiPipeline() { return getHttpMod().executeApiPipeline; },
+  get executePagePipeline() { return getHttpMod().executePagePipeline; },
+
+  // Forms & Flash subsystem (AdonisJS & Django-inspired)
+  get createFlashMiddleware() { return getFormsMod().createFlashMiddleware; },
+  get normalizeErrors() { return getFormsMod().normalizeErrors; },
+  get renderField() { return getFormsMod().renderField; },
+  get renderFormFor() { return getFormsMod().renderFormFor; },
+
+  // Authorization & Policies (AdonisJS Bouncer & Django Permissions-inspired)
+  get Bouncer() { return getBouncerMod().Bouncer; },
+  get createBouncer() { return getBouncerMod().createBouncer; },
+  get createBouncerMiddleware() { return getBouncerMod().createBouncerMiddleware; },
+  get definePolicy() { return getPolicyMod().definePolicy; },
+  get defineGate() { return getPolicyMod().defineGate; },
+  get can() { return getPolicyMod().can; },
+  get cannot() { return getPolicyMod().cannot; },
+  get authorize() { return getPolicyMod().authorize; },
+
+  // Decoupled Events & Signals (AdonisJS Events & Django Signals-inspired)
+  get EventDispatcher() { return getEventsMod().EventDispatcher; },
+  get createEventDispatcher() { return getEventsMod().createEventDispatcher; },
+  get events() { return getEventsMod().events; },
+  get Signal() { return getEventsMod().Signal; },
+  get defineSignal() { return getEventsMod().defineSignal; },
+  get defineListener() { return getEventsMod().defineListener; },
+  get loadListeners() { return getEventsMod().loadListeners; },
+
+  // Shared Fetch, Crypto, HTML, FS, URL, Regex, Time, JSON, String & Object Utilities
+  get fetchWithTimeout() { return getFetchMod().fetchWithTimeout; },
+  get safeCompare() { return getCryptoMod().safeCompare; },
+  get sha256() { return getCryptoMod().sha256; },
+  get hmacSha256() { return getCryptoMod().hmacSha256; },
+  get randomToken() { return getCryptoMod().randomToken; },
+  get randomId() { return getCryptoMod().randomId; },
+  get base64UrlEncode() { return getCryptoMod().base64UrlEncode; },
+  get base64UrlDecode() { return getCryptoMod().base64UrlDecode; },
+  get escapeHtml() { return getHtmlMod().escapeHtml; },
+  get unescapeHtml() { return getHtmlMod().unescapeHtml; },
+  get walkDirectory() { return getFsMod().walkDirectory; },
+  get walkDirectoryDetailed() { return getFsMod().walkDirectoryDetailed; },
+  get stripTrailingSlash() { return getUrlMod().stripTrailingSlash; },
+  get ensureLeadingSlash() { return getUrlMod().ensureLeadingSlash; },
+  get ensureTrailingSlash() { return getUrlMod().ensureTrailingSlash; },
+  get stripLeadingSlash() { return getUrlMod().stripLeadingSlash; },
+  get joinUrl() { return getUrlMod().joinUrl; },
+  get escapeRegExp() { return getRegexMod().escapeRegExp; },
+  get escapeRegex() { return getRegexMod().escapeRegExp; },
+  get globToRegExp() { return getRegexMod().globToRegExp; },
+  get parseDurationSec() { return getTimeMod().parseDurationSec; },
+  get parseDuration() { return getTimeMod().parseDurationSec; },
+  get parseDurationMs() { return getTimeMod().parseDurationMs; },
+  get sleep() { return getTimeMod().sleep; },
+  get safeJsonParse() { return getJsonMod().safeJsonParse; },
+  get safeJsonStringify() { return getJsonMod().safeJsonStringify; },
+  get isValidJson() { return getJsonMod().isValidJson; },
+  get toSnakeCase() { return getStringMod().toSnakeCase; },
+  get snakeToCamel() { return getStringMod().snakeToCamel; },
+  get camelToSnake() { return getStringMod().camelToSnake; },
+  get toKebabCase() { return getStringMod().toKebabCase; },
+  get toPascalCase() { return getStringMod().toPascalCase; },
+  get ensureArray() { return getObjectMod().ensureArray; },
+  get pick() { return getObjectMod().pick; },
+  get omit() { return getObjectMod().omit; },
+  get deepClone() { return getObjectMod().deepClone; },
+
+  // Timeout Utilities & Middleware
+  get DEFAULT_TIMEOUTS() { return getTimeoutMod().DEFAULT_TIMEOUTS; },
+  get normalizeTimeouts() { return getTimeoutMod().normalizeTimeouts; },
+  get withTimeout() { return getTimeoutMod().withTimeout; },
+  get createTimeoutMiddleware() { return getTimeoutMod().createTimeoutMiddleware; },
+  get TimeoutError() { return getTimeoutMod().TimeoutError; },
+};
 
 defineLazySubmodule(module.exports, 'compression', () => require('./core/compression'), [
   'supportsBrotli',

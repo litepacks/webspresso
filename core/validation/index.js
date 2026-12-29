@@ -4,55 +4,59 @@
  * @module core/validation
  */
 
-const z = require('zod');
 const { extendZ, generateNanoid, zodNanoid } = require('../orm/utils/nanoid');
 
-/**
- * Standard Zod instance extended with z.nanoid() for framework-wide validation.
- */
-const zExtended = extendZ(z);
+let _zExtended = null;
+function getZ() {
+  if (_zExtended) return _zExtended;
+  const z = require('zod');
+  const zExtended = extendZ(z);
 
-// Ensure asynchronous refinements and superRefinements never leak dangling unhandled rejections
-// if evaluated during a synchronous parse attempt before falling back to async parsing.
-if (z.ZodType && z.ZodType.prototype && typeof z.ZodType.prototype._refinement === 'function' && !z.ZodType.prototype._refinement.__webspresso_wrapped) {
-  const origRefinement = z.ZodType.prototype._refinement;
-  const wrappedRefinement = function (refinement) {
-    const wrapped = (val, ctx) => {
-      const res = refinement(val, ctx);
-      if (res && typeof res.catch === 'function') {
-        res.catch(() => {});
-      }
-      return res;
-    };
-    return origRefinement.call(this, wrapped);
-  };
-  wrappedRefinement.__webspresso_wrapped = true;
-  z.ZodType.prototype._refinement = wrappedRefinement;
-} else if (z.ZodType && z.ZodType.prototype && typeof z.ZodType.prototype.refine === 'function' && !z.ZodType.prototype.refine.__webspresso_wrapped) {
-  const origRefine = z.ZodType.prototype.refine;
-  const wrappedRefine = function (check, params) {
-    const wrappedCheck = typeof check === 'function'
-      ? (val) => {
-          const res = check(val);
-          if (res && typeof res.catch === 'function') {
-            res.catch(() => {});
-          }
-          return res;
+  // Ensure asynchronous refinements and superRefinements never leak dangling unhandled rejections
+  // if evaluated during a synchronous parse attempt before falling back to async parsing.
+  if (z.ZodType && z.ZodType.prototype && typeof z.ZodType.prototype._refinement === 'function' && !z.ZodType.prototype._refinement.__webspresso_wrapped) {
+    const origRefinement = z.ZodType.prototype._refinement;
+    const wrappedRefinement = function (refinement) {
+      const wrapped = (val, ctx) => {
+        const res = refinement(val, ctx);
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
         }
-      : check;
-    return origRefine.call(this, wrappedCheck, params);
-  };
-  wrappedRefine.__webspresso_wrapped = true;
-  z.ZodType.prototype.refine = wrappedRefine;
-}
+        return res;
+      };
+      return origRefinement.call(this, wrapped);
+    };
+    wrappedRefinement.__webspresso_wrapped = true;
+    z.ZodType.prototype._refinement = wrappedRefinement;
+  } else if (z.ZodType && z.ZodType.prototype && typeof z.ZodType.prototype.refine === 'function' && !z.ZodType.prototype.refine.__webspresso_wrapped) {
+    const origRefine = z.ZodType.prototype.refine;
+    const wrappedRefine = function (check, params) {
+      const wrappedCheck = typeof check === 'function'
+        ? (val) => {
+            const res = check(val);
+            if (res && typeof res.catch === 'function') {
+              res.catch(() => {});
+            }
+            return res;
+          }
+        : check;
+      return origRefine.call(this, wrappedCheck, params);
+    };
+    wrappedRefine.__webspresso_wrapped = true;
+    z.ZodType.prototype.refine = wrappedRefine;
+  }
 
-if (z.ZodError && z.ZodError.prototype && !Object.getOwnPropertyDescriptor(z.ZodError.prototype, 'errors')) {
-  Object.defineProperty(z.ZodError.prototype, 'errors', {
-    get() {
-      return this.issues;
-    },
-    configurable: true,
-  });
+  if (z.ZodError && z.ZodError.prototype && !Object.getOwnPropertyDescriptor(z.ZodError.prototype, 'errors')) {
+    Object.defineProperty(z.ZodError.prototype, 'errors', {
+      get() {
+        return this.issues;
+      },
+      configurable: true,
+    });
+  }
+
+  _zExtended = zExtended;
+  return _zExtended;
 }
 
 const MAX_DEPTH = 64;
@@ -169,7 +173,9 @@ function sanitizeInput(input) {
 }
 
 const validation = {
-  z: zExtended,
+  get z() {
+    return getZ();
+  },
   extendZ,
   generateNanoid,
   zodNanoid,

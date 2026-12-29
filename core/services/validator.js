@@ -5,8 +5,11 @@
  */
 
 const { ValidationError } = require('../errors');
-const { z: zForServices, sanitizeInput, hasDangerousKeys } = require('../validation');
-const z = zForServices;
+const validation = require('../validation');
+const { sanitizeInput, hasDangerousKeys } = validation;
+function getZ() {
+  return validation.z;
+}
 
 const descriptorCache = new Map();
 
@@ -19,6 +22,7 @@ function descriptorToZod(typeName) {
   const cached = descriptorCache.get(typeName);
   if (cached) return cached;
 
+  const z = getZ();
   const isOptional = typeName.endsWith('?');
   const baseType = isOptional ? typeName.slice(0, -1).toLowerCase() : typeName.toLowerCase();
 
@@ -45,7 +49,7 @@ function descriptorToZod(typeName) {
       schema = z.string().uuid();
       break;
     case 'nanoid':
-      schema = zForServices.nanoid ? zForServices.nanoid() : z.string();
+      schema = z.nanoid ? z.nanoid() : z.string();
       break;
     case 'array':
       schema = z.array(z.any());
@@ -73,6 +77,7 @@ function descriptorToZod(typeName) {
 }
 
 function shapeFromDescriptor(descriptorObj) {
+  const z = getZ();
   const shape = {};
   for (const [key, val] of Object.entries(descriptorObj)) {
     if (typeof val === 'string') {
@@ -111,13 +116,14 @@ function compileServiceSchema(rawSchema) {
 
   let compiled = null;
 
-  // If already a Zod schema
-  if (rawSchema instanceof z.ZodType || typeof rawSchema.safeParse === 'function') {
+  // If already a Zod schema (duck-typed first to avoid loading zod when unneeded)
+  if (typeof rawSchema.safeParse === 'function') {
     compiled = rawSchema;
   } else if (typeof rawSchema === 'function') {
     // If function: check if ({ z }) schema compiler or custom validator function
     try {
-      const res = rawSchema({ z: zForServices });
+      const z = getZ();
+      const res = rawSchema({ z });
       if (res && (res instanceof z.ZodType || typeof res.safeParse === 'function')) {
         compiled = res;
       } else if (res && typeof res === 'object' && !(res instanceof Promise) && typeof res.then !== 'function' && (res.constructor === Object || !res.constructor)) {
@@ -136,8 +142,8 @@ function compileServiceSchema(rawSchema) {
       compiled = rawSchema;
     }
   } else if (typeof rawSchema === 'object' && rawSchema !== null) {
-    if (rawSchema.input && (rawSchema.input instanceof z.ZodType || typeof rawSchema.input.safeParse === 'function' || (typeof rawSchema.input === 'object' && rawSchema.input !== null))) {
-      compiled = (rawSchema.input instanceof z.ZodType || typeof rawSchema.input.safeParse === 'function')
+    if (rawSchema.input && (typeof rawSchema.input.safeParse === 'function' || (typeof rawSchema.input === 'object' && rawSchema.input !== null))) {
+      compiled = (typeof rawSchema.input.safeParse === 'function')
         ? rawSchema.input
         : shapeFromDescriptor(rawSchema.input);
     } else {
@@ -291,7 +297,7 @@ function validateServiceInput(schema, input, serviceName, options = {}) {
   }
 
   // 1. Zod schema validation
-  if (compiled instanceof z.ZodType || typeof compiled.safeParse === 'function') {
+  if (typeof compiled.safeParse === 'function') {
     try {
       let result;
       if (compiled._zod && typeof compiled._zod.run === 'function') {
@@ -423,7 +429,9 @@ function validateServiceInput(schema, input, serviceName, options = {}) {
 }
 
 module.exports = {
-  z: zForServices,
+  get z() {
+    return getZ();
+  },
   compileServiceSchema,
   descriptorToZod,
   formatZodErrors,

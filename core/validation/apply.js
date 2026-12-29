@@ -6,9 +6,14 @@
  * @module core/validation/apply
  */
 
-const { ensureZodCompat } = require('./zod-introspect');
 const { sanitizeInput } = require('./index');
-ensureZodCompat();
+
+let _zodCompatEnsured = false;
+function ensureCompatOnce() {
+  if (_zodCompatEnsured) return;
+  _zodCompatEnsured = true;
+  require('./zod-introspect').ensureZodCompat();
+}
 
 const EMPTY_INPUT = Object.freeze({
   body: undefined,
@@ -42,6 +47,8 @@ function applySchema(req, compiledSchema) {
     req.input = EMPTY_INPUT;
     return;
   }
+
+  ensureCompatOnce();
 
   // Initialize req.input
   const input = {

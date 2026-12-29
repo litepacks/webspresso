@@ -8,9 +8,21 @@ const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
 const { AsyncLocalStorage } = require('async_hooks');
-const express = require('express');
-const helmet = require('helmet');
-const nunjucks = require('nunjucks');
+let _express = null;
+function getExpress() {
+  if (!_express) _express = require('express');
+  return _express;
+}
+let _helmet = null;
+function getHelmet() {
+  if (!_helmet) _helmet = require('helmet');
+  return _helmet;
+}
+let _nunjucks = null;
+function getNunjucks() {
+  if (!_nunjucks) _nunjucks = require('nunjucks');
+  return _nunjucks;
+}
 const {
   DEFAULT_TIMEOUTS,
   normalizeTimeouts,
@@ -223,7 +235,7 @@ function canonicalTemplateKey(name) {
 }
 
 function configureSafeNunjucks(templateDirs, options = {}) {
-  const env = nunjucks.configure(templateDirs, options);
+  const env = getNunjucks().configure(templateDirs, options);
   if (options.precompiledLoader && Array.isArray(env.loaders)) {
     options.precompiledLoader.cache = options.precompiledLoader.cache || {};
     env.loaders.unshift(options.precompiledLoader);
@@ -865,6 +877,7 @@ function createApp(options = {}) {
   }
 
   // Create Express application instance
+  const express = getExpress();
   const app = express();
 
   // Create or adopt Core Application instance (services, db, events, cache, breakers, shutdown)
@@ -1480,7 +1493,7 @@ function createApp(options = {}) {
       }
     }
 
-    const helmetMw = helmet(finalConfig);
+    const helmetMw = getHelmet()(finalConfig);
 
     // Check if configuration uses purely static directives (no per-request dynamic functions)
     let isDynamicCsp = false;
