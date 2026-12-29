@@ -300,73 +300,89 @@ function setupLimitsMiddleware(app, options = {}) {
     };
   }
 
-  // Global JSON Parser
+  const hasExcludes = allExcludes.length > 0;
+  const globalParsers = [];
+
   if (limits.json.enabled) {
-    const jsonParserFn = express.json({
+    globalParsers.push(express.json({
       ...limits.json.options,
       limit: limits.json.limit,
       strict: limits.json.strict,
       verify: globalVerify(limits.json.verify),
-    });
-
-    app.use(function jsonParser(req, res, next) {
-      if (req._body || shouldSkipBodyParser(req, allExcludes)) {
-        return next();
-      }
-      jsonParserFn(req, res, next);
-    });
+    }));
   }
 
-  // Global URL-Encoded Parser
   if (limits.urlencoded.enabled) {
-    const urlencodedParserFn = express.urlencoded({
+    globalParsers.push(express.urlencoded({
       ...limits.urlencoded.options,
       limit: limits.urlencoded.limit,
       extended: limits.urlencoded.extended,
       parameterLimit: limits.urlencoded.parameterLimit,
       verify: globalVerify(limits.urlencoded.verify),
-    });
-
-    app.use(function urlencodedParser(req, res, next) {
-      if (req._body || shouldSkipBodyParser(req, allExcludes)) {
-        return next();
-      }
-      urlencodedParserFn(req, res, next);
-    });
+    }));
   }
 
-  // Global Raw Body Parser
   if (limits.raw.enabled) {
-    const rawParser = express.raw({
+    globalParsers.push(express.raw({
       ...limits.raw.options,
       limit: limits.raw.limit,
       type: limits.raw.type,
       verify: globalVerify(limits.raw.verify),
-    });
-
-    app.use((req, res, next) => {
-      if (req._body || shouldSkipBodyParser(req, allExcludes)) {
-        return next();
-      }
-      rawParser(req, res, next);
-    });
+    }));
   }
 
-  // Global Text Parser
   if (limits.text.enabled) {
-    const textParser = express.text({
+    globalParsers.push(express.text({
       ...limits.text.options,
       limit: limits.text.limit,
       type: limits.text.type,
       verify: globalVerify(limits.text.verify),
-    });
+    }));
+  }
 
-    app.use((req, res, next) => {
-      if (req._body || shouldSkipBodyParser(req, allExcludes)) {
-        return next();
-      }
-      textParser(req, res, next);
-    });
+  if (globalParsers.length > 0) {
+    // Named `jsonParser` when JSON parsing is enabled to preserve middleware introspection contracts
+    const bodyParserMiddleware = limits.json.enabled
+      ? function jsonParser(req, res, next) {
+          if (req._body) return next();
+          // Fast-path: skip all body parsers in 1 check for bodyless GET/HEAD/DELETE requests
+          const hdrs = req.headers;
+          if (!hdrs['content-length'] && !hdrs['transfer-encoding']) {
+            return next();
+          }
+          if (hasExcludes && shouldSkipBodyParser(req, allExcludes)) {
+            return next();
+          }
+          let idx = 0;
+          const runNext = (err) => {
+            if (err || req._body || idx >= globalParsers.length) {
+              return next(err);
+            }
+            const parser = globalParsers[idx++];
+            parser(req, res, runNext);
+          };
+          runNext();
+        }
+      : function unifiedBodyParsers(req, res, next) {
+          if (req._body) return next();
+          const hdrs = req.headers;
+          if (!hdrs['content-length'] && !hdrs['transfer-encoding']) {
+            return next();
+          }
+          if (hasExcludes && shouldSkipBodyParser(req, allExcludes)) {
+            return next();
+          }
+          let idx = 0;
+          const runNext = (err) => {
+            if (err || req._body || idx >= globalParsers.length) {
+              return next(err);
+            }
+            const parser = globalParsers[idx++];
+            parser(req, res, runNext);
+          };
+          runNext();
+        };
+    app.use(bodyParserMiddleware);
   }
 
   return limits;

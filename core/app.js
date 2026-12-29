@@ -408,21 +408,45 @@ class CoreApp {
    */
   createContext(extra = {}) {
     const ctx = Object.create(this.context);
-    Object.assign(ctx, extra);
-    ctx.service = (subName, subInput, subOpts) =>
-      this.service(subName, subInput, ctx, subOpts);
-    ctx.service.call = ctx.service;
-    ctx.service.execute = ctx.service;
-    ctx.service.invalidate = (subName, subInput, subCtx) =>
-      this.serviceRegistry.invalidate(subName, subInput, subCtx || ctx);
-    ctx.service.clearCache = (subName) =>
-      this.serviceRegistry.clearCache(subName);
-    ctx.service.invalidateByTag = (tag, serviceName) =>
-      this.serviceRegistry.invalidateByTag(tag, serviceName);
-    ctx.service.invalidateByTags = (tags, serviceName) =>
-      this.serviceRegistry.invalidateByTags(tags, serviceName);
-    ctx.service.invalidateTag = ctx.service.invalidateByTag;
-    ctx.service.invalidateTags = ctx.service.invalidateByTags;
+    if (extra) {
+      Object.assign(ctx, extra);
+    }
+    const coreApp = this;
+    Object.defineProperty(ctx, 'service', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const svc = (subName, subInput, subOpts) =>
+          coreApp.service(subName, subInput, ctx, subOpts);
+        svc.call = svc;
+        svc.execute = svc;
+        svc.invalidate = (subName, subInput, subCtx) =>
+          coreApp.serviceRegistry.invalidate(subName, subInput, subCtx || ctx);
+        svc.clearCache = (subName) =>
+          coreApp.serviceRegistry.clearCache(subName);
+        svc.invalidateByTag = (tag, serviceName) =>
+          coreApp.serviceRegistry.invalidateByTag(tag, serviceName);
+        svc.invalidateByTags = (tags, serviceName) =>
+          coreApp.serviceRegistry.invalidateByTags(tags, serviceName);
+        svc.invalidateTag = svc.invalidateByTag;
+        svc.invalidateTags = svc.invalidateByTags;
+        Object.defineProperty(ctx, 'service', {
+          value: svc,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+        return svc;
+      },
+      set(val) {
+        Object.defineProperty(ctx, 'service', {
+          value: val,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+      },
+    });
     return ctx;
   }
 

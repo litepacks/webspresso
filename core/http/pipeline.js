@@ -39,6 +39,34 @@ const {
 const MAX_TEMPLATE_EXISTS_CACHE = 2000;
 const _njkTemplateExistsCache = new Map();
 
+const API_CTX_PROTO = {
+  hasFeature(k, c) {
+    return this.req && typeof this.req.hasFeature === 'function' ? this.req.hasFeature(k, c) : false;
+  },
+  getVariant(k, c) {
+    return this.req && typeof this.req.getVariant === 'function' ? this.req.getVariant(k, c) : null;
+  },
+  sse(sourceOrOptions, maybeOptions) {
+    return this.res && typeof this.res.sse === 'function' ? this.res.sse(sourceOrOptions, maybeOptions) : null;
+  },
+  streamText(sourceOrCallback, maybeOptions) {
+    return this.res && typeof this.res.streamText === 'function' ? this.res.streamText(sourceOrCallback, maybeOptions) : null;
+  },
+  streamJson(sourceOrCallback, maybeOptions) {
+    return this.res && typeof this.res.streamJson === 'function' ? this.res.streamJson(sourceOrCallback, maybeOptions) : null;
+  },
+  result(data, meta) {
+    return apiResult(data, meta);
+  },
+  apiResult(data, meta) {
+    return apiResult(data, meta);
+  },
+};
+
+function sharedResApiResult(data, meta) {
+  return sendApiResult(this.req, this, apiResult(data, meta));
+}
+
 /**
  * Checks whether a companion Nunjucks template exists without blocking the event loop.
  * Uses a bounded in-memory cache in non-dev mode.
@@ -307,11 +335,29 @@ async function executeApiPipeline(params) {
       : (descriptor._routeDir = descriptor.file ? path.dirname(descriptor.file) : '');
 
     if (descriptor.file && pagesDir) {
-      let cascadingMw = [];
-      const absPagesDir = path.resolve(pagesDir);
-      const relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
-      if (relFile && !relFile.startsWith('..') && !path.isAbsolute(relFile)) {
-        cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
+      let cascadingMw = null;
+      if (!isDev && descriptor._cachedCascadingMw && descriptor._cachedCascadingPagesDir === pagesDir && descriptor._cachedCascadingMiddlewaresRef === context.middlewares) {
+        cascadingMw = descriptor._cachedCascadingMw;
+      } else {
+        let absPagesDir = descriptor._cachedAbsPagesDir;
+        let relFile = descriptor._cachedRelFile;
+        if (descriptor._cachedPagesDirKey !== pagesDir) {
+          absPagesDir = path.resolve(pagesDir);
+          relFile = path.isAbsolute(descriptor.file) ? path.relative(absPagesDir, descriptor.file) : descriptor.file;
+          descriptor._cachedPagesDirKey = pagesDir;
+          descriptor._cachedAbsPagesDir = absPagesDir;
+          descriptor._cachedRelFile = relFile;
+        }
+        if (relFile && !relFile.startsWith('..') && !path.isAbsolute(relFile)) {
+          cascadingMw = loadCascadingMiddlewares(absPagesDir, relFile, context.middlewares || {}, isDev);
+        } else {
+          cascadingMw = [];
+        }
+        if (!isDev) {
+          descriptor._cachedCascadingMw = cascadingMw;
+          descriptor._cachedCascadingPagesDir = pagesDir;
+          descriptor._cachedCascadingMiddlewaresRef = context.middlewares;
+        }
       }
 
       if (cascadingMw.length > 0) {
@@ -448,41 +494,33 @@ async function executeApiPipeline(params) {
       }
     }
 
-    // 3. Build Context
+    // 3. Build Context (prototype-backed helpers avoid 7 per-request closure allocations)
     const tr = getTranslatorForRequest(req, { pagesDir, routeDir, isDev });
     appendLocaleVaryHeader(res);
 
-    const apiCtx = {
-      req,
-      res,
-      params: req.params || {},
-      query: req.query || {},
-      body: req.body || {},
-      input: req.input,
-      locale: tr.locale,
-      t: tr.t,
-      service: req.service
-        ? req.service
-        : (name, input, opts) =>
-            serviceRegistry ? serviceRegistry.call(name, input, req.context || { req, res, db, user: req.user, session: req.session }, opts) : null,
-      module: descriptor.module || null,
-      config: appOptions,
-      logger: req.logger || console,
-      db,
-      user: req.user,
-      auth: req.auth,
-      session: req.session,
-      queue: req.queue || context.queue || null,
-      cache: req.cache || context.cache || null,
-      flags: req.flags || null,
-      hasFeature: typeof req.hasFeature === 'function' ? (k, c) => req.hasFeature(k, c) : () => false,
-      getVariant: typeof req.getVariant === 'function' ? (k, c) => req.getVariant(k, c) : () => null,
-      sse: (sourceOrOptions, maybeOptions) => (res && typeof res.sse === 'function' ? res.sse(sourceOrOptions, maybeOptions) : null),
-      streamText: (sourceOrCallback, maybeOptions) => (res && typeof res.streamText === 'function' ? res.streamText(sourceOrCallback, maybeOptions) : null),
-      streamJson: (sourceOrCallback, maybeOptions) => (res && typeof res.streamJson === 'function' ? res.streamJson(sourceOrCallback, maybeOptions) : null),
-      result: (data, meta) => apiResult(data, meta),
-      apiResult: (data, meta) => apiResult(data, meta),
-    };
+    const apiCtx = Object.create(API_CTX_PROTO);
+    apiCtx.req = req;
+    apiCtx.res = res;
+    apiCtx.params = req.params || {};
+    apiCtx.query = req.query || {};
+    apiCtx.body = req.body || {};
+    apiCtx.input = req.input;
+    apiCtx.locale = tr.locale;
+    apiCtx.t = tr.t;
+    apiCtx.service = req.service
+      ? req.service
+      : (name, input, opts) =>
+          serviceRegistry ? serviceRegistry.call(name, input, req.context || { req, res, db, user: req.user, session: req.session }, opts) : null;
+    apiCtx.module = descriptor.module || null;
+    apiCtx.config = appOptions;
+    apiCtx.logger = req.logger || console;
+    apiCtx.db = db;
+    apiCtx.user = req.user;
+    apiCtx.auth = req.auth;
+    apiCtx.session = req.session;
+    apiCtx.queue = req.queue || context.queue || null;
+    apiCtx.cache = req.cache || context.cache || null;
+    apiCtx.flags = req.flags || null;
 
     ensureRequestMemo(req, apiCtx);
 
@@ -491,7 +529,9 @@ async function executeApiPipeline(params) {
       res.service = apiCtx.service;
       res.input = apiCtx.input;
       res.module = apiCtx.module;
-      res.apiResult = (data, meta) => sendApiResult(req, res, apiResult(data, meta));
+      if (!res.apiResult) {
+        res.apiResult = sharedResApiResult;
+      }
     }
 
     // 4. Execute within Ambient Request Context
@@ -899,16 +939,19 @@ async function executePagePipeline(params) {
         return new Promise((resolve, reject) => {
           nunjucks.render(njkCandidate, templateData, (err, rawHtml) => {
             if (err) return reject(err);
-            resolvePendingSsrFragments(rawHtml, req)
-              .then((resolvedHtml) => {
-                const html = maybeInjectClientI18n(resolvedHtml);
-                if (res && !res.headersSent && !res.writableEnded && !res.finished) {
-                  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-                  res.send(html);
-                }
-                resolve(html);
-              })
-              .catch(reject);
+            const finishHtml = (resolvedHtml) => {
+              const html = maybeInjectClientI18n(resolvedHtml);
+              if (res && !res.headersSent && !res.writableEnded && !res.finished) {
+                res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                res.send(html);
+              }
+              resolve(html);
+            };
+            if (req.__pendingSsrFragments && req.__pendingSsrFragments.length > 0) {
+              resolvePendingSsrFragments(rawHtml, req).then(finishHtml).catch(reject);
+            } else {
+              finishHtml(rawHtml);
+            }
           });
         });
       }

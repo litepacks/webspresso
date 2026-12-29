@@ -675,19 +675,19 @@ function getPluginRegisteredFragment(name) {
  * Uses the exact same `executeAndRenderFragment` pipeline for initial SSR as subsequent refreshes!
  */
 function attachSsrFragmentHelper({ req, res, ctx, pageMod, pagePath, nunjucksEnv, fsy, getRenderCtx }) {
-  if (!req.__pendingSsrFragments) {
-    req.__pendingSsrFragments = [];
-  }
-  if (!req.__ssrFragmentCounts) {
-    req.__ssrFragmentCounts = new Map();
-  }
-  if (!req.__renderedFragmentInstances) {
-    req.__renderedFragmentInstances = new Set();
-  }
-
   const fragmentsMap = (pageMod && pageMod.fragments) || {};
 
   function renderFragmentHelper(name, rawInput = {}, options = {}) {
+    if (!req.__pendingSsrFragments) {
+      req.__pendingSsrFragments = [];
+    }
+    if (!req.__ssrFragmentCounts) {
+      req.__ssrFragmentCounts = new Map();
+    }
+    if (!req.__renderedFragmentInstances) {
+      req.__renderedFragmentInstances = new Set();
+    }
+
     const cleanName = String(name || '').trim();
     const fragmentDef =
       (Object.prototype.hasOwnProperty.call(fragmentsMap, cleanName) ? fragmentsMap[cleanName] : null) ||

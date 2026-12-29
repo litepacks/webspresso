@@ -929,9 +929,34 @@ const hasOwn = Object.prototype.hasOwnProperty;
  * without duplicating existing entries or overwriting `Vary: *`.
  * @param {Object} res
  */
+const LOCALE_VARY_DEFAULT = 'Accept-Language, X-Webspresso-Locale';
+
 function appendLocaleVaryHeader(res) {
   if (!res || res.headersSent || typeof res.setHeader !== 'function') return;
   const existing = typeof res.getHeader === 'function' ? res.getHeader('Vary') : null;
+  if (!existing) {
+    res.setHeader('Vary', LOCALE_VARY_DEFAULT);
+    return;
+  }
+  if (existing === LOCALE_VARY_DEFAULT || existing === '*') return;
+  if (typeof existing === 'string') {
+    const trimmed = existing.trim();
+    if (!trimmed) {
+      res.setHeader('Vary', LOCALE_VARY_DEFAULT);
+      return;
+    }
+    const lower = trimmed.toLowerCase();
+    if (lower === '*') return;
+    const hasLang = lower.includes('accept-language');
+    const hasLoc = lower.includes('x-webspresso-locale');
+    if (hasLang && hasLoc) return;
+    if (!hasLang && !hasLoc) {
+      res.setHeader('Vary', `${trimmed}, ${LOCALE_VARY_DEFAULT}`);
+      return;
+    }
+    res.setHeader('Vary', hasLang ? `${trimmed}, X-Webspresso-Locale` : `${trimmed}, Accept-Language`);
+    return;
+  }
   const currentList = [];
   if (Array.isArray(existing)) {
     for (const item of existing) {
@@ -939,11 +964,6 @@ function appendLocaleVaryHeader(res) {
         const trimmed = part.trim();
         if (trimmed) currentList.push(trimmed);
       }
-    }
-  } else if (typeof existing === 'string' && existing.trim()) {
-    for (const part of existing.split(',')) {
-      const trimmed = part.trim();
-      if (trimmed) currentList.push(trimmed);
     }
   }
   const seen = new Set(currentList.map((h) => h.toLowerCase()));
@@ -2024,7 +2044,9 @@ function mountPages(app, options) {
           html = applyCascadingLayouts(nunjucks, cascadingLayouts, html, renderContext, isDev);
         }
 
-        html = await resolvePendingSsrFragments(html, req);
+        if (req.__pendingSsrFragments && req.__pendingSsrFragments.length > 0) {
+          html = await resolvePendingSsrFragments(html, req);
+        }
 
         if (config?.clientI18n && typeof config.clientI18n === 'object') {
           const clientMessages = selectClientTranslations(

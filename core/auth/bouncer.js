@@ -121,12 +121,19 @@ class Bouncer {
 
       // Check permissions array or set
       const perms = this.user.permissions;
-      if (Array.isArray(perms) || perms instanceof Set) {
-        const permSet = perms instanceof Set ? perms : new Set(perms);
-        if (permSet.has('*') || permSet.has(fullPerm)) {
+      if (Array.isArray(perms)) {
+        const policyWildcard = policy ? `${policy.toLowerCase()}.*` : null;
+        for (let i = 0; i < perms.length; i++) {
+          const p = perms[i];
+          if (p === '*' || p === fullPerm || (policyWildcard !== null && p === policyWildcard)) {
+            return true;
+          }
+        }
+      } else if (perms instanceof Set) {
+        if (perms.has('*') || perms.has(fullPerm)) {
           return true;
         }
-        if (policy && permSet.has(`${policy.toLowerCase()}.*`)) {
+        if (policy && perms.has(`${policy.toLowerCase()}.*`)) {
           return true;
         }
       }
@@ -203,7 +210,57 @@ function createBouncer(user = null, policyManager = defaultPolicyManager) {
 }
 
 /**
- * Express middleware that attaches `req.bouncer` automatically
+ * Prototype-backed request Bouncer that resolves req.user dynamically
+ * without per-instance Object.defineProperty transitions.
+ */
+class RequestBouncer extends Bouncer {
+  constructor(req, policyManager) {
+    super(null, policyManager);
+    this._req = req;
+  }
+
+  get user() {
+    const req = this._req;
+    if (req.user) return req.user;
+    if (req.auth) {
+      return typeof req.auth.user === 'function' ? req.auth.user() : req.auth.user;
+    }
+    return null;
+  }
+
+  set user(val) {
+    if (this._req) {
+      this._req.user = val;
+    }
+  }
+}
+
+const BOUNCER_POLICY_MANAGER_KEY = Symbol('webspresso.bouncerPolicyManager');
+const BOUNCER_DESCRIPTOR = {
+  configurable: true,
+  enumerable: true,
+  get() {
+    const bouncer = new RequestBouncer(this, this[BOUNCER_POLICY_MANAGER_KEY]);
+    Object.defineProperty(this, 'bouncer', {
+      value: bouncer,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+    return bouncer;
+  },
+  set(val) {
+    Object.defineProperty(this, 'bouncer', {
+      value: val,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+  },
+};
+
+/**
+ * Express middleware that attaches `req.bouncer` lazily on first access
  * @param {Object} [options={}]
  * @returns {import('express').RequestHandler}
  */
@@ -211,24 +268,8 @@ function createBouncerMiddleware(options = {}) {
   const policyManager = options.policyManager || defaultPolicyManager;
 
   return function bouncerMiddleware(req, res, next) {
-    const resolveUser = () => {
-      if (req.user) return req.user;
-      if (req.auth) {
-        return typeof req.auth.user === 'function' ? req.auth.user() : req.auth.user;
-      }
-      return null;
-    };
-    const bouncer = new Bouncer(resolveUser(), policyManager);
-    // Resolve req.user dynamically so route-level jwt/auth middlewares work seamlessly
-    Object.defineProperty(bouncer, 'user', {
-      get: resolveUser,
-      set(val) {
-        req.user = val;
-      },
-      enumerable: true,
-      configurable: true,
-    });
-    req.bouncer = bouncer;
+    req[BOUNCER_POLICY_MANAGER_KEY] = policyManager;
+    Object.defineProperty(req, 'bouncer', BOUNCER_DESCRIPTOR);
     next();
   };
 }

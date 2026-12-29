@@ -42,24 +42,20 @@ function parseCookies(cookieHeader) {
  * @param {import('hono').Context} c
  * @returns {Object}
  */
+const SHARED_TEXT_ENCODER = new TextEncoder();
+
 function createHonoCompatReq(c, opts = {}) {
   if (c && c._webspressoReq) {
     return c._webspressoReq;
   }
-  const rawHeaders = c.req.raw ? Object.fromEntries(c.req.raw.headers.entries()) : (c.req.header() || {});
-  const cookieHeader = c.req.header('cookie') || '';
-  const cookies = parseCookies(cookieHeader);
 
-  let pathname = '/';
+  const rawUrl = c.req.url || '/';
+  const pathname = c.req.path || '/';
   let urlProtocol = null;
-  try {
-    const url = new URL(c.req.url);
-    pathname = url.pathname;
-    if (url.protocol) {
-      urlProtocol = url.protocol.replace(/:$/, '').toLowerCase();
-    }
-  } catch (_) {
-    pathname = c.req.path || '/';
+  if (rawUrl.startsWith('https://')) {
+    urlProtocol = 'https';
+  } else if (rawUrl.startsWith('http://')) {
+    urlProtocol = 'http';
   }
 
   let protocol = urlProtocol || (c.env?.incoming?.socket?.encrypted ? 'https' : 'http');
@@ -73,11 +69,22 @@ function createHonoCompatReq(c, opts = {}) {
     }
   }
 
+  let _headers = null;
+  let _cookies = null;
+
   const req = {
     method: c.req.method,
-    url: c.req.url,
+    url: rawUrl,
     path: pathname,
-    headers: rawHeaders,
+    get headers() {
+      if (!_headers) {
+        _headers = c.req.raw ? Object.fromEntries(c.req.raw.headers.entries()) : (c.req.header() || {});
+      }
+      return _headers;
+    },
+    set headers(val) {
+      _headers = val;
+    },
     signal: c.req.raw?.signal || undefined,
     get params() {
       return this._params || c.req.param() || {};
@@ -92,7 +99,16 @@ function createHonoCompatReq(c, opts = {}) {
       this._query = val;
     },
     body: {},
-    cookies,
+    get cookies() {
+      if (!_cookies) {
+        const cookieHeader = c.req.header('cookie') || '';
+        _cookies = cookieHeader ? parseCookies(cookieHeader) : {};
+      }
+      return _cookies;
+    },
+    set cookies(val) {
+      _cookies = val;
+    },
     headersSent: false,
     user: null,
     session: null,
@@ -141,7 +157,7 @@ function createHonoCompatRes(c, compatReq = null) {
   let writableFinished = false;
   let destroyed = false;
   let streamWriter = null;
-  const textEncoder = new TextEncoder();
+  const textEncoder = SHARED_TEXT_ENCODER;
   const emitter = new EventEmitter();
 
   const res = {

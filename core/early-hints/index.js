@@ -283,16 +283,22 @@ function createEarlyHintsMiddleware(options = {}) {
   const enabled = opts.enabled !== false;
   const defaultLinks = opts.links || null;
 
+const EARLY_HINTS_REQ_KEY = Symbol('webspresso.earlyHintsReq');
+
+function earlyHintsHelper(links, cb) {
+  const req = this[EARLY_HINTS_REQ_KEY] || this.req;
+  if (isHttp10OrOlder(req)) {
+    if (typeof cb === 'function') process.nextTick(cb);
+    return false;
+  }
+  return sendEarlyHints(this, links, cb);
+}
+
   return function earlyHintsMiddleware(req, res, next) {
-    // Attach res.earlyHints helper (available regardless of whether global auto hints are active)
+    // Attach shared res.earlyHints helper (zero per-request closure allocation)
     if (!res.earlyHints) {
-      res.earlyHints = function earlyHintsHelper(links, cb) {
-        if (isHttp10OrOlder(req)) {
-          if (typeof cb === 'function') process.nextTick(cb);
-          return false;
-        }
-        return sendEarlyHints(res, links, cb);
-      };
+      res[EARLY_HINTS_REQ_KEY] = req;
+      res.earlyHints = earlyHintsHelper;
     }
 
     if (enabled && defaultLinks && !isHttp10OrOlder(req) && (req.method === 'GET' || req.method === 'HEAD')) {

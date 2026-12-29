@@ -927,14 +927,18 @@ function createApp(options = {}) {
     req.cache = appCache;
     req.breakers = appBreakers;
     req.retry = retry;
-    req.context = core.createContext({
-      req,
-      res,
-      app,
-      queue: queueManager ?? null,
-      assetManager: appAssetManager,
-      ...(req.context || {}),
-    });
+    req.timeouts = timeouts;
+    const prevContext = req.context;
+    const reqCtx = core.createContext(null);
+    reqCtx.req = req;
+    reqCtx.res = res;
+    reqCtx.app = app;
+    reqCtx.queue = queueManager ?? null;
+    reqCtx.assetManager = appAssetManager;
+    if (prevContext) {
+      Object.assign(reqCtx, prevContext);
+    }
+    req.context = reqCtx;
     // Shared helper functions (no per-request closures). Assigned as own properties rather than
     // on app.request/app.response so they survive Express sub-app prototype swaps.
     req.breaker = requestBreaker;
@@ -1499,12 +1503,8 @@ function createApp(options = {}) {
     }
   }
 
-  // Attach normalized timeouts to app and incoming requests
+  // Attach normalized timeouts to app (req.timeouts is assigned in the primary request-init middleware)
   app.set('timeouts', timeouts);
-  app.use((req, res, next) => {
-    req.timeouts = timeouts;
-    next();
-  });
 
   // Request timeout middleware
   if (timeouts.request !== false) {
@@ -2038,33 +2038,41 @@ function createApp(options = {}) {
     console.log('\nMounting routes:');
   }
 
+  function matchesPrefixMiddleware(pm, pathname) {
+    if (pm.regex) {
+      if (pm.regex.global || pm.regex.sticky) pm.regex.lastIndex = 0;
+      return pm.regex.test(pathname);
+    }
+    return pm.prefix === '/' || pathname === pm.prefix || pathname.startsWith(pm.prefix + '/');
+  }
+
+  function getHandlersWithMiddlewares(routeHandlers, pathname) {
+    if (prefixMiddlewares.length === 0) return routeHandlers;
+    const applicable = [];
+    for (let i = 0; i < prefixMiddlewares.length; i++) {
+      const pm = prefixMiddlewares[i];
+      if (matchesPrefixMiddleware(pm, pathname)) {
+        if (pm.bypassFastPath) return null;
+        applicable.push(...pm.handlers);
+      }
+    }
+    return applicable.length > 0 ? [...applicable, ...routeHandlers] : routeHandlers;
+  }
+
   // Fast-Path Static & Dynamic Route Dispatcher ($O(1) direct static & dynamic LRU lookup)
   // Eliminates Express linear layer regex matching (matchLayer) for static, dynamic, and 404 routes
   origAppUse(function fastPathDispatcher(req, res, next) {
-    const rawPath = req.path || (req.url ? req.url.split('?')[0] : '/');
-    const pathname = rawPath.length > 1 && rawPath.endsWith('/') ? rawPath.slice(0, -1) : rawPath;
+    const rawUrl = req.url;
+    let rawPath;
+    if (rawUrl && rawUrl.charCodeAt(0) === 47) {
+      const qIdx = rawUrl.indexOf('?');
+      rawPath = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+    } else {
+      rawPath = req.path || '/';
+    }
+    const pathname = rawPath.length > 1 && rawPath.charCodeAt(rawPath.length - 1) === 47 ? rawPath.slice(0, -1) : rawPath;
     const method = req.method ? req.method.toUpperCase() : 'GET';
-
-    function matchesPrefixMiddleware(pm) {
-      if (pm.regex) {
-        if (pm.regex.global || pm.regex.sticky) pm.regex.lastIndex = 0;
-        return pm.regex.test(pathname);
-      }
-      return pm.prefix === '/' || pathname === pm.prefix || pathname.startsWith(pm.prefix + '/');
-    }
-
-    function getHandlersWithMiddlewares(routeHandlers) {
-      if (prefixMiddlewares.length === 0) return routeHandlers;
-      const applicable = [];
-      for (let i = 0; i < prefixMiddlewares.length; i++) {
-        const pm = prefixMiddlewares[i];
-        if (matchesPrefixMiddleware(pm)) {
-          if (pm.bypassFastPath) return null;
-          applicable.push(...pm.handlers);
-        }
-      }
-      return applicable.length > 0 ? [...applicable, ...routeHandlers] : routeHandlers;
-    }
+    const hasPrefixMw = prefixMiddlewares.length > 0;
 
     // 1. Static fast-path ($O(1) partitioned by method - zero string concat)
     const methodMap = fastPathStaticByMethod[method];
@@ -2073,7 +2081,7 @@ function createApp(options = {}) {
       entry = fastPathStaticByMethod.GET ? fastPathStaticByMethod.GET.get(pathname) : undefined;
     }
     if (entry) {
-      const combined = getHandlersWithMiddlewares(entry.handlers);
+      const combined = hasPrefixMw ? getHandlersWithMiddlewares(entry.handlers, pathname) : entry.handlers;
       if (combined === null) return next();
       if (!req.params) req.params = {};
       req.route = entry.routeInfo;
@@ -2091,7 +2099,7 @@ function createApp(options = {}) {
       }
 
       if (cached) {
-        const combined = getHandlersWithMiddlewares(cached.entry.handlers);
+        const combined = hasPrefixMw ? getHandlersWithMiddlewares(cached.entry.handlers, pathname) : cached.entry.handlers;
         if (combined === null) return next();
         req.params = Object.assign({}, cached.params);
         req.route = cached.entry.routeInfo;
@@ -2102,7 +2110,7 @@ function createApp(options = {}) {
       if (method === 'HEAD') {
         const cachedGet = getDynamicCache(`GET ${pathname}`);
         if (cachedGet && cachedGet !== NOT_FOUND_SENTINEL) {
-          const combined = getHandlersWithMiddlewares(cachedGet.entry.handlers);
+          const combined = hasPrefixMw ? getHandlersWithMiddlewares(cachedGet.entry.handlers, pathname) : cachedGet.entry.handlers;
           if (combined === null) return next();
           req.params = Object.assign({}, cachedGet.params);
           req.route = cachedGet.entry.routeInfo;
@@ -2113,20 +2121,22 @@ function createApp(options = {}) {
 
       // Linear pattern scan over registered dynamic routes (only once per unique pathname)
       for (let i = 0; i < dynamicRouteList.length; i++) {
-        const entry = dynamicRouteList[i];
-        if (entry.method !== method && !(method === 'HEAD' && entry.method === 'GET')) {
+        const dynEntry = dynamicRouteList[i];
+        if (dynEntry.method !== method && !(method === 'HEAD' && dynEntry.method === 'GET')) {
           continue;
         }
 
-        const match = pathname.match(entry.compiled.regex);
+        const match = dynEntry.compiled.regex.exec(pathname);
         if (match) {
-          const params = extractRouteParams(entry.compiled.paramNames, match);
-          setDynamicCache(cacheKey, { entry, params });
+          const params = extractRouteParams(dynEntry.compiled.paramNames, match);
+          setDynamicCache(cacheKey, { entry: dynEntry, params });
 
+          const combined = hasPrefixMw ? getHandlersWithMiddlewares(dynEntry.handlers, pathname) : dynEntry.handlers;
+          if (combined === null) return next();
           req.params = Object.assign({}, params);
-          req.route = entry.routeInfo;
-          req.__webspressoFastPathEntry = entry;
-          return dispatchFastPath(getHandlersWithMiddlewares(entry.handlers), req, res, next);
+          req.route = dynEntry.routeInfo;
+          req.__webspressoFastPathEntry = dynEntry;
+          return dispatchFastPath(combined, req, res, next);
         }
       }
 

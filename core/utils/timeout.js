@@ -264,11 +264,74 @@ function createTimeoutMiddleware(timeoutConfig, options = {}) {
     };
   }
 
+const TIMEOUT_STATE = Symbol('webspresso.timeoutState');
+
+function ensureTimeoutController(req) {
+  const state = req[TIMEOUT_STATE];
+  if (!state) return null;
+  if (!state.controller && typeof AbortController !== 'undefined') {
+    state.controller = new AbortController();
+    if (state.timeoutErr) {
+      try {
+        state.controller.abort(state.timeoutErr);
+      } catch (_) {}
+    }
+  }
+  return state.controller;
+}
+
+const ABORT_CONTROLLER_DESCRIPTOR = {
+  configurable: true,
+  enumerable: true,
+  get() {
+    return ensureTimeoutController(this);
+  },
+  set(val) {
+    const state = this[TIMEOUT_STATE];
+    if (state) state.controller = val;
+    Object.defineProperty(this, 'abortController', {
+      value: val,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+  },
+};
+
+const SIGNAL_DESCRIPTOR = {
+  configurable: true,
+  enumerable: true,
+  get() {
+    const ctrl = ensureTimeoutController(this);
+    return ctrl ? ctrl.signal : undefined;
+  },
+  set(val) {
+    Object.defineProperty(this, 'signal', {
+      value: val,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+  },
+};
+
+const HAS_ABORT_CONTROLLER = typeof AbortController !== 'undefined';
+
+function noopClearTimeout() {}
+
+function clearTimeoutHandler() {
+  const state = this[TIMEOUT_STATE];
+  if (state && state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+}
+
   const timeoutMs = parseDurationMs(timeoutConfig, DEFAULT_TIMEOUTS.request);
   if (timeoutMs <= 0) {
     return function zeroTimeoutMiddleware(req, res, next) {
       req.timedout = false;
-      req.clearTimeout = () => {};
+      req.clearTimeout = noopClearTimeout;
       next();
     };
   }
@@ -276,58 +339,17 @@ function createTimeoutMiddleware(timeoutConfig, options = {}) {
   return function requestTimeoutMiddleware(req, res, next) {
     req.timedout = false;
 
-    // Lazily instantiate AbortController only when a handler accesses req.signal / req.abortController.
-    // Avoids allocating AbortController + AbortSignal + EventTarget on requests that never inspect it.
-    let controller = null;
-    let timeoutErr = null;
-    function ensureController() {
-      if (!controller && typeof AbortController !== 'undefined') {
-        controller = new AbortController();
-        if (timeoutErr) {
-          try {
-            controller.abort(timeoutErr);
-          } catch (_) {}
-        }
-      }
-      return controller;
-    }
+    const state = { controller: null, timeoutErr: null, timer: null };
+    req[TIMEOUT_STATE] = state;
 
-    if (typeof AbortController !== 'undefined') {
-      Object.defineProperty(req, 'abortController', {
-        configurable: true,
-        enumerable: true,
-        get: ensureController,
-        set(val) {
-          controller = val;
-          Object.defineProperty(req, 'abortController', {
-            value: val,
-            writable: true,
-            configurable: true,
-            enumerable: true,
-          });
-        },
-      });
+    if (HAS_ABORT_CONTROLLER) {
+      Object.defineProperty(req, 'abortController', ABORT_CONTROLLER_DESCRIPTOR);
       // Node 24 defines a getter-only IncomingMessage#signal, so shadow it with an own accessor.
-      Object.defineProperty(req, 'signal', {
-        configurable: true,
-        enumerable: true,
-        get() {
-          const ctrl = ensureController();
-          return ctrl ? ctrl.signal : undefined;
-        },
-        set(val) {
-          Object.defineProperty(req, 'signal', {
-            value: val,
-            writable: true,
-            configurable: true,
-            enumerable: true,
-          });
-        },
-      });
+      Object.defineProperty(req, 'signal', SIGNAL_DESCRIPTOR);
     }
 
-    let timer = setTimeout(() => {
-      timer = null;
+    state.timer = setTimeout(() => {
+      state.timer = null;
       req.timedout = true;
 
       const err = new Error(`Response timeout after ${timeoutMs}ms`);
@@ -335,11 +357,11 @@ function createTimeoutMiddleware(timeoutConfig, options = {}) {
       err.status = 503;
       err.statusCode = 503;
       err.code = 'ETIMEDOUT';
-      timeoutErr = err;
+      state.timeoutErr = err;
 
-      if (controller) {
+      if (state.controller) {
         try {
-          controller.abort(err);
+          state.controller.abort(err);
         } catch (_) {}
       }
 
@@ -374,21 +396,16 @@ function createTimeoutMiddleware(timeoutConfig, options = {}) {
       guardAfterTimeout('write', false);
     }, timeoutMs);
 
-    if (timer && typeof timer.unref === 'function') {
-      timer.unref();
+    if (state.timer && typeof state.timer.unref === 'function') {
+      state.timer.unref();
     }
 
-    req.clearTimeout = function clearTimeoutHandler() {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    };
+    req.clearTimeout = clearTimeoutHandler;
 
     const cleanup = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
+      if (state.timer) {
+        clearTimeout(state.timer);
+        state.timer = null;
       }
     };
 
