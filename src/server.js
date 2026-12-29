@@ -277,8 +277,12 @@ function configureSafeNunjucks(templateDirs, options = {}) {
 
   // Production template cache to bypass loader traversal when caching is active
   const productionTemplateCache = (!options.noCache) ? new Map() : null;
+  const cycleVerifiedTemplates = (!options.noCache) ? new Set() : null;
   if (productionTemplateCache) {
-    registerClearHook(() => productionTemplateCache.clear());
+    registerClearHook(() => {
+      productionTemplateCache.clear();
+      cycleVerifiedTemplates.clear();
+    });
   }
 
   function wrapTemplateRoot(tmpl, name) {
@@ -291,9 +295,11 @@ function configureSafeNunjucks(templateDirs, options = {}) {
 
     tmpl.rootRenderFunc = function(e, context, frame, runtime, renderCb) {
       const store = renderStackStorage.getStore();
-      if (store) {
-        store.stack.push(normalizedName);
+      // Fast-path: when no cycle-check ALS store is active (verified prod render), call origRoot directly
+      if (!store) {
+        return origRoot.call(this, e, context, frame, runtime, renderCb);
       }
+      store.stack.push(normalizedName);
       let finished = false;
       const done = (err, out) => {
         if (!finished) {
@@ -456,7 +462,8 @@ function configureSafeNunjucks(templateDirs, options = {}) {
   }
 
   env.render = function(name, ctx, cb) {
-    return renderStackStorage.run({ stack: [] }, () => {
+    // Prod fast-path: once a template has rendered without circular extends, skip ALS & cycle stack overhead
+    if (cycleVerifiedTemplates && typeof name === 'string' && cycleVerifiedTemplates.has(name)) {
       if (typeof cb === 'function') {
         return origRender(name, ctx, (err, out) => {
           cb(err ? enrichTemplateError(err) : null, out);
@@ -464,6 +471,26 @@ function configureSafeNunjucks(templateDirs, options = {}) {
       }
       try {
         return origRender(name, ctx);
+      } catch (err) {
+        throw enrichTemplateError(err);
+      }
+    }
+
+    return renderStackStorage.run({ stack: [] }, () => {
+      if (typeof cb === 'function') {
+        return origRender(name, ctx, (err, out) => {
+          if (!err && cycleVerifiedTemplates && typeof name === 'string') {
+            cycleVerifiedTemplates.add(name);
+          }
+          cb(err ? enrichTemplateError(err) : null, out);
+        });
+      }
+      try {
+        const out = origRender(name, ctx);
+        if (cycleVerifiedTemplates && typeof name === 'string') {
+          cycleVerifiedTemplates.add(name);
+        }
+        return out;
       } catch (err) {
         throw enrichTemplateError(err);
       }

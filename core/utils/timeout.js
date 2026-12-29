@@ -255,6 +255,66 @@ async function withTimeout(promiseOrFn, timeout, options = {}) {
  * @param {boolean} [options.respond=true] - Whether to pass 503 error to next() when timed out
  * @returns {Function} Express middleware (req, res, next)
  */
+const TIMEOUT_STATE = Symbol('webspresso.timeoutState');
+
+// Shared coarse-grained timer wheel for >=1000ms request & service timeouts.
+// Eliminates thousands of per-request libuv setTimeout/clearTimeout handles under load
+// while keeping sub-second timeouts millisecond-exact via native setTimeout.
+const COARSE_WHEEL_ENTRIES = new Set();
+let _coarseWheelTimer = null;
+
+function _sweepCoarseWheel() {
+  if (COARSE_WHEEL_ENTRIES.size === 0) {
+    if (_coarseWheelTimer) {
+      clearInterval(_coarseWheelTimer);
+      _coarseWheelTimer = null;
+    }
+    return;
+  }
+  const now = Date.now();
+  for (const entry of COARSE_WHEEL_ENTRIES) {
+    if (now >= entry.deadline) {
+      COARSE_WHEEL_ENTRIES.delete(entry);
+      entry.active = false;
+      try {
+        entry.onTimeout();
+      } catch (_) {}
+    }
+  }
+  if (COARSE_WHEEL_ENTRIES.size === 0 && _coarseWheelTimer) {
+    clearInterval(_coarseWheelTimer);
+    _coarseWheelTimer = null;
+  }
+}
+
+function scheduleCoarseTimeout(delayMs, onTimeout) {
+  if (delayMs < 1000) {
+    const id = setTimeout(onTimeout, delayMs);
+    if (id && typeof id.unref === 'function') id.unref();
+    return { nativeId: id, active: true };
+  }
+  const entry = { deadline: Date.now() + delayMs, onTimeout, active: true, nativeId: null };
+  COARSE_WHEEL_ENTRIES.add(entry);
+  if (!_coarseWheelTimer) {
+    _coarseWheelTimer = setInterval(_sweepCoarseWheel, 250);
+    if (_coarseWheelTimer && typeof _coarseWheelTimer.unref === 'function') {
+      _coarseWheelTimer.unref();
+    }
+  }
+  return entry;
+}
+
+function cancelCoarseTimeout(handle) {
+  if (!handle || !handle.active) return;
+  handle.active = false;
+  if (handle.nativeId !== null) {
+    clearTimeout(handle.nativeId);
+    handle.nativeId = null;
+  } else {
+    COARSE_WHEEL_ENTRIES.delete(handle);
+  }
+}
+
 function createTimeoutMiddleware(timeoutConfig, options = {}) {
   if (timeoutConfig === false || timeoutConfig === 'false' || timeoutConfig === 0) {
     return function disabledTimeoutMiddleware(req, res, next) {
@@ -263,8 +323,6 @@ function createTimeoutMiddleware(timeoutConfig, options = {}) {
       next();
     };
   }
-
-const TIMEOUT_STATE = Symbol('webspresso.timeoutState');
 
 function ensureTimeoutController(req) {
   const state = req[TIMEOUT_STATE];
@@ -322,7 +380,7 @@ function noopClearTimeout() {}
 function clearTimeoutHandler() {
   const state = this[TIMEOUT_STATE];
   if (state && state.timer) {
-    clearTimeout(state.timer);
+    cancelCoarseTimeout(state.timer);
     state.timer = null;
   }
 }
@@ -348,7 +406,7 @@ function clearTimeoutHandler() {
       Object.defineProperty(req, 'signal', SIGNAL_DESCRIPTOR);
     }
 
-    state.timer = setTimeout(() => {
+    state.timer = scheduleCoarseTimeout(timeoutMs, () => {
       state.timer = null;
       req.timedout = true;
 
@@ -394,17 +452,13 @@ function clearTimeoutHandler() {
       guardAfterTimeout('json', true);
       guardAfterTimeout('end', true);
       guardAfterTimeout('write', false);
-    }, timeoutMs);
-
-    if (state.timer && typeof state.timer.unref === 'function') {
-      state.timer.unref();
-    }
+    });
 
     req.clearTimeout = clearTimeoutHandler;
 
     const cleanup = () => {
       if (state.timer) {
-        clearTimeout(state.timer);
+        cancelCoarseTimeout(state.timer);
         state.timer = null;
       }
     };
@@ -429,4 +483,6 @@ module.exports = {
   TimeoutError,
   withTimeout,
   createTimeoutMiddleware,
+  scheduleCoarseTimeout,
+  cancelCoarseTimeout,
 };

@@ -44,7 +44,8 @@ function createAuthMiddleware(authManager) {
    * Session middleware
    * Sets up express-session with secure cookie enforcement
    */
-  const sessionMiddleware = session({
+  const sessionCookieName = sessionConfig.name || 'connect.sid';
+  const rawSessionMiddleware = session({
     resave: sessionConfig.resave ?? false,
     saveUninitialized: sessionConfig.saveUninitialized ?? false,
     ...sessionConfig,
@@ -55,6 +56,21 @@ function createAuthMiddleware(authManager) {
       ...(sessionConfig.cookie || {}),
     },
   });
+
+  // Fast-path: bypass express-session on stateless Bearer JWT requests that carry no session cookie
+  const sessionMiddleware = (req, res, next) => {
+    const hdrs = req.headers;
+    if (hdrs) {
+      const auth = hdrs.authorization || hdrs.Authorization;
+      if (auth && (auth.startsWith('Bearer ') || auth.startsWith('bearer '))) {
+        const cookieHdr = hdrs.cookie;
+        if (!cookieHdr || !cookieHdr.includes(sessionCookieName)) {
+          return next();
+        }
+      }
+    }
+    return rawSessionMiddleware(req, res, next);
+  };
 
   /**
    * Cookie parser middleware (needed for signed cookies / remember me)

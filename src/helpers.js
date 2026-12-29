@@ -707,9 +707,11 @@ class AssetManager {
    * Escape HTML special characters
    */
   escapeHtml(str) {
-    return require('../core/utils/html').escapeHtml(str);
+    return _coreEscapeHtml(str);
   }
 }
+
+const { escapeHtml: _coreEscapeHtml } = require('../core/utils/html');
 
 // Global asset manager instance
 let globalAssetManager = null;
@@ -750,13 +752,6 @@ function createHelpers(ctx) {
   const resolveAssetManager = () => ctx?.assetManager || ctx?.app?.assetManager || req?.app?.assetManager || getAssetManager();
   const resolveNunjucks = () => ctx?.nunjucksEnv || ctx?.app?.nunjucksEnv || req?.app?.nunjucksEnv || req?.nunjucks || null;
   let viewStacks = null;
-  const assetManager = new Proxy({}, {
-    get(_, prop) {
-      const mgr = resolveAssetManager();
-      const val = mgr[prop];
-      return typeof val === 'function' ? val.bind(mgr) : val;
-    }
-  });
 
   return {
     /** Active request locale */
@@ -1347,7 +1342,7 @@ function createHelpers(ctx) {
      * @returns {string}
      */
     asset(assetPath) {
-      return assetManager.asset(assetPath);
+      return resolveAssetManager().asset(assetPath);
     },
 
     /**
@@ -1357,7 +1352,7 @@ function createHelpers(ctx) {
      * @returns {string}
      */
     css(href, attrs = {}) {
-      return assetManager.css(href, attrs);
+      return resolveAssetManager().css(href, attrs);
     },
 
     /**
@@ -1367,7 +1362,7 @@ function createHelpers(ctx) {
      * @returns {string}
      */
     js(src, attrs = {}) {
-      return assetManager.js(src, attrs);
+      return resolveAssetManager().js(src, attrs);
     },
 
     /**
@@ -1378,7 +1373,7 @@ function createHelpers(ctx) {
      * @returns {string}
      */
     img(src, alt = '', attrs = {}) {
-      return assetManager.img(src, alt, attrs);
+      return resolveAssetManager().img(src, alt, attrs);
     },
 
     /**
@@ -1398,7 +1393,7 @@ function createHelpers(ctx) {
      * @returns {string}
      */
     pageJs(name, attrs = {}) {
-      return assetManager.pageJs(name, attrs);
+      return resolveAssetManager().pageJs(name, attrs);
     },
 
     /**
@@ -1407,7 +1402,7 @@ function createHelpers(ctx) {
      * @returns {string}
      */
     pageJsUrl(name) {
-      return assetManager.pageJsUrl(name);
+      return resolveAssetManager().pageJsUrl(name);
     },
 
     /**
@@ -1417,7 +1412,7 @@ function createHelpers(ctx) {
      * @returns {string}
      */
     pageCss(name, attrs = {}) {
-      return assetManager.pageCss(name, attrs);
+      return resolveAssetManager().pageCss(name, attrs);
     },
 
     /**
@@ -1426,7 +1421,7 @@ function createHelpers(ctx) {
      * @returns {string}
      */
     pageCssUrl(name) {
-      return assetManager.pageCssUrl(name);
+      return resolveAssetManager().pageCssUrl(name);
     },
 
     /**
@@ -1435,7 +1430,7 @@ function createHelpers(ctx) {
      * @returns {boolean}
      */
     hasPageJs(name) {
-      return assetManager.hasPageJs(name);
+      return resolveAssetManager().hasPageJs(name);
     },
 
     /**
@@ -1444,7 +1439,7 @@ function createHelpers(ctx) {
      * @returns {boolean}
      */
     hasPageCss(name) {
-      return assetManager.hasPageCss(name);
+      return resolveAssetManager().hasPageCss(name);
     },
 
     /**
@@ -1454,13 +1449,14 @@ function createHelpers(ctx) {
      * @returns {string} HTML string
      */
     pageAssets(nameOrAttrs, attrs) {
+      const mgr = resolveAssetManager();
       if (typeof nameOrAttrs === 'string' && nameOrAttrs.trim()) {
-        return assetManager.pageAssets(nameOrAttrs, attrs);
+        return mgr.pageAssets(nameOrAttrs, attrs);
       }
       const opts = (typeof nameOrAttrs === 'object' && nameOrAttrs !== null) ? nameOrAttrs : (attrs || {});
       const routeFile = req?.context?.file;
       const routePath = req?.context?.path || req?.path;
-      return assetManager.pageAssetsForRoute(routeFile, routePath, opts);
+      return mgr.pageAssetsForRoute(routeFile, routePath, opts);
     },
 
     /**

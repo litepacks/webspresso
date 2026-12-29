@@ -11,6 +11,7 @@ const {
   UnauthorizedError,
   ForbiddenError,
 } = require('../errors');
+const { scheduleCoarseTimeout, cancelCoarseTimeout } = require('../utils/timeout');
 const { validateServiceInput } = require('./validator');
 const { parseTtlMs } = require('./memoize');
 const {
@@ -706,7 +707,7 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
         if (handlerPromise && typeof handlerPromise.then === 'function') {
           handlerPromise.catch(() => {});
           finalResult = await new Promise((resolve, reject) => {
-            timerId = setTimeout(() => {
+            timerId = scheduleCoarseTimeout(timeoutMs, () => {
               timerId = null;
               const timeoutErr = new WebspressoError(`Service '${name}' timed out after ${timeoutMs}ms`);
               timeoutErr.code = 'SERVICE_TIMEOUT';
@@ -716,17 +717,14 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
                 try { lazyController.abort(timeoutErr); } catch (_) {}
               }
               reject(timeoutErr);
-            }, timeoutMs);
-            if (timerId && typeof timerId.unref === 'function') {
-              timerId.unref();
-            }
+            });
             handlerPromise.then(
               (res) => {
-                if (timerId) { clearTimeout(timerId); timerId = null; }
+                if (timerId) { cancelCoarseTimeout(timerId); timerId = null; }
                 resolve(res);
               },
               (err) => {
-                if (timerId) { clearTimeout(timerId); timerId = null; }
+                if (timerId) { cancelCoarseTimeout(timerId); timerId = null; }
                 reject(err);
               }
             );
