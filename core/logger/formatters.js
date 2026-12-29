@@ -232,9 +232,19 @@ function redactValue(val, patterns, visited) {
     }
 
     const result = {};
-    for (const [key, value] of Object.entries(val)) {
+    for (const key in val) {
+      if (!Object.prototype.hasOwnProperty.call(val, key)) continue;
+      const value = val[key];
       const normKey = normalizeRedactKey(key);
-      const sensitive = normKey !== '' && patterns.some((p) => normKey.includes(p));
+      let sensitive = false;
+      if (normKey !== '') {
+        for (let i = 0; i < patterns.length; i++) {
+          if (normKey.includes(patterns[i])) {
+            sensitive = true;
+            break;
+          }
+        }
+      }
       if (sensitive) {
         result[key] = '[REDACTED]';
       } else if (typeof value === 'bigint') {

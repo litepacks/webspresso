@@ -95,18 +95,17 @@ class CloudLogger {
    * @returns {CloudLogger}
    */
   child(additionalMeta = {}) {
-    return new CloudLogger({
-      ...this.options,
-      format: this.format,
-      level: this.level,
-      stream: this.stream,
-      defaultMeta: {
-        ...this.defaultMeta,
-        ...additionalMeta,
-      },
-      redact: this.redact,
-      project: this.project,
-    });
+    const childLogger = Object.create(CloudLogger.prototype);
+    childLogger.options = this.options;
+    childLogger.format = this.format;
+    childLogger.level = this.level;
+    childLogger.minLevelValue = this.minLevelValue;
+    childLogger.stream = this.stream;
+    childLogger.defaultMeta = { ...this.defaultMeta, ...additionalMeta };
+    childLogger.redact = this.redact;
+    childLogger.project = this.project;
+    childLogger._formatOpts = this._formatOpts || { project: this.project, redact: this.redact };
+    return childLogger;
   }
 
   /**
@@ -117,7 +116,8 @@ class CloudLogger {
    */
   log(level, message, meta = {}) {
     const normLevel = level.toLowerCase();
-    if (!this.isLevelEnabled(normLevel)) return;
+    const levelVal = LOG_LEVELS[normLevel] || LOG_LEVELS.info;
+    if (levelVal < this.minLevelValue) return;
 
     const entry = {
       level: normLevel,
@@ -128,10 +128,10 @@ class CloudLogger {
     };
 
     let formatted = '';
-    const formatOpts = {
+    const formatOpts = this._formatOpts || (this._formatOpts = {
       project: this.project,
       redact: this.redact,
-    };
+    });
 
     switch (this.format) {
       case 'gcp':
@@ -204,7 +204,7 @@ function createLogMiddleware(logger, options = {}) {
   const excludePaths = new Set(options.exclude || ['/healthz', '/readyz', '/favicon.ico']);
 
   return function cloudLogMiddleware(req, res, next) {
-    const traceContext = extractTraceContext(req);
+    const traceContext = req._wsTraceCtx || (req._wsTraceCtx = extractTraceContext(req));
 
     // Create contextual child logger bound to this request's trace ID
     req.logger = activeLogger.child({
@@ -212,9 +212,14 @@ function createLogMiddleware(logger, options = {}) {
       requestId: traceContext.traceId,
     });
 
-    const startTime = Date.now();
     const url = req.originalUrl || req.url || '/';
-    const pathname = url.split('?')[0];
+    const qIdx = url.indexOf('?');
+    const pathname = qIdx === -1 ? url : url.slice(0, qIdx);
+    if (excludePaths.has(pathname)) {
+      return next();
+    }
+
+    const startTime = Date.now();
     let logged = false;
 
     res.on('finish', () => {

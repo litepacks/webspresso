@@ -168,11 +168,42 @@ class FirewallManager extends EventEmitter {
 
     this.store = new MemoryFirewallStore();
 
+    // Precompile exact IPs and IPv4 CIDRs for O(1) exact checks & zero split/parseInt per request
+    this._whitelistExact = new Set();
+    this._whitelistCidrs = [];
+    this._compiledWhitelistLen = this.whitelist.length;
+    for (let i = 0; i < this.whitelist.length; i++) {
+      const pattern = this.whitelist[i];
+      if (typeof pattern === 'string' && pattern.includes('/')) {
+        const slashIdx = pattern.indexOf('/');
+        const range = normalizeIp(pattern.slice(0, slashIdx));
+        const bits = parseInt(pattern.slice(slashIdx + 1), 10);
+        if (!Number.isNaN(bits) && bits >= 0 && bits <= 32 && net.isIPv4(range)) {
+          const mask = bits === 0 ? 0 : (~((1 << (32 - bits)) - 1)) >>> 0;
+          this._whitelistCidrs.push({ rangeLong: ipToLong(range), mask });
+        }
+      } else if (typeof pattern === 'string') {
+        this._whitelistExact.add(normalizeIp(pattern));
+      }
+    }
+
+    this._blacklistCidrs = [];
+    this._compiledBlacklistLen = this.blacklist.length;
     // Initialize static blacklist
-    for (const item of this.blacklist) {
-      if (!item.includes('/')) {
-        this.store.setBan(normalizeIp(item), {
-          ip: normalizeIp(item),
+    for (let i = 0; i < this.blacklist.length; i++) {
+      const item = this.blacklist[i];
+      if (typeof item === 'string' && item.includes('/')) {
+        const slashIdx = item.indexOf('/');
+        const range = normalizeIp(item.slice(0, slashIdx));
+        const bits = parseInt(item.slice(slashIdx + 1), 10);
+        if (!Number.isNaN(bits) && bits >= 0 && bits <= 32 && net.isIPv4(range)) {
+          const mask = bits === 0 ? 0 : (~((1 << (32 - bits)) - 1)) >>> 0;
+          this._blacklistCidrs.push({ rangeLong: ipToLong(range), mask });
+        }
+      } else if (typeof item === 'string') {
+        const norm = normalizeIp(item);
+        this.store.setBan(norm, {
+          ip: norm,
           reason: 'static_blacklist',
           bannedAt: Date.now(),
           expiresAt: null,
@@ -184,18 +215,37 @@ class FirewallManager extends EventEmitter {
   }
 
   /**
+   * Fast internal whitelist check on an already-normalized IP
+   * @private
+   */
+  _isWhitelistedNormalized(cleanIp) {
+    if (this.whitelist.length === 0) return false;
+    if (this.whitelist.length !== this._compiledWhitelistLen) {
+      for (let i = 0; i < this.whitelist.length; i++) {
+        if (matchIpOrCidr(cleanIp, this.whitelist[i])) return true;
+      }
+      return false;
+    }
+    if (this._whitelistExact.has(cleanIp)) return true;
+    const cidrs = this._whitelistCidrs;
+    if (cidrs.length > 0 && net.isIPv4(cleanIp)) {
+      const ipLong = ipToLong(cleanIp);
+      for (let i = 0; i < cidrs.length; i++) {
+        if ((ipLong & cidrs[i].mask) === (cidrs[i].rangeLong & cidrs[i].mask)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
    * Check if an IP is whitelisted
    * @param {string} ip
    * @returns {boolean}
    */
   isWhitelisted(ip) {
-    const cleanIp = normalizeIp(ip);
-    for (const pattern of this.whitelist) {
-      if (matchIpOrCidr(cleanIp, pattern)) {
-        return true;
-      }
-    }
-    return false;
+    return this._isWhitelistedNormalized(normalizeIp(ip));
   }
 
   /**
@@ -207,19 +257,35 @@ class FirewallManager extends EventEmitter {
     const cleanIp = normalizeIp(ip);
 
     // Whitelist takes absolute precedence
-    if (this.isWhitelisted(cleanIp)) {
+    if (this._isWhitelistedNormalized(cleanIp)) {
       return { banned: false };
     }
 
     // 1. Check static blacklist CIDR patterns
-    for (const pattern of this.blacklist) {
-      if (pattern.includes('/') && matchIpOrCidr(cleanIp, pattern)) {
-        return {
-          banned: true,
-          reason: 'static_blacklist_cidr',
-          isPermanent: true,
-          expiresAt: null,
-        };
+    if (this.blacklist.length !== this._compiledBlacklistLen) {
+      for (let i = 0; i < this.blacklist.length; i++) {
+        const pattern = this.blacklist[i];
+        if (pattern.includes('/') && matchIpOrCidr(cleanIp, pattern)) {
+          return {
+            banned: true,
+            reason: 'static_blacklist_cidr',
+            isPermanent: true,
+            expiresAt: null,
+          };
+        }
+      }
+    } else if (this._blacklistCidrs.length > 0 && net.isIPv4(cleanIp)) {
+      const ipLong = ipToLong(cleanIp);
+      const cidrs = this._blacklistCidrs;
+      for (let i = 0; i < cidrs.length; i++) {
+        if ((ipLong & cidrs[i].mask) === (cidrs[i].rangeLong & cidrs[i].mask)) {
+          return {
+            banned: true,
+            reason: 'static_blacklist_cidr',
+            isPermanent: true,
+            expiresAt: null,
+          };
+        }
       }
     }
 
@@ -445,7 +511,7 @@ class FirewallManager extends EventEmitter {
  */
 function createFirewallMiddleware(firewall) {
   return function firewallMiddleware(req, res, next) {
-    const clientIp = extractClientIp(req);
+    const clientIp = req._wsClientIp || (req._wsClientIp = extractClientIp(req));
     const banInfo = firewall.isBanned(clientIp);
 
     if (banInfo.banned) {

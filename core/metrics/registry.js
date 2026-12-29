@@ -55,8 +55,10 @@ function formatLabels(labels) {
  * @param {Record<string, string|number>} labels
  * @returns {string}
  */
+const EMPTY_LABELS = Object.freeze({});
+
 function labelsKey(labels) {
-  if (!labels) return '';
+  if (!labels || labels === EMPTY_LABELS) return '';
   const keys = Object.keys(labels);
   const len = keys.length;
   if (len === 0) return '';
@@ -65,7 +67,30 @@ function labelsKey(labels) {
     const v = String(labels[k]);
     return `${k.length}:${k}=${v.length}:${v}`;
   }
-  if (len > 2 || keys[0] > keys[1]) keys.sort();
+  if (len === 2) {
+    const a = keys[0];
+    const b = keys[1];
+    if (a <= b) {
+      const va = String(labels[a]);
+      const vb = String(labels[b]);
+      return `${a.length}:${a}=${va.length}:${va};${b.length}:${b}=${vb.length}:${vb}`;
+    }
+    const va = String(labels[b]);
+    const vb = String(labels[a]);
+    return `${b.length}:${b}=${va.length}:${va};${a.length}:${a}=${vb.length}:${vb}`;
+  }
+  if (len === 3) {
+    // 3-key inline sort avoids Array.prototype.sort() on HTTP metrics { method, route, status }
+    let k0 = keys[0], k1 = keys[1], k2 = keys[2];
+    if (k0 > k1) { const t = k0; k0 = k1; k1 = t; }
+    if (k1 > k2) { const t = k1; k1 = k2; k2 = t; }
+    if (k0 > k1) { const t = k0; k0 = k1; k1 = t; }
+    const v0 = String(labels[k0]);
+    const v1 = String(labels[k1]);
+    const v2 = String(labels[k2]);
+    return `${k0.length}:${k0}=${v0.length}:${v0};${k1.length}:${k1}=${v1.length}:${v1};${k2.length}:${k2}=${v2.length}:${v2}`;
+  }
+  keys.sort();
   let k = keys[0];
   let v = String(labels[k]);
   let out = `${k.length}:${k}=${v.length}:${v}`;
@@ -89,7 +114,7 @@ class Counter {
   }
 
   inc(labelsOrValue = 1, maybeValue = 1) {
-    let labels = {};
+    let labels = EMPTY_LABELS;
     let val = 1;
 
     if (typeof labelsOrValue === 'object' && labelsOrValue !== null) {
@@ -101,7 +126,7 @@ class Counter {
 
     if (!Number.isFinite(val) || val < 0) return; // Counters only go up by finite amounts
 
-    const key = labelsKey(labels);
+    const key = labels === EMPTY_LABELS ? '' : labelsKey(labels);
     const existing = this.values.get(key);
     if (existing) {
       existing.value += val;

@@ -143,30 +143,42 @@ class BruteForceTracker {
  * @returns {Function} Express middleware
  */
 function createBruteForceMiddleware(options = {}) {
-  const routes = (options.routes || DEFAULT_AUTH_ROUTES).map(r => r.toLowerCase());
+  const normalizedRoutes = (options.routes || DEFAULT_AUTH_ROUTES).map(
+    (r) => r.toLowerCase().replace(/\/+/g, '/').replace(/\/+$/, '') || '/'
+  );
+  const exactRouteSet = new Set(normalizedRoutes);
   const methods = new Set((options.methods || ['POST']).map(m => String(m).toUpperCase()));
   const tracker = new BruteForceTracker(options);
   const { firewall, incidentRecorder, banOnExceeded = false } = options;
 
   return function bruteForceMiddleware(req, res, next) {
-    const method = String(req.method || 'GET').toUpperCase();
+    const method = req.method ? req.method.toUpperCase() : 'GET';
     if (!methods.has(method)) {
       return next();
     }
 
-    const rawPath = (req.path || req.url || '').split('?')[0].toLowerCase();
-    const normalizedPath = rawPath.replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
-    const matchedRoute = routes.find((target) => {
-      const normTarget = target.replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
-      return normalizedPath === normTarget || normalizedPath.endsWith(normTarget);
-    });
+    const rawUrl = req.url || '/';
+    const qIdx = rawUrl.indexOf('?');
+    const rawPath = (qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)).toLowerCase();
+    const normalizedPath = (rawPath.includes('//') || (rawPath.length > 1 && rawPath.endsWith('/')))
+      ? (rawPath.replace(/\/+/g, '/').replace(/\/+$/, '') || '/')
+      : (rawPath || '/');
 
-    if (!matchedRoute) {
+    let canonicalRoute = exactRouteSet.has(normalizedPath) ? normalizedPath : null;
+    if (!canonicalRoute) {
+      for (let i = 0; i < normalizedRoutes.length; i++) {
+        if (normalizedPath.endsWith(normalizedRoutes[i])) {
+          canonicalRoute = normalizedRoutes[i];
+          break;
+        }
+      }
+    }
+
+    if (!canonicalRoute) {
       return next();
     }
 
-    const clientIp = extractClientIp(req);
-    const canonicalRoute = matchedRoute.replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
+    const clientIp = req._wsClientIp || (req._wsClientIp = extractClientIp(req));
     const trackerKey = `${clientIp}::${canonicalRoute}`;
 
     if (firewall && firewall.isWhitelisted(clientIp)) {
