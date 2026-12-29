@@ -30,68 +30,92 @@ class MemoryRateLimitStore {
   }
 
   /**
-   * Increment request count for a given key within windowMs
+   * Synchronous hot-path increment using O(1) head pointer with amortized compaction.
    * @param {string} key
    * @param {number} windowMs
-   * @returns {Promise<{ totalHits: number, resetTime: Date }>}
+   * @returns {{ totalHits: number, resetTime: Date }}
    */
-  async increment(key, windowMs) {
+  incrementSync(key, windowMs) {
     const now = Date.now();
     const threshold = now - windowMs;
     if (windowMs > this._maxWindowMs) {
       this._maxWindowMs = windowMs;
     }
 
-    let timestamps = this.hits.get(key);
-    if (!timestamps || timestamps.length === 0) {
-      if (this.hits.has(key)) {
+    let entry = this.hits.get(key);
+    if (Array.isArray(entry)) {
+      entry = { buf: entry, head: 0 };
+      this.hits.set(key, entry);
+    }
+    if (!entry || entry.head >= entry.buf.length) {
+      if (entry) {
         this.hits.delete(key);
       } else if (this.hits.size >= this.maxKeys) {
         const oldestKey = this.hits.keys().next().value;
         if (oldestKey !== undefined) this.hits.delete(oldestKey);
       }
-      this.hits.set(key, [now]);
+      this.hits.set(key, { buf: [now], head: 0 });
       return {
         totalHits: 1,
         resetTime: new Date(now + windowMs),
       };
     }
 
-    // Filter out expired timestamps only if the oldest timestamp is expired
-    if (timestamps[0] <= threshold) {
-      let validIndex = 0;
-      const len = timestamps.length;
-      while (validIndex < len && timestamps[validIndex] <= threshold) {
-        validIndex++;
+    let { buf, head } = entry;
+    const len = buf.length;
+
+    // Advance head pointer past expired timestamps in O(1) amortized (no slice per hit)
+    if (buf[head] <= threshold) {
+      while (head < len && buf[head] <= threshold) {
+        head++;
       }
-      if (validIndex >= len) {
-        timestamps = [now];
-        // Refresh key recency for true LRU eviction order
-        this.hits.delete(key);
-        this.hits.set(key, timestamps);
+      if (head >= len) {
+        entry.buf = [now];
+        entry.head = 0;
+        if (this.hits.size >= (this.maxKeys >> 1)) {
+          this.hits.delete(key);
+          this.hits.set(key, entry);
+        }
         return {
           totalHits: 1,
           resetTime: new Date(now + windowMs),
         };
       }
-      timestamps = timestamps.slice(validIndex);
+      // Compact only when dead prefix is substantial
+      if (head >= 64 && head * 2 >= len) {
+        buf = buf.slice(head);
+        head = 0;
+        entry.buf = buf;
+      }
+      entry.head = head;
     }
 
-    if (timestamps.length < this.maxHitsPerKey) {
-      timestamps.push(now);
+    const activeCount = buf.length - head;
+    if (activeCount < this.maxHitsPerKey) {
+      buf.push(now);
     }
 
-    // Refresh key recency in Map insertion order (true LRU)
-    this.hits.delete(key);
-    this.hits.set(key, timestamps);
+    // Refresh key recency only when map is approaching eviction threshold
+    if (this.hits.size >= (this.maxKeys >> 1)) {
+      this.hits.delete(key);
+      this.hits.set(key, entry);
+    }
 
-    const oldest = timestamps[0];
-    const resetTime = new Date(oldest + windowMs);
-
+    const oldest = buf[head];
     return {
-      totalHits: timestamps.length,
-      resetTime,
+      totalHits: buf.length - head,
+      resetTime: new Date(oldest + windowMs),
     };
+  }
+
+  /**
+   * Increment request count for a given key within windowMs
+   * @param {string} key
+   * @param {number} windowMs
+   * @returns {Promise<{ totalHits: number, resetTime: Date }>}
+   */
+  async increment(key, windowMs) {
+    return this.incrementSync(key, windowMs);
   }
 
   /**
@@ -100,10 +124,16 @@ class MemoryRateLimitStore {
    * @returns {Promise<void>}
    */
   async decrement(key) {
-    const timestamps = this.hits.get(key);
-    if (timestamps && timestamps.length > 0) {
-      timestamps.pop();
-      if (timestamps.length === 0) {
+    const entry = this.hits.get(key);
+    if (!entry) return;
+    if (Array.isArray(entry)) {
+      entry.pop();
+      if (entry.length === 0) this.hits.delete(key);
+      return;
+    }
+    if (entry.head < entry.buf.length) {
+      entry.buf.pop();
+      if (entry.head >= entry.buf.length) {
         this.hits.delete(key);
       }
     }
@@ -132,11 +162,17 @@ class MemoryRateLimitStore {
   sweep() {
     const now = Date.now();
     const expiryMs = Math.max(this._maxWindowMs * 2, 60000);
-    for (const [key, timestamps] of this.hits.entries()) {
-      if (timestamps.length === 0) {
+    for (const [key, entry] of this.hits.entries()) {
+      if (!entry) {
+        this.hits.delete(key);
+        continue;
+      }
+      const buf = Array.isArray(entry) ? entry : entry.buf;
+      const head = Array.isArray(entry) ? 0 : entry.head;
+      if (!buf || head >= buf.length) {
         this.hits.delete(key);
       } else {
-        const latest = timestamps[timestamps.length - 1];
+        const latest = buf[buf.length - 1];
         if (now - latest > expiryMs) {
           this.hits.delete(key);
         }

@@ -72,11 +72,26 @@ class EventEmitter {
     const set = this._listeners.get(event);
     if (!set || set.size === 0) return;
 
+    if (set.size === 1) {
+      for (const handler of set) {
+        try {
+          handler(...args);
+        } catch (err) {
+          if (event !== 'error' && this._listeners.has('error')) {
+            this.emit('error', err);
+          } else {
+            console.error(`[realtime] Error in event listener for "${event}":`, err);
+          }
+        }
+      }
+      return;
+    }
+
     // Iterate over shallow copy to allow listeners to modify set during execution
     const handlers = Array.from(set);
-    for (const handler of handlers) {
+    for (let i = 0; i < handlers.length; i++) {
       try {
-        handler(...args);
+        handlers[i](...args);
       } catch (err) {
         if (event !== 'error' && this._listeners.has('error')) {
           this.emit('error', err);

@@ -643,7 +643,10 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
   };
 
   try {
-    validatedInput = await validateServiceInput(serviceDef.schema, input, name, serviceDef.validationOptions || options?.validation);
+    const maybeValidated = validateServiceInput(serviceDef.schema, input, name, serviceDef.validationOptions || options?.validation);
+    validatedInput = (maybeValidated && typeof maybeValidated.then === 'function')
+      ? await maybeValidated
+      : maybeValidated;
     if (validatedInput && typeof validatedInput === 'object' && !('input' in validatedInput)) {
       try {
         Object.defineProperty(validatedInput, 'input', {
@@ -656,7 +659,28 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
 
     let finalResult;
 
-    if (allMiddlewares.length === 0) {
+    const shouldUseTxFast = (options.transaction === true || serviceDef.transaction === true);
+    const hasEventListeners = Boolean(
+      eventDispatcher && (
+        typeof eventDispatcher.hasListeners === 'function'
+          ? (eventDispatcher.hasListeners('service:before') || eventDispatcher.hasListeners('service:after'))
+          : typeof eventDispatcher.emit === 'function'
+      )
+    );
+
+    if (
+      allMiddlewares.length === 0 &&
+      beforeHooks.length === 0 &&
+      afterHooks.length === 0 &&
+      !retryConfig &&
+      !breaker &&
+      !(timeoutMs && timeoutMs > 0) &&
+      !shouldUseTxFast &&
+      !hasEventListeners
+    ) {
+      // Flat fast-path: skips 5 nested async closures & 4+ extra microtask hops on common services
+      finalResult = await runWithContext(executionContext, () => serviceDef.handler(validatedInput, executionContext));
+    } else if (allMiddlewares.length === 0) {
       finalResult = await runCoreOperation(validatedInput);
     } else {
       const hookContext = {

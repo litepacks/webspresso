@@ -217,6 +217,20 @@ class RealtimeSubscription {
 
   notifyReceived(data) {
     if (this._isUnsubscribed) return;
+    const size = this._subscribers.size;
+    if (size === 0) return;
+    if (size === 1) {
+      for (const entry of this._subscribers) {
+        if (!entry.unsubscribed && entry.callbacks.received) {
+          try {
+            entry.callbacks.received(data);
+          } catch (err) {
+            console.error(`[realtime] Error in received callback for "${this.identifier}":`, err);
+          }
+        }
+      }
+      return;
+    }
     for (const entry of Array.from(this._subscribers)) {
       if (entry.unsubscribed || !entry.callbacks.received) continue;
       try {

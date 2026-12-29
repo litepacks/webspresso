@@ -76,11 +76,56 @@ const VERIFIED_JWT_CACHE_LIMIT = 1024;
 const MAX_PAYLOAD_SIZE = 1048576; // 1 MB
 const verifiedJwtCache = new Map();
 
+// Opaque per-secret IDs so cache keys never contain raw secret material AND cache HITs
+// require zero OpenSSL HMAC-SHA256 calls (1-slot fast-path + small bounded Map).
+let _nextSecretId = 1;
+let _lastSecretRef = null;
+let _lastSecretId = 0;
+const _secretIdMap = new Map();
+
+function getOpaqueSecretId(secret) {
+  if (typeof secret === 'string') {
+    if (secret === _lastSecretRef) return _lastSecretId;
+    let id = _secretIdMap.get(secret);
+    if (id === undefined) {
+      if (_secretIdMap.size >= 64) {
+        _secretIdMap.clear();
+        verifiedJwtCache.clear();
+      }
+      id = _nextSecretId++;
+      _secretIdMap.set(secret, id);
+    }
+    _lastSecretRef = secret;
+    _lastSecretId = id;
+    return id;
+  }
+  if (Buffer.isBuffer(secret)) {
+    const hex = secret.toString('latin1');
+    if (hex === _lastSecretRef) return _lastSecretId;
+    let id = _secretIdMap.get(hex);
+    if (id === undefined) {
+      if (_secretIdMap.size >= 64) {
+        _secretIdMap.clear();
+        verifiedJwtCache.clear();
+      }
+      id = _nextSecretId++;
+      _secretIdMap.set(hex, id);
+    }
+    _lastSecretRef = hex;
+    _lastSecretId = id;
+    return id;
+  }
+  return 0;
+}
+
 /**
  * Clear verified JWT cache
  */
 function clearJwtCache() {
   verifiedJwtCache.clear();
+  _secretIdMap.clear();
+  _lastSecretRef = null;
+  _lastSecretId = 0;
 }
 
 /**
@@ -105,18 +150,18 @@ function verifyJwt(token, secret, options = {}) {
     throw new Error('JWT token must be a non-empty string');
   }
 
-  // Fast-path: Check bounded verification LRU cache
-  // Never store raw secret material in cache keys: derive a keyed HMAC digest
-  const cacheKey = options.cache !== false && (typeof secret === 'string' || Buffer.isBuffer(secret))
-    ? hmacSha256(token, secret, 'hex')
-    : null;
+  // Fast-path: Check bounded verification LRU cache using opaque secretId (zero crypto on HIT)
+  const secretId = options.cache !== false ? getOpaqueSecretId(secret) : 0;
+  const cacheKey = secretId ? `${secretId}:${token}` : null;
 
   if (cacheKey) {
     const cached = verifiedJwtCache.get(cacheKey);
     if (cached) {
-      // Refresh LRU order
-      verifiedJwtCache.delete(cacheKey);
-      verifiedJwtCache.set(cacheKey, cached);
+      // Refresh LRU order only when cache is >50% full to avoid Map delete+set churn
+      if (verifiedJwtCache.size > (VERIFIED_JWT_CACHE_LIMIT >> 1)) {
+        verifiedJwtCache.delete(cacheKey);
+        verifiedJwtCache.set(cacheKey, cached);
+      }
 
       const nowSec = Math.floor(Date.now() / 1000);
       const leewaySec = typeof options.leeway === 'number'

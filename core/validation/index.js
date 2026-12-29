@@ -66,33 +66,48 @@ const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
  * @param {WeakSet<object>} [seen]
  * @returns {boolean}
  */
-function hasDangerousKeys(obj, depth = 0, seen = new WeakSet()) {
+function hasDangerousKeys(obj, depth = 0, seen = null) {
   if (obj === null || typeof obj !== 'object') {
     return false;
   }
   if (depth >= MAX_DEPTH) {
     return false;
   }
-  if (seen.has(obj)) {
-    return false;
+  if (seen !== null) {
+    if (seen.has(obj)) {
+      return false;
+    }
+    seen.add(obj);
   }
-  seen.add(obj);
 
   if (Array.isArray(obj)) {
     const len = obj.length;
     for (let i = 0; i < len; i++) {
-      if (hasDangerousKeys(obj[i], depth + 1, seen)) return true;
+      const item = obj[i];
+      if (item !== null && typeof item === 'object') {
+        if (seen === null) {
+          seen = new WeakSet();
+          seen.add(obj);
+        }
+        if (hasDangerousKeys(item, depth + 1, seen)) return true;
+      }
     }
     return false;
   }
   for (const key in obj) {
     if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
-    if (DANGEROUS_KEYS.has(key)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
       return true;
     }
     const val = obj[key];
-    if (val !== null && typeof val === 'object' && hasDangerousKeys(val, depth + 1, seen)) {
-      return true;
+    if (val !== null && typeof val === 'object') {
+      if (seen === null) {
+        seen = new WeakSet();
+        seen.add(obj);
+      }
+      if (hasDangerousKeys(val, depth + 1, seen)) {
+        return true;
+      }
     }
   }
   return false;

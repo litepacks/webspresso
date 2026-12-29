@@ -113,10 +113,17 @@ class EventDispatcher extends EventEmitter {
         regex: patternToRegExp(event),
       });
     } else {
-      if (!this.exactListeners.has(event)) {
-        this.exactListeners.set(event, []);
+      let list = this.exactListeners.get(event);
+      if (!list) {
+        this.exactListeners.set(event, [listenerRecord]);
+      } else {
+        // Keep exactListeners pre-sorted by priority descending so emit() avoids sorting
+        let idx = list.length;
+        while (idx > 0 && list[idx - 1].priority < listenerRecord.priority) {
+          idx--;
+        }
+        list.splice(idx, 0, listenerRecord);
       }
-      this.exactListeners.get(event).push(listenerRecord);
     }
 
     // Return unsubscribe function bound to this specific listener id
@@ -222,20 +229,16 @@ class EventDispatcher extends EventEmitter {
     const matched = [];
 
     // 1. Exact listeners
-    if (this.exactListeners.has(event)) {
-      const list = this.exactListeners.get(event);
+    const exactList = this.exactListeners.get(event);
+    if (exactList && exactList.length > 0) {
       let matchedOnceIds = null;
-      for (let i = 0; i < list.length; i++) {
-        const item = list[i];
+      for (let i = 0; i < exactList.length; i++) {
+        const item = exactList[i];
         if (matchesSender(item.sender, sender)) {
           matched.push({
             priority: item.priority,
             handler: item.handler,
             isAny: false,
-            remove: () => {
-              const current = this.exactListeners.get(event) || [];
-              this.exactListeners.set(event, current.filter((l) => l.id !== item.id));
-            },
             once: item.once,
           });
           if (item.once) {
@@ -245,7 +248,7 @@ class EventDispatcher extends EventEmitter {
         }
       }
       if (matchedOnceIds) {
-        const remaining = list.filter((l) => !matchedOnceIds.has(l.id));
+        const remaining = exactList.filter((l) => !matchedOnceIds.has(l.id));
         if (remaining.length === 0) {
           this.exactListeners.delete(event);
         } else {
@@ -264,9 +267,6 @@ class EventDispatcher extends EventEmitter {
             priority: item.priority,
             handler: item.handler,
             isAny: false,
-            remove: () => {
-              this.wildcardListeners = this.wildcardListeners.filter((l) => l.id !== item.id);
-            },
             once: item.once,
           });
           if (item.once) {
@@ -289,9 +289,6 @@ class EventDispatcher extends EventEmitter {
           priority: item.priority,
           handler: item.handler,
           isAny: true,
-          remove: () => {
-            this.anyListeners = this.anyListeners.filter((l) => l.id !== item.id);
-          },
           once: item.once,
         });
         if (item.once) {
@@ -303,8 +300,8 @@ class EventDispatcher extends EventEmitter {
       }
     }
 
-    // Sort by priority descending (higher numbers first)
-    if (matched.length > 1) {
+    // Sort by priority descending only when multiple buckets contributed or non-exact matched
+    if (matched.length > 1 && (this.wildcardListeners.length > 0 || this.anyListeners.length > 0)) {
       matched.sort((a, b) => b.priority - a.priority);
     }
 
@@ -380,11 +377,48 @@ class EventDispatcher extends EventEmitter {
    * @param {Object} [options] - Options ({ sender })
    * @returns {boolean} Whether any listeners were invoked
    */
-  emit(eventOrInstance, data, options = {}) {
+  emit(eventOrInstance, data, options) {
     if (this.exactListeners.size === 0 && this.wildcardListeners.length === 0 && this.anyListeners.length === 0) {
       return false;
     }
-    const parsed = this._parseEmitArgs(eventOrInstance, data, options);
+
+    // Zero-allocation fast-path: plain string event, no wildcard/any listeners, no sender filter
+    if (
+      typeof eventOrInstance === 'string' &&
+      this.wildcardListeners.length === 0 &&
+      this.anyListeners.length === 0 &&
+      (!options || options.sender == null)
+    ) {
+      const list = this.exactListeners.get(eventOrInstance);
+      if (!list || list.length === 0) return false;
+      // Check if any listener has a sender filter or once flag
+      let needsSlowPath = false;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].sender !== null || list[i].once) {
+          needsSlowPath = true;
+          break;
+        }
+      }
+      if (!needsSlowPath) {
+        const meta = { event: eventOrInstance, sender: null, timestamp: Date.now() };
+        const snapshot = list.length === 1 ? list : list.slice();
+        for (let i = 0; i < snapshot.length; i++) {
+          try {
+            const res = snapshot[i].handler(data, meta);
+            if (res && typeof res.then === 'function') {
+              res.catch((err) => {
+                this._handleListenerError(eventOrInstance, err);
+              });
+            }
+          } catch (err) {
+            this._handleListenerError(eventOrInstance, err);
+          }
+        }
+        return true;
+      }
+    }
+
+    const parsed = this._parseEmitArgs(eventOrInstance, data, options || {});
     const { event, data: payload, options: opts } = parsed;
     const sender = opts.sender ?? null;
 
@@ -395,7 +429,8 @@ class EventDispatcher extends EventEmitter {
 
     const meta = { event, sender, timestamp: Date.now() };
 
-    for (const listener of listeners) {
+    for (let i = 0; i < listeners.length; i++) {
+      const listener = listeners[i];
       try {
         const res = listener.isAny
           ? listener.handler(event, payload, meta)

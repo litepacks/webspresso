@@ -125,6 +125,15 @@ function createAuthMiddleware(authManager) {
    * @param {Object} [options] - Verification options
    */
   function requireJwt(options = {}) {
+    const hasCustomVerifyOpts = Boolean(
+      options.issuer ||
+      options.audience ||
+      options.ignoreExpiration ||
+      options.leeway !== undefined ||
+      options.clockTolerance !== undefined ||
+      options.maxPayloadSize !== undefined
+    );
+
     return async (req, res, next) => {
       const authHeader = req.headers?.authorization || req.headers?.Authorization;
       if (!authHeader || !/^Bearer\s+/i.test(authHeader)) {
@@ -135,8 +144,28 @@ function createAuthMiddleware(authManager) {
       }
 
       const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+
+      // Fast-path: reuse payload & user already verified by global authenticate middleware
+      if (!hasCustomVerifyOpts && req.token === token && req.jwtPayload) {
+        if (options.stateless) {
+          req.user = req.jwtPayload;
+          return next();
+        }
+        if (req.jwtPayload.id && typeof authManager.findUserById === 'function') {
+          if (req.user) {
+            return next();
+          }
+          // Fall through to DB lookup if global authenticate didn't populate req.user
+        } else {
+          if (!req.user) req.user = req.jwtPayload;
+          return next();
+        }
+      }
+
       try {
-        const payload = authManager.verifyJwt(token, options);
+        const payload = (!hasCustomVerifyOpts && req.token === token && req.jwtPayload)
+          ? req.jwtPayload
+          : authManager.verifyJwt(token, options);
         req.token = token;
         req.jwtPayload = payload;
 

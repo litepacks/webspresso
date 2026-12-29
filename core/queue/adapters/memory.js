@@ -11,6 +11,8 @@ class MemoryQueueAdapter {
   constructor() {
     /** @type {Map<string|number, Job>} */
     this.jobs = new Map();
+    /** @type {Set<Job>} Pending job index so dequeue avoids scanning completed/failed history */
+    this._pending = new Set();
   }
 
   /**
@@ -21,6 +23,9 @@ class MemoryQueueAdapter {
   async enqueue(job) {
     const jobInstance = job instanceof Job ? job : new Job(job);
     this.jobs.set(jobInstance.id, jobInstance);
+    if (jobInstance.status === 'pending') {
+      this._pending.add(jobInstance);
+    }
     return jobInstance;
   }
 
@@ -30,13 +35,19 @@ class MemoryQueueAdapter {
    * @returns {Promise<Job|null>}
    */
   async dequeue(jobNames = []) {
+    if (this._pending.size === 0) return null;
     const now = Date.now();
+    const hasFilter = jobNames.length > 0;
+    const nameSet = hasFilter && jobNames.length > 4 ? new Set(jobNames) : null;
     let candidate = null;
 
-    for (const job of this.jobs.values()) {
-      if (job.status !== 'pending') continue;
+    for (const job of this._pending) {
+      if (job.status !== 'pending') {
+        this._pending.delete(job);
+        continue;
+      }
       if (job.runAt && job.runAt.getTime() > now) continue;
-      if (jobNames.length > 0 && !jobNames.includes(job.name)) continue;
+      if (hasFilter && (nameSet ? !nameSet.has(job.name) : !jobNames.includes(job.name))) continue;
 
       if (!candidate) {
         candidate = job;
@@ -51,6 +62,7 @@ class MemoryQueueAdapter {
     }
 
     if (candidate) {
+      this._pending.delete(candidate);
       candidate.status = 'running';
       candidate.attempts += 1;
       candidate.updatedAt = new Date();
@@ -61,7 +73,7 @@ class MemoryQueueAdapter {
   }
 
   /**
-   * Dequeue multiple pending jobs up to limit
+   * Dequeue multiple pending jobs up to limit in a single pass
    * @param {string[]} [jobNames]
    * @param {number} [limit=1]
    * @returns {Promise<Job[]>}
@@ -71,14 +83,44 @@ class MemoryQueueAdapter {
       const single = await this.dequeue(jobNames);
       return single ? [single] : [];
     }
+    if (this._pending.size === 0) return [];
 
-    const jobs = [];
-    for (let i = 0; i < limit; i++) {
-      const job = await this.dequeue(jobNames);
-      if (!job) break;
-      jobs.push(job);
+    const now = Date.now();
+    const hasFilter = jobNames.length > 0;
+    const nameSet = hasFilter && jobNames.length > 4 ? new Set(jobNames) : null;
+    const eligible = [];
+
+    for (const job of this._pending) {
+      if (job.status !== 'pending') {
+        this._pending.delete(job);
+        continue;
+      }
+      if (job.runAt && job.runAt.getTime() > now) continue;
+      if (hasFilter && (nameSet ? !nameSet.has(job.name) : !jobNames.includes(job.name))) continue;
+      eligible.push(job);
     }
-    return jobs;
+
+    if (eligible.length === 0) return [];
+
+    if (eligible.length > 1) {
+      eligible.sort((a, b) => {
+        if (b.priority !== a.priority) return b.priority - a.priority;
+        return a.runAt.getTime() - b.runAt.getTime();
+      });
+    }
+
+    const count = Math.min(limit, eligible.length);
+    const updatedAt = new Date();
+    const selected = new Array(count);
+    for (let i = 0; i < count; i++) {
+      const job = eligible[i];
+      this._pending.delete(job);
+      job.status = 'running';
+      job.attempts += 1;
+      job.updatedAt = updatedAt;
+      selected[i] = job;
+    }
+    return selected;
   }
 
   /**
@@ -90,6 +132,7 @@ class MemoryQueueAdapter {
   async complete(jobId, result = null) {
     const job = this.jobs.get(jobId);
     if (!job) return null;
+    this._pending.delete(job);
     job.status = 'completed';
     job.result = result;
     job.progressValue = 100;
@@ -106,6 +149,7 @@ class MemoryQueueAdapter {
   async fail(jobId, error = null) {
     const job = this.jobs.get(jobId);
     if (!job) return null;
+    this._pending.delete(job);
     job.status = 'failed';
     job.error = error;
     job.updatedAt = new Date();
@@ -126,6 +170,7 @@ class MemoryQueueAdapter {
     job.runAt = new Date(Date.now() + Math.max(0, delayMs));
     job.error = error;
     job.updatedAt = new Date();
+    this._pending.add(job);
     return job;
   }
 
@@ -305,11 +350,13 @@ class MemoryQueueAdapter {
    * @returns {Promise<{ success: boolean, id: string|number }>}
    */
   async cancelJob(jobId) {
-    const existed = this.jobs.has(jobId);
-    if (existed) {
+    const job = this.jobs.get(jobId);
+    if (job) {
+      this._pending.delete(job);
       this.jobs.delete(jobId);
+      return { success: true, id: jobId };
     }
-    return { success: existed, id: jobId };
+    return { success: false, id: jobId };
   }
 
   /**
@@ -366,6 +413,7 @@ class MemoryQueueAdapter {
 
       const jobTime = (job.updatedAt instanceof Date ? job.updatedAt.getTime() : (job.createdAt instanceof Date ? job.createdAt.getTime() : 0));
       if (jobTime < cutoffTime) {
+        this._pending.delete(job);
         this.jobs.delete(id);
         deletedCount++;
       }
@@ -380,6 +428,7 @@ class MemoryQueueAdapter {
    */
   async clear() {
     this.jobs.clear();
+    this._pending.clear();
   }
 }
 

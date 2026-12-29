@@ -53,6 +53,8 @@ class RateLimiter {
       statusCode: this.statusCode,
     };
     this.handler = typeof options.handler === 'function' ? options.handler : null;
+    this._limitStr = String(this.limit);
+    this._policyHeader = `${this.limit};w=${Math.ceil(this.windowMs / 1000)}`;
 
     // Bind middleware
     this.middleware = this.middleware.bind(this);
@@ -63,21 +65,45 @@ class RateLimiter {
    * @private
    */
   _setHeaders(setter, limit, remaining, resetSeconds, resetDate, isExceeded) {
+    const limitStr = limit === this.limit ? this._limitStr : String(limit);
     if (this.standardHeaders) {
-      setter('ratelimit-limit', String(limit));
+      setter('ratelimit-limit', limitStr);
       setter('ratelimit-remaining', String(remaining));
       setter('ratelimit-reset', String(resetSeconds));
-      setter('ratelimit-policy', `${limit};w=${Math.ceil(this.windowMs / 1000)}`);
+      setter('ratelimit-policy', limit === this.limit ? this._policyHeader : `${limit};w=${Math.ceil(this.windowMs / 1000)}`);
     }
 
     if (this.legacyHeaders) {
-      setter('x-ratelimit-limit', String(limit));
+      setter('x-ratelimit-limit', limitStr);
       setter('x-ratelimit-remaining', String(remaining));
       setter('x-ratelimit-reset', String(Math.ceil(resetDate.getTime() / 1000)));
     }
 
     if (isExceeded) {
       setter('retry-after', String(Math.max(1, resetSeconds)));
+    }
+  }
+
+  /**
+   * Set headers directly on an Express response without allocating a setter closure
+   * @private
+   */
+  _setExpressHeaders(res, remaining, resetSeconds, resetDate, isExceeded) {
+    if (this.standardHeaders) {
+      res.setHeader('ratelimit-limit', this._limitStr);
+      res.setHeader('ratelimit-remaining', String(remaining));
+      res.setHeader('ratelimit-reset', String(resetSeconds));
+      res.setHeader('ratelimit-policy', this._policyHeader);
+    }
+
+    if (this.legacyHeaders) {
+      res.setHeader('x-ratelimit-limit', this._limitStr);
+      res.setHeader('x-ratelimit-remaining', String(remaining));
+      res.setHeader('x-ratelimit-reset', String(Math.ceil(resetDate.getTime() / 1000)));
+    }
+
+    if (isExceeded) {
+      res.setHeader('retry-after', String(Math.max(1, resetSeconds)));
     }
   }
 
@@ -181,7 +207,9 @@ class RateLimiter {
     }
 
     const key = String(this.keyGenerator(req) || '127.0.0.1');
-    const { totalHits, resetTime } = await this.store.increment(key, this.windowMs);
+    const { totalHits, resetTime } = typeof this.store.incrementSync === 'function'
+      ? this.store.incrementSync(key, this.windowMs)
+      : await this.store.increment(key, this.windowMs);
     const remaining = Math.max(0, this.limit - totalHits);
     const resetSeconds = formatResetSeconds(resetTime);
     const isExceeded = totalHits > this.limit;
@@ -195,14 +223,7 @@ class RateLimiter {
     };
 
     if (res && typeof res.setHeader === 'function') {
-      this._setHeaders(
-        (name, val) => res.setHeader(name, val),
-        this.limit,
-        remaining,
-        resetSeconds,
-        resetTime,
-        isExceeded
-      );
+      this._setExpressHeaders(res, remaining, resetSeconds, resetTime, isExceeded);
     }
 
     // Handle skip on success / failure
