@@ -276,18 +276,53 @@ function createTimeoutMiddleware(timeoutConfig, options = {}) {
   return function requestTimeoutMiddleware(req, res, next) {
     req.timedout = false;
 
-    // Attach native AbortController and AbortSignal to req
+    // Lazily instantiate AbortController only when a handler accesses req.signal / req.abortController.
+    // Avoids allocating AbortController + AbortSignal + EventTarget on requests that never inspect it.
     let controller = null;
+    let timeoutErr = null;
+    function ensureController() {
+      if (!controller && typeof AbortController !== 'undefined') {
+        controller = new AbortController();
+        if (timeoutErr) {
+          try {
+            controller.abort(timeoutErr);
+          } catch (_) {}
+        }
+      }
+      return controller;
+    }
+
     if (typeof AbortController !== 'undefined') {
-      controller = new AbortController();
-      req.abortController = controller;
-      // Node 24 defines a getter-only IncomingMessage#signal, so plain assignment throws in
-      // strict mode; shadow it with an own property carrying the timeout signal.
-      Object.defineProperty(req, 'signal', {
-        value: controller.signal,
-        writable: true,
+      Object.defineProperty(req, 'abortController', {
         configurable: true,
         enumerable: true,
+        get: ensureController,
+        set(val) {
+          controller = val;
+          Object.defineProperty(req, 'abortController', {
+            value: val,
+            writable: true,
+            configurable: true,
+            enumerable: true,
+          });
+        },
+      });
+      // Node 24 defines a getter-only IncomingMessage#signal, so shadow it with an own accessor.
+      Object.defineProperty(req, 'signal', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          const ctrl = ensureController();
+          return ctrl ? ctrl.signal : undefined;
+        },
+        set(val) {
+          Object.defineProperty(req, 'signal', {
+            value: val,
+            writable: true,
+            configurable: true,
+            enumerable: true,
+          });
+        },
       });
     }
 
@@ -300,6 +335,7 @@ function createTimeoutMiddleware(timeoutConfig, options = {}) {
       err.status = 503;
       err.statusCode = 503;
       err.code = 'ETIMEDOUT';
+      timeoutErr = err;
 
       if (controller) {
         try {

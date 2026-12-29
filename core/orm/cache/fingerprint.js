@@ -165,6 +165,41 @@ function serializeWheres(wheres) {
 }
 
 /**
+ * Fast pure-JS 160-bit (40 hex char) non-cryptographic hash for internal cache keys.
+ * Avoids OpenSSL SHA-256 native-binding overhead on every ORM query cache lookup.
+ * @param {string} str
+ * @returns {string}
+ */
+function fastHash40(str) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  let h3 = 0x85ebca6b;
+  let h4 = 0xc2b2ae35;
+  let h5 = 0x27d4eb2f;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+    h3 = Math.imul(h3 ^ (c << 3), 0xc2b2ae35);
+    h4 = Math.imul(h4 ^ (c + (i << 1)), 0x27d4eb2f);
+    h5 = Math.imul(h5 ^ ((c << 5) ^ i), 0x165667b1);
+  }
+  // Final avalanche mix
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 0x85ebca6b) >>> 0;
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 0xc2b2ae35) >>> 0;
+  h3 = Math.imul(h3 ^ (h3 >>> 16), 0x27d4eb2f) >>> 0;
+  h4 = Math.imul(h4 ^ (h4 >>> 16), 0x165667b1) >>> 0;
+  h5 = Math.imul(h5 ^ (h5 >>> 16), 0x01000193) >>> 0;
+  return (
+    h1.toString(16).padStart(8, '0') +
+    h2.toString(16).padStart(8, '0') +
+    h3.toString(16).padStart(8, '0') +
+    h4.toString(16).padStart(8, '0') +
+    h5.toString(16).padStart(8, '0')
+  );
+}
+
+/**
  * @param {import('../model').ModelDefinition} model
  * @param {import('../types').ScopeContext} scopeContext
  * @param {object} parts
@@ -179,7 +214,7 @@ function hashKey(model, scopeContext, parts) {
     ...parts,
   });
   const json = JSON.stringify(payload);
-  return sha256(json).slice(0, 40);
+  return fastHash40(json);
 }
 
 module.exports = {

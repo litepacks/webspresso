@@ -673,26 +673,29 @@ function haltOnTimedout(req, res, next) {
  * later reads return the same object. Assignments (`req.query = …`) keep working.
  * @param {import('express').Request} req
  */
+const MEMOIZED_QUERY_VALUE = Symbol('wsQueryValue');
+const MEMOIZED_QUERY_DESCRIPTOR = {
+  configurable: true,
+  enumerable: true,
+  get() {
+    if (MEMOIZED_QUERY_VALUE in this) {
+      return this[MEMOIZED_QUERY_VALUE];
+    }
+    const url = this.url;
+    const parsed = (typeof url === 'string' && url.indexOf('?') === -1)
+      ? {}
+      : Reflect.get(Object.getPrototypeOf(this), 'query', this);
+    this[MEMOIZED_QUERY_VALUE] = parsed;
+    return parsed;
+  },
+  set(value) {
+    this[MEMOIZED_QUERY_VALUE] = value;
+  },
+};
+
 function memoizeRequestQuery(req) {
   if (Object.prototype.hasOwnProperty.call(req, 'query')) return;
-  const proto = Object.getPrototypeOf(req);
-  let parsed;
-  let ready = false;
-  Object.defineProperty(req, 'query', {
-    configurable: true,
-    enumerable: true,
-    get() {
-      if (!ready) {
-        parsed = Reflect.get(proto, 'query', req);
-        ready = true;
-      }
-      return parsed;
-    },
-    set(value) {
-      parsed = value;
-      ready = true;
-    },
-  });
+  Object.defineProperty(req, 'query', MEMOIZED_QUERY_DESCRIPTOR);
 }
 
 /**

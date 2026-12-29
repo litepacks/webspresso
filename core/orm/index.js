@@ -111,6 +111,44 @@ function createDatabase(config) {
             try { conn.pragma('busy_timeout = 5000'); } catch (e) {}
             try { conn.pragma('foreign_keys = ON'); } catch (e) {}
           }
+          // Bounded LRU prepared-statement cache for better-sqlite3 (Knex calls conn.prepare()
+          // on every query without caching). Cleared automatically on any non-DML / DDL statement.
+          if (typeof conn.prepare === 'function' && !conn._wsStmtCacheInstalled) {
+            const origPrepare = conn.prepare.bind(conn);
+            const stmtCache = new Map();
+            const MAX_STMT_CACHE = 256;
+            conn._wsStmtCacheInstalled = true;
+            conn.prepare = function cachedPrepare(sql) {
+              if (typeof sql !== 'string' || sql.length > 2048) {
+                return origPrepare(sql);
+              }
+              const cached = stmtCache.get(sql);
+              if (cached !== undefined) {
+                stmtCache.delete(sql);
+                stmtCache.set(sql, cached);
+                return cached;
+              }
+              const head = sql.trimStart().slice(0, 6).toUpperCase();
+              const isDml = head === 'SELECT' || head === 'INSERT' || head === 'UPDATE' || head === 'DELETE';
+              if (!isDml) {
+                // Only clear cached statements on DDL/schema mutations, never on BEGIN/COMMIT/SAVEPOINT/ROLLBACK
+                if (
+                  stmtCache.size > 0 &&
+                  (head === 'CREATE' || head === 'ALTER ' || head === 'DROP T' || head === 'DROP I' ||
+                    head === 'DROP V' || head === 'ATTACH' || head === 'DETACH' || head === 'VACUUM')
+                ) {
+                  stmtCache.clear();
+                }
+                return origPrepare(sql);
+              }
+              const stmt = origPrepare(sql);
+              if (stmtCache.size >= MAX_STMT_CACHE) {
+                stmtCache.delete(stmtCache.keys().next().value);
+              }
+              stmtCache.set(sql, stmt);
+              return stmt;
+            };
+          }
         } catch (e) {}
 
         if (typeof userAfterCreate === 'function') {
