@@ -50,17 +50,33 @@ function seoCheckerPlugin(options = {}) {
       // Inject panel styles into head
       ctx.injectHead(generatePanelStyles(), { priority: 100, id: 'seo-checker-styles' });
 
-      const safeSettings = JSON.stringify(mergedSettings).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
-      const safeChecks = JSON.stringify(checkDefinitions).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+      const safeSettings = JSON.stringify(mergedSettings)
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e')
+        .replace(/&/g, '\\u0026')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+      const safeChecks = JSON.stringify(checkDefinitions)
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e')
+        .replace(/&/g, '\\u0026')
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
 
-      // Inject panel HTML and analyzer script into body
+      // Serve analyzer script from same-origin route so strict CSP (`script-src 'self'`) works without 'unsafe-inline'
+      if (typeof ctx.addRoute === 'function') {
+        ctx.addRoute('get', '/__webspresso/seo-checker/analyzer.js', (_req, res) => {
+          res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.send(analyzerScript);
+        });
+      }
+
+      // Inject panel HTML, CSP-safe JSON config, and external same-origin analyzer script into body
       ctx.injectBody(`
         ${generatePanelHtml(checkDefinitions)}
-        <script>
-          window.__SEO_CHECKER_SETTINGS__ = ${safeSettings};
-          window.__SEO_CHECKER_CHECKS__ = ${safeChecks};
-        </script>
-        <script>${analyzerScript}</script>
+        <script type="application/json" id="__ws_seo_checker_config__" data-ws-globals="window.__SEO_CHECKER_SETTINGS__,window.__SEO_CHECKER_CHECKS__">{"settings":${safeSettings},"checks":${safeChecks}}</script>
+        <script src="/__webspresso/seo-checker/analyzer.js" defer></script>
       `, { id: 'seo-checker-panel' });
     },
 

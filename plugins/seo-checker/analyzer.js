@@ -7,6 +7,16 @@ const analyzerScript = `
 (function() {
   'use strict';
 
+  if (!window.__SEO_CHECKER_SETTINGS__ || !window.__SEO_CHECKER_CHECKS__) {
+    const cfgEl = document.getElementById('__ws_seo_checker_config__');
+    if (cfgEl && cfgEl.textContent) {
+      try {
+        const parsed = JSON.parse(cfgEl.textContent);
+        if (!window.__SEO_CHECKER_SETTINGS__) window.__SEO_CHECKER_SETTINGS__ = parsed.settings || {};
+        if (!window.__SEO_CHECKER_CHECKS__) window.__SEO_CHECKER_CHECKS__ = parsed.checks || [];
+      } catch (_) {}
+    }
+  }
   const settings = window.__SEO_CHECKER_SETTINGS__ || {};
   const checkDefs = window.__SEO_CHECKER_CHECKS__ || [];
 
