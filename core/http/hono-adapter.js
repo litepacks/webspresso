@@ -158,7 +158,8 @@ function createHonoCompatRes(c, compatReq = null) {
   let destroyed = false;
   let streamWriter = null;
   const textEncoder = SHARED_TEXT_ENCODER;
-  const emitter = new EventEmitter();
+  let emitter = null;
+  const getEmitter = () => (emitter || (emitter = new EventEmitter()));
 
   const res = {
     req: compatReq || (c && c._webspressoReq) || null,
@@ -182,23 +183,23 @@ function createHonoCompatRes(c, compatReq = null) {
       return destroyed;
     },
     on(event, listener) {
-      emitter.on(event, listener);
+      getEmitter().on(event, listener);
       return res;
     },
     once(event, listener) {
-      emitter.once(event, listener);
+      getEmitter().once(event, listener);
       return res;
     },
     off(event, listener) {
-      emitter.off(event, listener);
+      if (emitter) emitter.off(event, listener);
       return res;
     },
     removeListener(event, listener) {
-      emitter.removeListener(event, listener);
+      if (emitter) emitter.removeListener(event, listener);
       return res;
     },
     emit(event, ...args) {
-      return emitter.emit(event, ...args);
+      return emitter ? emitter.emit(event, ...args) : false;
     },
     status(code) {
       statusCode = code;
@@ -375,7 +376,7 @@ function createHonoCompatRes(c, compatReq = null) {
         bodyContent = data;
       }
       writableFinished = true;
-      emitter.emit('finish');
+      if (emitter) emitter.emit('finish');
       if (typeof callback === 'function') {
         callback();
       }
@@ -390,8 +391,13 @@ function createHonoCompatRes(c, compatReq = null) {
       if (streamWriter) {
         streamWriter.abort(err).catch(() => {});
       }
-      if (err) emitter.emit('error', err);
-      emitter.emit('close');
+      if (emitter) {
+        if (err) emitter.emit('error', err);
+        emitter.emit('close');
+      }
+      if (typeof res._onClose === 'function') {
+        res._onClose();
+      }
       return res;
     },
     sse(sourceOrOptions, maybeOptions) {
@@ -522,21 +528,16 @@ class HonoHttpAdapter extends HttpAdapter {
           let calledNext = false;
           await new Promise((resolve, reject) => {
             let settled = false;
-            const onClose = () => done();
             const done = (err) => {
               if (settled) return;
               settled = true;
               res._onEnd = null;
-              if (typeof res.removeListener === 'function') {
-                res.removeListener('close', onClose);
-              }
+              res._onClose = null;
               if (err) reject(err);
               else resolve();
             };
             res._onEnd = () => done();
-            if (typeof res.once === 'function') {
-              res.once('close', onClose);
-            }
+            res._onClose = () => done();
 
             try {
               const ret = h(req, res, (err) => {

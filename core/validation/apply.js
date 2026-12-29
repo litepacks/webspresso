@@ -28,32 +28,45 @@ const EMPTY_INPUT = Object.freeze({
  * @throws {ZodError} If validation fails
  */
 function applySchema(req, compiledSchema) {
-  // No schema means no validation
+  // No schema or empty schema means no validation
   if (!compiledSchema) {
     req.input = EMPTY_INPUT;
     return;
   }
 
+  const bodySchema = compiledSchema.body;
+  const paramsSchema = compiledSchema.params;
+  const querySchema = compiledSchema.query;
+
+  if (!bodySchema && !paramsSchema && !querySchema) {
+    req.input = EMPTY_INPUT;
+    return;
+  }
+
   // Initialize req.input
-  req.input = {
+  const input = {
     body: undefined,
     params: undefined,
     query: undefined,
   };
+  req.input = input;
 
-  // Parse body if schema exists
-  if (compiledSchema.body) {
-    req.input.body = compiledSchema.body.parse(sanitizeInput(req.body));
+  // Parse body if schema exists (skip sanitizeInput for non-objects)
+  if (bodySchema) {
+    const rawBody = req.body;
+    input.body = bodySchema.parse(rawBody && typeof rawBody === 'object' ? sanitizeInput(rawBody) : rawBody);
   }
 
   // Parse params if schema exists
-  if (compiledSchema.params) {
-    req.input.params = compiledSchema.params.parse(sanitizeInput(req.params));
+  if (paramsSchema) {
+    const rawParams = req.params;
+    input.params = paramsSchema.parse(rawParams && typeof rawParams === 'object' ? sanitizeInput(rawParams) : rawParams);
   }
 
   // Parse query if schema exists
-  if (compiledSchema.query) {
-    req.input.query = compiledSchema.query.parse(sanitizeInput(req.query));
+  if (querySchema) {
+    const rawQuery = req.query;
+    input.query = querySchema.parse(rawQuery && typeof rawQuery === 'object' ? sanitizeInput(rawQuery) : rawQuery);
   }
 }
 

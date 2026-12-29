@@ -231,19 +231,73 @@ class RedisQueueAdapter {
   }
 
   /**
+   * Batch-fetch job records using MGET when available (eliminates N+1 Redis RTTs)
+   * @private
+   */
+  async _getJobs(ids) {
+    if (!ids || ids.length === 0) return [];
+    const keys = new Array(ids.length);
+    for (let i = 0; i < ids.length; i++) {
+      keys[i] = this._key('job:' + ids[i]);
+    }
+    let rawList = null;
+    if (typeof this.client.mget === 'function') {
+      rawList = await this.client.mget(...keys);
+    } else if (typeof this.client.mGet === 'function') {
+      rawList = await this.client.mGet(keys);
+    }
+    if (Array.isArray(rawList)) {
+      const jobs = new Array(ids.length);
+      for (let i = 0; i < ids.length; i++) {
+        const raw = rawList[i];
+        if (!raw) {
+          jobs[i] = null;
+          continue;
+        }
+        try {
+          jobs[i] = Job.fromJSON(typeof raw === 'string' ? JSON.parse(raw) : raw);
+        } catch (_) {
+          jobs[i] = null;
+        }
+      }
+      return jobs;
+    }
+    // Fallback for minimal mock clients without mget/mGet
+    const jobs = new Array(ids.length);
+    for (let i = 0; i < ids.length; i++) {
+      jobs[i] = await this.getJob(ids[i]);
+    }
+    return jobs;
+  }
+
+  /**
    * Dequeue next pending job using paginated ZRANGE and atomic Lua claim
    * @param {string[]} [jobNames]
    * @returns {Promise<Job|null>}
    */
   async dequeue(jobNames = []) {
+    const claimed = await this.dequeueMany(jobNames, 1);
+    return claimed.length > 0 ? claimed[0] : null;
+  }
+
+  /**
+   * Dequeue multiple pending jobs up to limit in a single pass with one _promoteDelayed() & MGET batching
+   * @param {string[]} [jobNames]
+   * @param {number} [limit=1]
+   * @returns {Promise<Job[]>}
+   */
+  async dequeueMany(jobNames = [], limit = 1) {
+    if (limit <= 0) return [];
     await this._promoteDelayed();
 
     const waitingKey = this._key('waiting');
     const activeKey = this._key('active');
-    const pageSize = 50;
+    const pageSize = jobNames.length > 0 ? 50 : Math.min(50, Math.max(limit * 2, 4));
+    const nameSet = jobNames.length > 4 ? new Set(jobNames) : null;
+    const claimedJobs = [];
     let offset = 0;
 
-    while (true) {
+    while (claimedJobs.length < limit) {
       let ids = [];
       if (typeof this.client.zrange === 'function') {
         ids = await this.client.zrange(waitingKey, offset, offset + pageSize - 1);
@@ -251,12 +305,14 @@ class RedisQueueAdapter {
         ids = await this.client.zRange(waitingKey, offset, offset + pageSize - 1);
       }
 
-      if (!ids || ids.length === 0) return null;
+      if (!ids || ids.length === 0) break;
 
+      const jobs = await this._getJobs(ids);
       let removedFromPage = 0;
 
-      for (const id of ids) {
-        const job = await this.getJob(id);
+      for (let i = 0; i < ids.length && claimedJobs.length < limit; i++) {
+        const id = ids[i];
+        const job = jobs[i];
         if (!job) {
           if (typeof this.client.zrem === 'function') await this.client.zrem(waitingKey, String(id));
           else if (typeof this.client.zRem === 'function') await this.client.zRem(waitingKey, String(id));
@@ -264,7 +320,7 @@ class RedisQueueAdapter {
           continue;
         }
 
-        if (jobNames.length > 0 && !jobNames.includes(job.name)) {
+        if (jobNames.length > 0 && (nameSet ? !nameSet.has(job.name) : !jobNames.includes(job.name))) {
           continue;
         }
 
@@ -286,35 +342,17 @@ class RedisQueueAdapter {
           continue;
         }
 
-        return job;
+        removedFromPage++;
+        claimedJobs.push(job);
       }
 
       if (ids.length < pageSize) {
-        return null;
+        break;
       }
       offset += Math.max(1, ids.length - removedFromPage);
     }
-  }
 
-  /**
-   * Dequeue multiple pending jobs up to limit
-   * @param {string[]} [jobNames]
-   * @param {number} [limit=1]
-   * @returns {Promise<Job[]>}
-   */
-  async dequeueMany(jobNames = [], limit = 1) {
-    if (limit <= 1) {
-      const single = await this.dequeue(jobNames);
-      return single ? [single] : [];
-    }
-
-    const jobs = [];
-    for (let i = 0; i < limit; i++) {
-      const job = await this.dequeue(jobNames);
-      if (!job) break;
-      jobs.push(job);
-    }
-    return jobs;
+    return claimedJobs;
   }
 
   /**

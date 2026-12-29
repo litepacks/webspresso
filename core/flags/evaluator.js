@@ -13,7 +13,11 @@ const { getBucket } = require('./hasher');
  * @param {Object} [context]
  * @returns {Object}
  */
+const EMPTY_ROLE_SET = new Set();
+const ENV_NAME_CACHE = new Map();
+
 function normalizeContext(context = {}) {
+  if (context && context._normalized === true) return context;
   const user = context.user || null;
   const distinctId = context.distinctId
     || user?.id
@@ -27,14 +31,23 @@ function normalizeContext(context = {}) {
     || context.ip
     || 'anonymous';
 
-  const roles = new Set();
-  if (context.role) roles.add(context.role);
-  if (Array.isArray(context.roles)) context.roles.forEach((r) => roles.add(r));
-  if (user?.role) roles.add(user.role);
-  if (Array.isArray(user?.roles)) user.roles.forEach((r) => roles.add(r));
+  let roles = EMPTY_ROLE_SET;
+  if (context.role || (Array.isArray(context.roles) && context.roles.length > 0) || user?.role || (Array.isArray(user?.roles) && user.roles.length > 0)) {
+    roles = new Set();
+    if (context.role) roles.add(context.role);
+    if (Array.isArray(context.roles)) {
+      for (let i = 0; i < context.roles.length; i++) roles.add(context.roles[i]);
+    }
+    if (user?.role) roles.add(user.role);
+    if (Array.isArray(user?.roles)) {
+      for (let i = 0; i < user.roles.length; i++) roles.add(user.roles[i]);
+    }
+  }
 
-  const email = (context.email || user?.email || '').toLowerCase().trim();
-  const emailDomain = email.includes('@') ? email.split('@').pop() : '';
+  const rawEmail = context.email || user?.email;
+  const email = rawEmail ? rawEmail.toLowerCase().trim() : '';
+  const atIdx = email ? email.lastIndexOf('@') : -1;
+  const emailDomain = atIdx !== -1 ? email.slice(atIdx + 1) : '';
 
   return {
     ...context,
@@ -43,6 +56,7 @@ function normalizeContext(context = {}) {
     roles,
     email,
     emailDomain,
+    _normalized: true,
   };
 }
 
@@ -53,7 +67,14 @@ function normalizeContext(context = {}) {
  * @returns {boolean|null}
  */
 function checkEnvOverride(flagKey, prefix = 'FEATURE_') {
-  const envName = `${prefix}${flagKey.replace(/[-.]/g, '_').toUpperCase()}`;
+  const cacheKey = `${prefix}\0${flagKey}`;
+  let envName = ENV_NAME_CACHE.get(cacheKey);
+  if (envName === undefined) {
+    envName = `${prefix}${flagKey.replace(/[-.]/g, '_').toUpperCase()}`;
+    if (ENV_NAME_CACHE.size < 512) {
+      ENV_NAME_CACHE.set(cacheKey, envName);
+    }
+  }
   const envVal = process.env[envName];
   if (envVal === undefined) return null;
 

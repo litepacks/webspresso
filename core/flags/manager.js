@@ -187,7 +187,8 @@ class FeatureFlagManager {
    * Universal Express & Hono Middleware
    */
   middleware() {
-    return async (reqOrC, resOrNext, maybeNext) => {
+    const manager = this;
+    return function featureFlagsMiddleware(reqOrC, resOrNext, maybeNext) {
       // 1. Hono signature: (c, next)
       const isHono = typeof reqOrC?.set === 'function' && typeof reqOrC?.get === 'function' && typeof resOrNext === 'function' && maybeNext === undefined;
 
@@ -196,10 +197,10 @@ class FeatureFlagManager {
         const next = resOrNext;
 
         const lazyFlags = {
-          isEnabled: (key, customCtx) => this.isEnabled(key, Object.assign(this.buildHonoContext(c), customCtx)),
-          getVariant: (key, customCtx) => this.getVariant(key, Object.assign(this.buildHonoContext(c), customCtx)),
-          evaluate: (key, customCtx) => this.evaluate(key, Object.assign(this.buildHonoContext(c), customCtx)),
-          all: (customCtx) => this.getAllFlags(Object.assign(this.buildHonoContext(c), customCtx)),
+          isEnabled: (key, customCtx) => manager.isEnabled(key, Object.assign(manager.buildHonoContext(c), customCtx)),
+          getVariant: (key, customCtx) => manager.getVariant(key, Object.assign(manager.buildHonoContext(c), customCtx)),
+          evaluate: (key, customCtx) => manager.evaluate(key, Object.assign(manager.buildHonoContext(c), customCtx)),
+          all: (customCtx) => manager.getAllFlags(Object.assign(manager.buildHonoContext(c), customCtx)),
         };
 
         if (typeof c.set === 'function') {
@@ -213,25 +214,26 @@ class FeatureFlagManager {
         return next();
       }
 
-      // 2. Express signature: (req, res, next)
+      // 2. Express signature: (req, res, next) — synchronous (zero Promise allocation)
       const req = reqOrC;
       const res = resOrNext;
       const next = maybeNext || (() => {});
 
-      // Lazily evaluate context so route-level auth middleware (e.g. jwt/auth) is reflected
+      const hasFeature = (key, customCtx) => manager.isEnabled(key, customCtx ? Object.assign(manager.buildContext(req), customCtx) : manager.buildContext(req));
+      const getVariant = (key, customCtx) => manager.getVariant(key, customCtx ? Object.assign(manager.buildContext(req), customCtx) : manager.buildContext(req));
       const flagsContext = {
-        isEnabled: (key) => this.isEnabled(key, this.buildContext(req)),
-        getVariant: (key) => this.getVariant(key, this.buildContext(req)),
-        evaluate: (key) => this.evaluate(key, this.buildContext(req)),
-        all: () => this.getAllFlags(this.buildContext(req)),
+        isEnabled: hasFeature,
+        getVariant,
+        evaluate: (key) => manager.evaluate(key, manager.buildContext(req)),
+        all: () => manager.getAllFlags(manager.buildContext(req)),
       };
       req.flags = flagsContext;
-      req.hasFeature = (key, customCtx) => this.isEnabled(key, Object.assign(this.buildContext(req), customCtx));
-      req.getVariant = (key, customCtx) => this.getVariant(key, Object.assign(this.buildContext(req), customCtx));
+      req.hasFeature = hasFeature;
+      req.getVariant = getVariant;
 
       if (res && res.locals) {
-        res.locals.hasFeature = req.hasFeature;
-        res.locals.getVariant = req.getVariant;
+        res.locals.hasFeature = hasFeature;
+        res.locals.getVariant = getVariant;
         res.locals.flags = flagsContext.all;
       }
 
