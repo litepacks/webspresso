@@ -99,12 +99,26 @@ function createMetricsManager(options = {}, context = {}) {
     'Current active in-flight HTTP requests'
   );
 
+  const spanPool = Buffer.allocUnsafe(4096);
+  let spanPoolOffset = spanPool.length;
+  function fastSpanId16() {
+    if (spanPoolOffset + 8 > spanPool.length) {
+      crypto.randomFillSync(spanPool);
+      spanPoolOffset = 0;
+    }
+    const hex = spanPool.toString('hex', spanPoolOffset, spanPoolOffset + 8);
+    spanPoolOffset += 8;
+    return hex;
+  }
+
+  const metricsJsonPath = `${config.path}.json`;
+
   /**
    * Request instrumenter middleware
    */
   function requestMiddleware(req, res, next) {
-    // 1. Distributed Tracing Propagation
-    const traceCtx = extractTraceContext(req);
+    // 1. Distributed Tracing Propagation (share extracted context with CloudLogger)
+    const traceCtx = req._wsTraceCtx || (req._wsTraceCtx = extractTraceContext(req));
     // Reuse req.id when it is already a v4 UUID (36 chars) from server middleware to avoid an
     // extra crypto.randomUUID() call on every request.
     let traceId = traceCtx.traceId;
@@ -116,7 +130,7 @@ function createMetricsManager(options = {}, context = {}) {
         traceId = randomHex32();
       }
     }
-    const spanId = traceCtx.spanId || randomHex32().slice(0, 16);
+    const spanId = traceCtx.spanId || fastSpanId16();
 
     req.traceId = traceId;
     req.spanId = spanId;
@@ -136,13 +150,12 @@ function createMetricsManager(options = {}, context = {}) {
     const rawUrl = req.url || '';
     const qPos = rawUrl.indexOf('?');
     const reqPathname = qPos === -1 ? rawUrl : rawUrl.slice(0, qPos);
-    const isMetricsEndpoint = reqPathname === config.path || reqPathname === `${config.path}.json`;
-    if (isMetricsEndpoint) {
+    if (reqPathname === config.path || reqPathname === metricsJsonPath) {
       return next();
     }
 
     activeRequests.inc();
-    const startHrTime = process.hrtime.bigint();
+    const startMs = performance.now();
     let decremented = false;
     const decActive = () => {
       if (!decremented) {
@@ -153,7 +166,7 @@ function createMetricsManager(options = {}, context = {}) {
 
     res.on('finish', () => {
       try {
-        const durationSec = Number(process.hrtime.bigint() - startHrTime) / 1e9;
+        const durationSec = (performance.now() - startMs) * 0.001;
         const method = req.method || 'GET';
         const status = String(res.statusCode || 200);
 

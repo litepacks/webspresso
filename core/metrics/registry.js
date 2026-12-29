@@ -177,7 +177,7 @@ class Gauge {
   }
 
   set(labelsOrValue, maybeValue) {
-    let labels = {};
+    let labels = EMPTY_LABELS;
     let val = 0;
 
     if (typeof labelsOrValue === 'object' && labelsOrValue !== null) {
@@ -187,7 +187,7 @@ class Gauge {
       val = labelsOrValue;
     }
 
-    const key = labelsKey(labels);
+    const key = labels === EMPTY_LABELS ? '' : labelsKey(labels);
     if (this.values.has(key) || this.values.size < this.maxSeries) {
       this.values.set(key, { labels, value: val });
     } else {
@@ -196,7 +196,7 @@ class Gauge {
   }
 
   inc(labelsOrValue = 1, maybeValue = 1) {
-    let labels = {};
+    let labels = EMPTY_LABELS;
     let val = 1;
     if (typeof labelsOrValue === 'object' && labelsOrValue !== null) {
       labels = labelsOrValue;
@@ -204,7 +204,7 @@ class Gauge {
     } else if (typeof labelsOrValue === 'number') {
       val = labelsOrValue;
     }
-    const key = labelsKey(labels);
+    const key = labels === EMPTY_LABELS ? '' : labelsKey(labels);
     const existing = this.values.get(key);
     if (existing) {
       existing.value += val;
@@ -221,7 +221,7 @@ class Gauge {
   }
 
   dec(labelsOrValue = 1, maybeValue = 1) {
-    let labels = {};
+    let labels = EMPTY_LABELS;
     let val = 1;
     if (typeof labelsOrValue === 'object' && labelsOrValue !== null) {
       labels = labelsOrValue;
@@ -229,7 +229,7 @@ class Gauge {
     } else if (typeof labelsOrValue === 'number') {
       val = labelsOrValue;
     }
-    const key = labelsKey(labels);
+    const key = labels === EMPTY_LABELS ? '' : labelsKey(labels);
     const existing = this.values.get(key);
     if (existing) {
       existing.value -= val;
