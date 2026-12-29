@@ -35,13 +35,32 @@ function getPlan(model) {
   const hidden = Array.isArray(model.hidden) ? model.hidden : [];
   let descriptor = null;
   let hiddenSet = null;
-  if (hidden.length > 0) {
+  if (hidden.length === 1) {
+    const singleHidden = hidden[0];
     hiddenSet = new Set(hidden);
     descriptor = {
       value: function toJSON() {
         const out = {};
-        for (const key of Object.keys(this)) {
-          if (!hiddenSet.has(key)) out[key] = this[key];
+        for (const key in this) {
+          if (key !== singleHidden && Object.prototype.hasOwnProperty.call(this, key)) {
+            out[key] = this[key];
+          }
+        }
+        return out;
+      },
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    };
+  } else if (hidden.length > 1) {
+    hiddenSet = new Set(hidden);
+    descriptor = {
+      value: function toJSON() {
+        const out = {};
+        for (const key in this) {
+          if (!hiddenSet.has(key) && Object.prototype.hasOwnProperty.call(this, key)) {
+            out[key] = this[key];
+          }
         }
         return out;
       },
@@ -324,7 +343,15 @@ function applyWithPlan(plan, model, value, seen) {
       const rel = hiddenRels[i];
       const related = value[rel.name];
       if (!related || typeof related !== 'object') continue;
-      applyWithPlan(rel.plan, rel.model, related, undefined);
+      const relPlan = rel.plan;
+      const relSubRels = relPlan.hiddenRelations !== null ? relPlan.hiddenRelations : getHiddenRelations(relPlan, rel.model);
+      if (relSubRels.length === 0 && relPlan.descriptor && !Array.isArray(related)) {
+        if (!Object.prototype.hasOwnProperty.call(related, 'toJSON')) {
+          Object.defineProperty(related, 'toJSON', relPlan.descriptor);
+        }
+      } else {
+        applyWithPlan(relPlan, rel.model, related, undefined);
+      }
     }
     return value;
   }
