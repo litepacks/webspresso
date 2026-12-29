@@ -71,22 +71,7 @@ function clearRelationTreeCache() {
  * @param {Array<string|Object>} relationNames
  * @returns {Map<string, string[]>}
  */
-function parseRelationTree(relationNames) {
-  if (relationNames instanceof Map) {
-    return cloneRelationTree(relationNames);
-  }
-
-  const cacheKey = getRelationTreeCacheKey(relationNames);
-  if (cacheKey) {
-    const cached = relationTreeCache.get(cacheKey);
-    if (cached) {
-      // Refresh LRU order
-      relationTreeCache.delete(cacheKey);
-      relationTreeCache.set(cacheKey, cached);
-      return cloneRelationTree(cached);
-    }
-  }
-
+function _buildRelationTree(relationNames) {
   const tree = new Map();
 
   function addPath(top, nested) {
@@ -150,16 +135,63 @@ function parseRelationTree(relationNames) {
   for (const item of list) {
     processItem(item);
   }
+  return tree;
+}
+
+function parseRelationTreeEntries(relationNames) {
+  if (relationNames instanceof Map) {
+    return Array.from(relationNames.entries());
+  }
+  const cacheKey = getRelationTreeCacheKey(relationNames);
+  if (cacheKey) {
+    const cached = relationTreeCache.get(cacheKey);
+    if (cached) {
+      if (relationTreeCache.size >= (RELATION_TREE_CACHE_LIMIT >> 1)) {
+        relationTreeCache.delete(cacheKey);
+        relationTreeCache.set(cacheKey, cached);
+      }
+      return cached.entries;
+    }
+  }
+  const tree = _buildRelationTree(relationNames);
+  const entries = Array.from(tree.entries());
+  if (cacheKey) {
+    if (relationTreeCache.size >= RELATION_TREE_CACHE_LIMIT) {
+      const firstKey = relationTreeCache.keys().next().value;
+      relationTreeCache.delete(firstKey);
+    }
+    relationTreeCache.set(cacheKey, { tree, entries });
+  }
+  return entries;
+}
+
+function parseRelationTree(relationNames) {
+  if (relationNames instanceof Map) {
+    return cloneRelationTree(relationNames);
+  }
+
+  const cacheKey = getRelationTreeCacheKey(relationNames);
+  if (cacheKey) {
+    const cached = relationTreeCache.get(cacheKey);
+    if (cached) {
+      if (relationTreeCache.size >= (RELATION_TREE_CACHE_LIMIT >> 1)) {
+        relationTreeCache.delete(cacheKey);
+        relationTreeCache.set(cacheKey, cached);
+      }
+      return cloneRelationTree(cached.tree);
+    }
+  }
+
+  const tree = _buildRelationTree(relationNames);
 
   if (cacheKey) {
     if (relationTreeCache.size >= RELATION_TREE_CACHE_LIMIT) {
       const firstKey = relationTreeCache.keys().next().value;
       relationTreeCache.delete(firstKey);
     }
-    relationTreeCache.set(cacheKey, tree);
+    relationTreeCache.set(cacheKey, { tree, entries: Array.from(tree.entries()) });
     return cloneRelationTree(tree);
   }
-
   return tree;
 }
 
@@ -247,8 +279,7 @@ async function loadRelations(records, relationNames, model, knex, scopeContext) 
   }
 
   const context = scopeContext || createScopeContext();
-  const tree = relationNames instanceof Map ? relationNames : parseRelationTree(relationNames);
-  const entries = Array.from(tree.entries());
+  const entries = parseRelationTreeEntries(relationNames);
 
   if (entries.length === 1) {
     // Fast path: single top-level relation without Promise.all allocation
@@ -321,8 +352,27 @@ async function queryInChunks(knex, table, column, values, scopeContext, model, c
  * @param {import('./types').ScopeContext} scopeContext - Scope context
  */
 async function loadBelongsTo(records, relationName, localKey, foreignKey, relatedModel, knex, scopeContext) {
-  const fkSet = new Set();
   const len = records.length;
+  if (len === 1) {
+    const fk = records[0][foreignKey];
+    if (fk === null || fk === undefined) {
+      records[0][relationName] = null;
+      return;
+    }
+    const related = await applyScopes(
+      knex(relatedModel.table).where(relatedModel.primaryKey, fk),
+      scopeContext,
+      relatedModel
+    ).first();
+    if (related) {
+      const jsonCols = getJsonColumns(relatedModel);
+      if (jsonCols.size > 0) deserializeJsonFields(related, jsonCols);
+    }
+    records[0][relationName] = related || null;
+    return;
+  }
+
+  const fkSet = new Set();
   for (let i = 0; i < len; i++) {
     const v = records[i][foreignKey];
     if (v !== null && v !== undefined) fkSet.add(v);
@@ -384,8 +434,29 @@ async function loadBelongsTo(records, relationName, localKey, foreignKey, relate
  * @param {import('./types').ScopeContext} scopeContext - Scope context
  */
 async function loadHasMany(records, relationName, localKey, foreignKey, relatedModel, knex, scopeContext) {
-  const pkSet = new Set();
   const len = records.length;
+  if (len === 1) {
+    const pk = records[0][localKey];
+    if (pk === null || pk === undefined) {
+      records[0][relationName] = [];
+      return;
+    }
+    const relatedRecords = await applyScopes(
+      knex(relatedModel.table).where(foreignKey, pk),
+      scopeContext,
+      relatedModel
+    );
+    const jsonCols = getJsonColumns(relatedModel);
+    if (jsonCols.size > 0) {
+      for (let i = 0; i < relatedRecords.length; i++) {
+        deserializeJsonFields(relatedRecords[i], jsonCols);
+      }
+    }
+    records[0][relationName] = relatedRecords;
+    return;
+  }
+
+  const pkSet = new Set();
   for (let i = 0; i < len; i++) {
     const v = records[i][localKey];
     if (v !== null && v !== undefined) pkSet.add(v);
@@ -450,8 +521,27 @@ async function loadHasMany(records, relationName, localKey, foreignKey, relatedM
  * @param {import('./types').ScopeContext} scopeContext - Scope context
  */
 async function loadHasOne(records, relationName, localKey, foreignKey, relatedModel, knex, scopeContext) {
-  const pkSet = new Set();
   const len = records.length;
+  if (len === 1) {
+    const pk = records[0][localKey];
+    if (pk === null || pk === undefined) {
+      records[0][relationName] = null;
+      return;
+    }
+    const related = await applyScopes(
+      knex(relatedModel.table).where(foreignKey, pk),
+      scopeContext,
+      relatedModel
+    ).first();
+    if (related) {
+      const jsonCols = getJsonColumns(relatedModel);
+      if (jsonCols.size > 0) deserializeJsonFields(related, jsonCols);
+    }
+    records[0][relationName] = related || null;
+    return;
+  }
+
+  const pkSet = new Set();
   for (let i = 0; i < len; i++) {
     const v = records[i][localKey];
     if (v !== null && v !== undefined) pkSet.add(v);

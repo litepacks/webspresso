@@ -128,29 +128,31 @@ class QueryBuilder {
    * @param {import('./types').ScopeContext} [initialContext]
    * @param {import('./cache/layer').OrmCacheLayer|null} [cacheLayer]
    */
-  constructor(model, knex, initialContext, cacheLayer = null) {
+  constructor(model, knex, initialContext, cacheLayer = null, _skipStateInit = false) {
     this.model = model;
     this.knex = knex;
     this.scopeContext = initialContext ? { ...initialContext } : createScopeContext();
     this.cacheLayer = cacheLayer;
-    this.jsonColumns = getJsonColumns(model);
+    this.jsonColumns = _skipStateInit ? null : getJsonColumns(model);
 
-    /** @type {import('./types').QueryState} */
-    this.state = {
-      wheres: [],
-      orderBys: [],
-      groupBys: [],
-      havings: [],
-      distinct: false,
-      distinctColumns: [],
-      selects: [],
-      withs: [],
-      withCounts: [],
-      whereHas: [],
-      limitValue: undefined,
-      offsetValue: undefined,
-      scopeContext: this.scopeContext,
-    };
+    if (!_skipStateInit) {
+      /** @type {import('./types').QueryState} */
+      this.state = {
+        wheres: [],
+        orderBys: [],
+        groupBys: [],
+        havings: [],
+        distinct: false,
+        distinctColumns: [],
+        selects: [],
+        withs: [],
+        withCounts: [],
+        whereHas: [],
+        limitValue: undefined,
+        offsetValue: undefined,
+        scopeContext: this.scopeContext,
+      };
+    }
   }
 
   /**
@@ -1748,7 +1750,7 @@ class QueryBuilder {
    * @returns {QueryBuilder}
    */
   clone() {
-    const cloned = new QueryBuilder(this.model, this.knex, { ...this.scopeContext }, this.cacheLayer);
+    const cloned = new QueryBuilder(this.model, this.knex, this.scopeContext, this.cacheLayer, true);
     cloned.jsonColumns = this.jsonColumns;
     cloned.action = this.action;
     cloned.state = {

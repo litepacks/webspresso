@@ -4,9 +4,18 @@
  */
 
 const { hashKey, serializeWheres, isSimpleScopeContext } = require('./fingerprint');
-const { resolveRelationModel } = require('../model');
-const { parseRelationTree } = require('../eager-loader');
+const { resolveRelationModel, getRegistryVersion } = require('../model');
+const { parseRelationTree, getRelationTreeCacheKey } = require('../eager-loader');
 const { hasAmbientTransaction, onTransactionCommit } = require('../transaction');
+
+function formatScalarTag(v) {
+  if (v === null) return 'n';
+  const t = typeof v;
+  if (t === 'string') return `s${v.length}:${v}`;
+  if (t === 'number') return Number.isFinite(v) ? `d:${v}` : null;
+  if (t === 'boolean') return v ? 'b:1' : 'b:0';
+  return null;
+}
 
 /**
  * Check if an include specification contains any callback/function or unsupported nested constraint object
@@ -117,6 +126,9 @@ class OrmCacheLayer {
     this.defaultStrategy = options.defaultStrategy || 'auto';
     /** @type {Map<string, { promise: Promise<*>, tags: string[], invalidated: boolean }>} */
     this.inFlight = new Map();
+    /** @type {Map<string, { models: Array<import('../model').ModelDefinition>, unresolved: boolean }>} */
+    this._includeInspectCache = new Map();
+    this._includeInspectVersion = -1;
     this.metrics = {
       hits: 0,
       misses: 0,
@@ -153,6 +165,21 @@ class OrmCacheLayer {
     if (!includes) return { models: [], unresolved: false };
     if (Array.isArray(includes) && includes.length === 0) return { models: [], unresolved: false };
     if (!model) return { models: [], unresolved: true };
+
+    const relCacheKey = getRelationTreeCacheKey(includes);
+    let inspectKey = null;
+    if (relCacheKey && model.name) {
+      const regVersion = getRegistryVersion();
+      if (this._includeInspectVersion !== regVersion) {
+        this._includeInspectCache.clear();
+        this._includeInspectVersion = regVersion;
+      }
+      inspectKey = `${model.name}\0${relCacheKey}`;
+      const cached = this._includeInspectCache.get(inspectKey);
+      if (cached !== undefined) {
+        return cached;
+      }
+    }
 
     if (hasUnsupportedIncludeConstraint(includes)) {
       return { models: [], unresolved: true };
@@ -223,7 +250,15 @@ class OrmCacheLayer {
     };
 
     walk(model, tree);
-    return { models: out, unresolved };
+    const result = { models: out, unresolved };
+    if (inspectKey) {
+      if (this._includeInspectCache.size >= 512) {
+        const firstKey = this._includeInspectCache.keys().next().value;
+        if (firstKey !== undefined) this._includeInspectCache.delete(firstKey);
+      }
+      this._includeInspectCache.set(inspectKey, result);
+    }
+    return result;
   }
 
   /**
@@ -469,6 +504,50 @@ class OrmCacheLayer {
    * @param {object} [extra] e.g. { page, perPage } for paginate
    */
   queryBuilderFingerprint(model, scopeContext, state, op, extra = {}) {
+    // Zero-JSON fast-path for simple scalar queries (<= 4 wheres, no group/having/distinct/raw/withs)
+    if (
+      isSimpleScopeContext(scopeContext) &&
+      !state.distinct &&
+      (!state.selects || state.selects.length === 0) &&
+      (!state.distinctColumns || state.distinctColumns.length === 0) &&
+      (!state.groupBys || state.groupBys.length === 0) &&
+      (!state.havings || state.havings.length === 0) &&
+      (!state.orderBys || state.orderBys.length === 0) &&
+      (!state.withs || state.withs.length === 0) &&
+      state.wheres.length <= 4
+    ) {
+      let extraPart = '';
+      let extraSimple = true;
+      if (extra) {
+        const ek = Object.keys(extra);
+        if (ek.length === 2 && extra.page !== undefined && extra.perPage !== undefined) {
+          extraPart = `|p:${extra.page},${extra.perPage}`;
+        } else if (ek.length > 0) {
+          extraSimple = false;
+        }
+      }
+      if (extraSimple) {
+        let key = `${this._simpleScopeKeyPrefix(`qb:${op}`, model, scopeContext)}|l:${state.limitValue ?? ''}|o:${state.offsetValue ?? ''}${extraPart}`;
+        let allScalar = true;
+        for (let i = 0; i < state.wheres.length; i++) {
+          const w = state.wheres[i];
+          if (w.raw || typeof w.column !== 'string' || typeof w.operator !== 'string') {
+            allScalar = false;
+            break;
+          }
+          const vt = formatScalarTag(w.value);
+          if (vt === null) {
+            allScalar = false;
+            break;
+          }
+          key += `|${w.boolean || 'and'}:${w.column.length}:${w.column}:${w.operator}:${vt}`;
+        }
+        if (allScalar) {
+          return key;
+        }
+      }
+    }
+
     return hashKey(model, scopeContext, {
       op,
       selects: [...state.selects].sort(),
@@ -537,12 +616,25 @@ class OrmCacheLayer {
       isSimpleScopeContext(scopeContext)
     ) {
       const keys = Object.keys(conditions);
-      if (keys.length === 1) {
-        const k = keys[0];
-        const v = conditions[k];
-        const vt = typeof v;
-        if (vt === 'string' || vt === 'number' || vt === 'boolean') {
-          return `${this._simpleScopeKeyPrefix('fo', model, scopeContext)}|${k}=${vt[0]}:${String(v)}`;
+      if (keys.length >= 1 && keys.length <= 4) {
+        if (keys.length === 2 && keys[0] > keys[1]) {
+          const tmp = keys[0]; keys[0] = keys[1]; keys[1] = tmp;
+        } else if (keys.length > 2) {
+          keys.sort();
+        }
+        let key = this._simpleScopeKeyPrefix('fo', model, scopeContext);
+        let allScalar = true;
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          const vt = formatScalarTag(conditions[k]);
+          if (vt === null) {
+            allScalar = false;
+            break;
+          }
+          key += `|${k.length}:${k}=${vt}`;
+        }
+        if (allScalar) {
+          return key;
         }
       }
     }
