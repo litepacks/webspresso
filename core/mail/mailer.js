@@ -22,18 +22,51 @@ function tryLoadMjml() {
 }
 
 /**
- * Strip <style>, <script>, and remaining HTML tags to produce a clean plain-text fallback.
+ * Strip <style>, <script>, and remaining HTML tags linearly (no regex backtracking)
+ * to produce a clean plain-text fallback.
  * @param {string} html
  * @returns {string}
  */
 function htmlToPlainText(html) {
   if (typeof html !== 'string' || !html) return '';
-  return html
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<[^<>]*>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const lower = html.toLowerCase();
+  const len = html.length;
+  let out = '';
+  let i = 0;
+
+  while (i < len) {
+    const ch = html.charCodeAt(i);
+    if (ch === 60) { // '<'
+      // Check for <script or <style blocks (case-insensitive)
+      if (lower.startsWith('<script', i) && (i + 7 === len || /[\s/>]/.test(lower[i + 7]))) {
+        const endIdx = lower.indexOf('</script', i + 7);
+        if (endIdx === -1) break;
+        const closeGt = lower.indexOf('>', endIdx + 8);
+        i = closeGt === -1 ? len : closeGt + 1;
+        out += ' ';
+        continue;
+      }
+      if (lower.startsWith('<style', i) && (i + 6 === len || /[\s/>]/.test(lower[i + 6]))) {
+        const endIdx = lower.indexOf('</style', i + 6);
+        if (endIdx === -1) break;
+        const closeGt = lower.indexOf('>', endIdx + 7);
+        i = closeGt === -1 ? len : closeGt + 1;
+        out += ' ';
+        continue;
+      }
+      const closeGt = html.indexOf('>', i + 1);
+      if (closeGt === -1) {
+        break;
+      }
+      i = closeGt + 1;
+      out += ' ';
+      continue;
+    }
+    out += html[i];
+    i += 1;
+  }
+
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 /**

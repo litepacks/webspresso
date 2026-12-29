@@ -59,8 +59,8 @@ describe('WI-CORE-16: Metrics Cardinality, Shared Event-Loop Monitor, Exporter &
       app.use('/api', apiRouter);
 
       // Catch-all middleware returning 200 (like express.static or SPA fallback) without req.route
-      app.use((req, res) => {
-        res.status(200).send(`static:${req.path}`);
+      app.use((_req, res) => {
+        res.status(200).type('text/plain').send('static-ok');
       });
 
       const agent = request(app);
@@ -341,7 +341,8 @@ describe('WI-CORE-16: Metrics Cardinality, Shared Event-Loop Monitor, Exporter &
       const closeSpy = vi.fn().mockResolvedValue(undefined);
       const mockApp = express();
       mockApp.get('/items/:id', (req, res) => {
-        res.status(200).send(`<h1>Item ${req.params.id}</h1>`);
+        const safeId = String(req.params.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        res.status(200).type('text/plain').send(`Item ${safeId}`);
       });
 
       const exportOptions = {
@@ -413,7 +414,8 @@ describe('WI-CORE-16: Metrics Cardinality, Shared Event-Loop Monitor, Exporter &
       callerApp.db = { slugs: ['intro'] };
       callerApp.close = callerCloseSpy;
       callerApp.get('/docs/:slug', (req, res) => {
-        res.status(200).send(`<main>${req.params.slug}</main>`);
+        const safeSlug = String(req.params.slug || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        res.status(200).type('text/plain').send(`Doc ${safeSlug}`);
       });
 
       const result = await exportStaticSite({

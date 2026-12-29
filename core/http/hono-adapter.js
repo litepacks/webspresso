@@ -662,6 +662,9 @@ class HonoHttpAdapter extends HttpAdapter {
         }
         const normalized = normalizeError(err, isDev);
         const payload = toErrorResponseObject(normalized, isDev);
+        if (normalized.status < 500 && err && typeof err.name === 'string' && err.name && err.name !== 'Error') {
+          payload.error = err.name;
+        }
         if (err && Array.isArray(err.issues) && (isDev || normalized.status < 500)) {
           payload.issues = err.issues;
         }

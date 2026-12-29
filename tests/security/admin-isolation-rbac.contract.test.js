@@ -42,14 +42,13 @@ describe.sequential('SEC-CONTRACT-5: Admin Session Isolation & Fail-Closed RBAC'
   function buildAdminTestApp(sessionRole) {
     const app = express();
     app.use(express.json());
-    app.use(session({
-      secret: 'sec-contract-5-session-secret-32-chars',
-      resave: false,
-      saveUninitialized: true,
-    }));
 
     // Inject test admin session with specified role (including undefined / '' / 'editor' / 'admin')
     app.use((req, _res, next) => {
+      req.session = {
+        save: (cb) => cb && cb(),
+        destroy: (cb) => cb && cb(),
+      };
       if (sessionRole !== 'UNAUTHENTICATED') {
         req.session.adminUser = {
           id: 1,

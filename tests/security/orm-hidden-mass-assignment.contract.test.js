@@ -73,13 +73,12 @@ describe.sequential('SEC-CONTRACT-6: Mass-Assignment & model.hidden Protection',
   function buildAdminApp() {
     const app = express();
     app.use(express.json());
-    app.use(session({
-      secret: 'sec-contract-6-session-secret-32-chars',
-      resave: false,
-      saveUninitialized: true,
-    }));
     app.use((req, _res, next) => {
-      req.session.adminUser = { id: 1, email: 'admin@example.com', role: 'admin' };
+      req.session = {
+        adminUser: { id: 1, email: 'admin@example.com', role: 'admin' },
+        save: (cb) => cb && cb(),
+        destroy: (cb) => cb && cb(),
+      };
       next();
     });
 

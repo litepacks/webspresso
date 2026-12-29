@@ -921,7 +921,7 @@ function getPluralRules(locale) {
 const KEY_PARTS_CACHE = new Map();
 
 const FORBIDDEN_I18N_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const INTERPOLATION_RE = /\{\{\s*([^}\s]+)\s*\}\}/g;
+const INTERPOLATION_RE = /\{\{([^{}]+)\}\}/g;
 const hasOwn = Object.prototype.hasOwnProperty;
 
 /**
@@ -1052,8 +1052,9 @@ function createTranslator(translations = {}, options = EMPTY_OBJECT) {
     // Single-pass static-regex interpolation prevents second-order template injection
     // and prototype-key lookup (e.g. `{ user: '{{secret}}', secret: 'INTERNAL' }`).
     if (value.includes('{{') && interpolationParams && interpolationParams !== EMPTY_OBJECT) {
-      value = value.replace(INTERPOLATION_RE, (match, paramKey) => {
-        if (FORBIDDEN_I18N_KEYS.has(paramKey)) return match;
+      value = value.replace(INTERPOLATION_RE, (match, rawKey) => {
+        const paramKey = rawKey.trim();
+        if (!paramKey || /\s/.test(paramKey) || FORBIDDEN_I18N_KEYS.has(paramKey)) return match;
         if (!hasOwn.call(interpolationParams, paramKey)) return match;
         return String(interpolationParams[paramKey]);
       });
@@ -1139,8 +1140,9 @@ function createTranslator(translations = {}, options = EMPTY_OBJECT) {
       }
     }
     const allParams = Object.assign(Object.create(null), { count: num }, params && typeof params === 'object' ? params : EMPTY_OBJECT);
-    return template.replace(INTERPOLATION_RE, (match, k) => {
-      if (FORBIDDEN_I18N_KEYS.has(k)) return match;
+    return template.replace(INTERPOLATION_RE, (match, rawKey) => {
+      const k = rawKey.trim();
+      if (!k || /\s/.test(k) || FORBIDDEN_I18N_KEYS.has(k)) return match;
       if (!hasOwn.call(allParams, k)) return '';
       return String(allParams[k] ?? '');
     });

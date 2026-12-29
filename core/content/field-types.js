@@ -43,8 +43,13 @@ function defaultSanitizeRichHtml(html) {
       allowProtocolRelative: false,
     });
   }
-  // Safe fallback if sanitize-html is unavailable: strip tags
-  return html.replace(/<[^>]*>/g, '');
+  // Safe fallback if sanitize-html is unavailable: escape HTML metacharacters linearly
+  return html
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 /**

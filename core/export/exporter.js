@@ -42,7 +42,11 @@ function copyDirRecursive(src, dest) {
  */
 function urlToFilePath(urlPath, outDir, cleanUrls = true) {
   const root = path.resolve(outDir);
-  const cleanPath = String(urlPath || '').replace(/[?#].*$/, '');
+  const raw = String(urlPath || '');
+  const qIdx = raw.indexOf('?');
+  const hIdx = raw.indexOf('#');
+  const cutIdx = qIdx === -1 ? hIdx : (hIdx === -1 ? qIdx : Math.min(qIdx, hIdx));
+  const cleanPath = cutIdx === -1 ? raw : raw.slice(0, cutIdx);
 
   let target;
   if (cleanPath === '/' || cleanPath === '') {
@@ -88,7 +92,11 @@ function escapeXml(str) {
  * @returns {string}
  */
 function generateSitemapXml(urls, baseUrl) {
-  const base = baseUrl.replace(/\/+$/, '');
+  let end = baseUrl.length;
+  while (end > 0 && baseUrl.charCodeAt(end - 1) === 47) {
+    end -= 1;
+  }
+  const base = baseUrl.slice(0, end);
   const items = urls
     .filter((u) => u !== '/404')
     .map((url) => {

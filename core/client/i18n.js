@@ -15,7 +15,7 @@
 const CLIENT_I18N_ELEMENT_ID = '__webspresso_i18n__';
 const FORBIDDEN_I18N_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const BCP47_LOCALE_RE = /^[a-z]{2,3}(?:-[a-z0-9]{2,8})*$/i;
-const INTERPOLATION_RE = /\{\{\s*([^}\s]+)\s*\}\}/g;
+const INTERPOLATION_RE = /\{\{([^{}]+)\}\}/g;
 const MAX_DEPTH = 8;
 const MAX_INTL_CACHE = 32;
 const SIGNAL_KEY = '__w_i18n_rev';
@@ -253,8 +253,9 @@ function createClientI18n(options = {}) {
 
   function interpolate(str, params) {
     if (!str.includes('{{') || !params || typeof params !== 'object') return str;
-    return str.replace(INTERPOLATION_RE, (match, k) => {
-      if (FORBIDDEN_I18N_KEYS.has(k) || !hasOwn.call(params, k)) return match;
+    return str.replace(INTERPOLATION_RE, (match, rawKey) => {
+      const k = rawKey.trim();
+      if (!k || /\s/.test(k) || FORBIDDEN_I18N_KEYS.has(k) || !hasOwn.call(params, k)) return match;
       return String(params[k]);
     });
   }

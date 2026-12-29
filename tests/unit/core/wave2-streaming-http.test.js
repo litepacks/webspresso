@@ -424,7 +424,7 @@ describe('WI-CORE-12: SSR Streaming XSS, Error Masking & Pipeline Wiring', () =>
     const html = await collectStream(stream);
     expect(html).not.toContain('</script><script>alert(1)');
     expect(html).toContain('\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e\\u0026\\u2028\\u2029');
-    const scripts = html.match(/<script>[\s\S]*?<\/script>/g) || [];
+    const scripts = html.match(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi) || [];
     expect(scripts.length).toBe(2);
     for (const s of scripts) {
       expect(s).not.toContain('\u2028');

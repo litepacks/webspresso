@@ -46,6 +46,7 @@ function buildBrowserDemoBundle(rootDir) {
     './debug': path.join(repoRoot, 'core/client/debug.js'),
     './sync': path.join(repoRoot, 'core/client/sync.js'),
     './context': path.join(repoRoot, 'core/client/context.js'),
+    './i18n': path.join(repoRoot, 'core/client/i18n.js'),
     '../../core/client': path.join(repoRoot, 'core/client/index.js'),
     '../../../core/client': path.join(repoRoot, 'core/client/index.js'),
     '../../index': path.join(repoRoot, 'core/client/index.js'),

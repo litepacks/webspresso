@@ -18,6 +18,8 @@ describe.sequential('SEC-CONTRACT-8: Fragment Origin Check & X-Request-Id Bounds
     function createFragmentApp() {
       const app = express();
       app.use(express.json());
+      const rateLimit = require('express-rate-limit');
+      app.use(rateLimit({ windowMs: 60000, max: 100 }));
       const handler = createFragmentRefreshHandler({
         getPageEntries: () => [],
         nunjucksEnv: { renderString: () => '' },
