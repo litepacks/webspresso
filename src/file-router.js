@@ -977,13 +977,24 @@ function appendLocaleVaryHeader(res) {
   res.setHeader('Vary', currentList.join(', '));
 }
 
+const TRANSLATION_RESOLVED_CACHE = new WeakMap();
+
 function resolveTranslationValue(dict, key) {
   if (!dict || typeof dict !== 'object' || typeof key !== 'string') return undefined;
   if (FORBIDDEN_I18N_KEYS.has(key)) return undefined;
   if (Object.prototype.hasOwnProperty.call(dict, key) && dict[key] !== undefined) return dict[key];
   if (!key.includes('.')) return undefined;
 
-  let parts = lruGet(KEY_PARTS_CACHE, key);
+  // O(1) per-dictionary memoization for dotted translation paths (avoids repeated split + walk)
+  let dictCache = TRANSLATION_RESOLVED_CACHE.get(dict);
+  if (dictCache !== undefined) {
+    const cachedVal = dictCache.get(key);
+    if (cachedVal !== undefined) {
+      return cachedVal === NOT_FOUND_I18N ? undefined : cachedVal;
+    }
+  }
+
+  let parts = lruGet(KEY_PARTS_CACHE, key, MAX_KEY_PARTS_CACHE);
   if (!parts) {
     parts = key.split('.');
     lruSet(KEY_PARTS_CACHE, key, parts, MAX_KEY_PARTS_CACHE);
@@ -996,11 +1007,22 @@ function resolveTranslationValue(dict, key) {
     if (curr && typeof curr === 'object' && Object.prototype.hasOwnProperty.call(curr, part)) {
       curr = curr[part];
     } else {
-      return undefined;
+      curr = undefined;
+      break;
     }
+  }
+
+  if (dictCache === undefined) {
+    dictCache = new Map();
+    TRANSLATION_RESOLVED_CACHE.set(dict, dictCache);
+  }
+  if (dictCache.size < 2048) {
+    dictCache.set(key, curr === undefined ? NOT_FOUND_I18N : curr);
   }
   return curr;
 }
+
+const NOT_FOUND_I18N = Symbol('webspresso.i18nNotFound');
 
 /**
  * Create a translation helper function with pluralization, fallback, and formatting support

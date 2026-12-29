@@ -79,6 +79,7 @@ class EventDispatcher extends EventEmitter {
     this.anyListeners = [];
 
     this._idCounter = 0;
+    this._listenerVersion = 0;
   }
 
   /**
@@ -107,12 +108,14 @@ class EventDispatcher extends EventEmitter {
     const listenerRecord = { id, handler, once, sender, priority };
 
     if (event.includes('*') || event.includes('?')) {
+      this._listenerVersion++;
       this.wildcardListeners.push({
         ...listenerRecord,
         pattern: event,
         regex: patternToRegExp(event),
       });
     } else {
+      this._listenerVersion++;
       let list = this.exactListeners.get(event);
       if (!list) {
         this.exactListeners.set(event, [listenerRecord]);
@@ -137,6 +140,7 @@ class EventDispatcher extends EventEmitter {
    * @param {number} id
    */
   _removeById(event, id) {
+    this._listenerVersion++;
     if (event.includes('*') || event.includes('?')) {
       this.wildcardListeners = this.wildcardListeners.filter((l) => l.id !== id);
     } else if (this.exactListeners.has(event)) {
@@ -167,6 +171,7 @@ class EventDispatcher extends EventEmitter {
    * @returns {this}
    */
   off(event, handlerOrId) {
+    this._listenerVersion++;
     if (typeof event !== 'string') {
       return this;
     }
@@ -211,9 +216,11 @@ class EventDispatcher extends EventEmitter {
     const once = Boolean(options.once);
 
     const record = { id, handler, once, priority };
+    this._listenerVersion++;
     this.anyListeners.push(record);
 
     return () => {
+      this._listenerVersion++;
       this.anyListeners = this.anyListeners.filter((l) => l.id !== id);
     };
   }
@@ -802,6 +809,7 @@ class EventDispatcher extends EventEmitter {
    * @returns {this}
    */
   removeAllListeners(event) {
+    this._listenerVersion++;
     if (event) {
       this.exactListeners.delete(event);
       this.wildcardListeners = this.wildcardListeners.filter((w) => w.pattern !== event);

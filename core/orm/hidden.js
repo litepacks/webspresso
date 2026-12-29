@@ -186,7 +186,10 @@ function getHiddenRelations(plan, model) {
   return list;
 }
 
+const HIDDEN_APPLIED_PLAN = Symbol('webspresso.hiddenAppliedPlan');
+
 function applySingleRecord(plan, model, value, seen) {
+  if (value[HIDDEN_APPLIED_PLAN] === plan) return;
   if (seen.has(value)) return;
   seen.add(value);
 
@@ -201,10 +204,16 @@ function applySingleRecord(plan, model, value, seen) {
   if (plan.descriptor && !Object.prototype.hasOwnProperty.call(value, 'toJSON')) {
     Object.defineProperty(value, 'toJSON', plan.descriptor);
   }
+  try {
+    value[HIDDEN_APPLIED_PLAN] = plan;
+  } catch {}
 }
 
 function applyWithPlan(plan, model, value, seen) {
   if (value instanceof Date || Buffer.isBuffer(value)) {
+    return value;
+  }
+  if (value[HIDDEN_APPLIED_PLAN] === plan) {
     return value;
   }
 
@@ -222,6 +231,7 @@ function applyWithPlan(plan, model, value, seen) {
           }
         }
       }
+      try { value[HIDDEN_APPLIED_PLAN] = plan; } catch {}
       return value;
     }
 
@@ -232,6 +242,7 @@ function applyWithPlan(plan, model, value, seen) {
         applySingleRecord(plan, model, item, seen);
       }
     }
+    try { value[HIDDEN_APPLIED_PLAN] = plan; } catch {}
     return value;
   }
 
@@ -246,6 +257,7 @@ function applyWithPlan(plan, model, value, seen) {
     if (plan.descriptor && !Object.prototype.hasOwnProperty.call(value, 'toJSON')) {
       Object.defineProperty(value, 'toJSON', plan.descriptor);
     }
+    try { value[HIDDEN_APPLIED_PLAN] = plan; } catch {}
     return value;
   }
 

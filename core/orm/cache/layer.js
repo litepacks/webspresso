@@ -504,7 +504,7 @@ class OrmCacheLayer {
    * @param {object} [extra] e.g. { page, perPage } for paginate
    */
   queryBuilderFingerprint(model, scopeContext, state, op, extra = {}) {
-    // Zero-JSON fast-path for simple scalar queries (<= 4 wheres, no group/having/distinct/raw/withs)
+    // Zero-JSON fast-path for simple scalar queries (<= 4 wheres, simple orderBys & string withs, no group/having/distinct/raw)
     if (
       isSimpleScopeContext(scopeContext) &&
       !state.distinct &&
@@ -512,8 +512,6 @@ class OrmCacheLayer {
       (!state.distinctColumns || state.distinctColumns.length === 0) &&
       (!state.groupBys || state.groupBys.length === 0) &&
       (!state.havings || state.havings.length === 0) &&
-      (!state.orderBys || state.orderBys.length === 0) &&
-      (!state.withs || state.withs.length === 0) &&
       state.wheres.length <= 4
     ) {
       let extraPart = '';
@@ -526,8 +524,47 @@ class OrmCacheLayer {
           extraSimple = false;
         }
       }
+
+      // Check orderBys (non-raw { column, direction })
+      let orderPart = '';
+      if (extraSimple && state.orderBys && state.orderBys.length > 0) {
+        for (let i = 0; i < state.orderBys.length; i++) {
+          const o = state.orderBys[i];
+          if (!o || o.raw || typeof o.column !== 'string') {
+            extraSimple = false;
+            break;
+          }
+          orderPart += `|ob:${o.column.length}:${o.column}:${o.direction || 'asc'}`;
+        }
+      }
+
+      // Check string-only withs (sorted for canonical cache key equivalence)
+      let withPart = '';
+      if (extraSimple && state.withs && state.withs.length > 0) {
+        const wLen = state.withs.length;
+        let allStr = true;
+        for (let i = 0; i < wLen; i++) {
+          if (typeof state.withs[i] !== 'string') {
+            allStr = false;
+            break;
+          }
+        }
+        if (!allStr) {
+          extraSimple = false;
+        } else if (wLen === 1) {
+          const s = state.withs[0];
+          withPart = `|w:${s.length}:${s}`;
+        } else {
+          const sortedWiths = state.withs.slice().sort();
+          for (let i = 0; i < wLen; i++) {
+            const s = sortedWiths[i];
+            withPart += `|w:${s.length}:${s}`;
+          }
+        }
+      }
+
       if (extraSimple) {
-        let key = `${this._simpleScopeKeyPrefix(`qb:${op}`, model, scopeContext)}|l:${state.limitValue ?? ''}|o:${state.offsetValue ?? ''}${extraPart}`;
+        let key = `${this._simpleScopeKeyPrefix(`qb:${op}`, model, scopeContext)}|l:${state.limitValue ?? ''}|o:${state.offsetValue ?? ''}${extraPart}${orderPart}${withPart}`;
         let allScalar = true;
         for (let i = 0; i < state.wheres.length; i++) {
           const w = state.wheres[i];

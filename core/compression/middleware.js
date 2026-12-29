@@ -90,7 +90,12 @@ function createCompressionMiddleware(options = {}) {
       : null;
     if (!negotiatedEncoding || negotiatedEncoding === 'identity') {
       res.setHeader = function(field, val) {
-        if (typeof field === 'string' && field.toLowerCase() === 'content-length') {
+        if (
+          typeof field === 'string' &&
+          field.length === 14 &&
+          (field.charCodeAt(0) === 99 || field.charCodeAt(0) === 67) &&
+          field.toLowerCase() === 'content-length'
+        ) {
           if (res.getHeader('Content-Encoding')) {
             return res;
           }
@@ -115,7 +120,12 @@ function createCompressionMiddleware(options = {}) {
 
     // Prevent Content-Length header mismatch once compression starts
     res.setHeader = function(field, val) {
-      if (typeof field === 'string' && field.toLowerCase() === 'content-length') {
+      if (
+        typeof field === 'string' &&
+        field.length === 14 &&
+        (field.charCodeAt(0) === 99 || field.charCodeAt(0) === 67) &&
+        field.toLowerCase() === 'content-length'
+      ) {
         if (shouldCompress || res.getHeader('Content-Encoding')) {
           return res;
         }

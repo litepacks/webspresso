@@ -660,13 +660,21 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
     let finalResult;
 
     const shouldUseTxFast = (options.transaction === true || serviceDef.transaction === true);
-    const hasEventListeners = Boolean(
-      eventDispatcher && (
-        typeof eventDispatcher.hasListeners === 'function'
+    let hasEventListeners = false;
+    if (eventDispatcher) {
+      if (typeof eventDispatcher._listenerVersion === 'number' && typeof eventDispatcher.hasListeners === 'function') {
+        if (eventDispatcher._serviceHooksVer !== eventDispatcher._listenerVersion) {
+          eventDispatcher._serviceHooksVer = eventDispatcher._listenerVersion;
+          eventDispatcher._hasServiceHooks =
+            eventDispatcher.hasListeners('service:before') || eventDispatcher.hasListeners('service:after');
+        }
+        hasEventListeners = eventDispatcher._hasServiceHooks;
+      } else {
+        hasEventListeners = typeof eventDispatcher.hasListeners === 'function'
           ? (eventDispatcher.hasListeners('service:before') || eventDispatcher.hasListeners('service:after'))
-          : typeof eventDispatcher.emit === 'function'
-      )
-    );
+          : typeof eventDispatcher.emit === 'function';
+      }
+    }
 
     if (
       allMiddlewares.length === 0 &&
