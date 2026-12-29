@@ -119,6 +119,27 @@ function createSecurityHeadersMiddleware(options = {}) {
     hstsHeaderValue = `max-age=${maxAge}${includeSubDomains}${preload}`;
   }
 
+  const cspHeaderName = cspReportOnly ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy';
+  const staticCspHeader = (!generateNonce && cspDirectives) ? buildCspHeader(cspDirectives, null) : null;
+  const forceHsts = typeof hsts === 'object' && hsts?.force === true;
+
+  // Precompile static response headers once at startup (zero per-request string building)
+  const staticHeaders = [];
+  if (staticCspHeader) staticHeaders.push([cspHeaderName, staticCspHeader]);
+  if (frameGuard) staticHeaders.push(['X-Frame-Options', typeof frameGuard === 'string' ? frameGuard.toUpperCase() : 'SAMEORIGIN']);
+  if (noSniff) staticHeaders.push(['X-Content-Type-Options', 'nosniff']);
+  if (referrerPolicy) staticHeaders.push(['Referrer-Policy', String(referrerPolicy)]);
+  if (permissionsPolicy) {
+    staticHeaders.push([
+      'Permissions-Policy',
+      typeof permissionsPolicy === 'string' ? permissionsPolicy : 'camera=(), microphone=(), geolocation=()',
+    ]);
+  }
+  if (xssFilter) staticHeaders.push(['X-XSS-Protection', '0']);
+  if (dnsPrefetchControl) staticHeaders.push(['X-DNS-Prefetch-Control', 'off']);
+  if (crossOriginOpenerPolicy) staticHeaders.push(['Cross-Origin-Opener-Policy', String(crossOriginOpenerPolicy)]);
+  if (crossOriginResourcePolicy) staticHeaders.push(['Cross-Origin-Resource-Policy', String(crossOriginResourcePolicy)]);
+
   return function securityHeadersMiddleware(req, res, next) {
     // 1. Hide X-Powered-By
     if (hidePoweredBy) {
@@ -130,77 +151,35 @@ function createSecurityHeadersMiddleware(options = {}) {
       }
     }
 
+    const canSetHeader = typeof res.setHeader === 'function';
+
     // 2. Generate CSP Nonce if requested
-    let nonce = null;
     if (generateNonce) {
-      nonce = crypto.randomBytes(16).toString('base64');
+      const nonce = crypto.randomBytes(16).toString('base64');
       req.cspNonce = nonce;
       if (!res.locals) res.locals = {};
       res.locals.cspNonce = nonce;
-    }
-
-    // 3. Content-Security-Policy
-    if (cspDirectives) {
-      const headerName = cspReportOnly ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy';
-      const headerValue = buildCspHeader(cspDirectives, nonce);
-      if (headerValue && typeof res.setHeader === 'function') {
-        res.setHeader(headerName, headerValue);
-      }
-    }
-
-    // 4. Strict-Transport-Security (Apply if HTTPS or trust proxy indicates secure)
-    if (hstsHeaderValue) {
-      const isHttps = req.secure || req.headers?.['x-forwarded-proto'] === 'https' || req.protocol === 'https';
-      const forceHsts = typeof hsts === 'object' && hsts?.force === true;
-      if (isHttps || forceHsts) {
-        if (typeof res.setHeader === 'function') {
-          res.setHeader('Strict-Transport-Security', hstsHeaderValue);
+      if (cspDirectives && canSetHeader) {
+        const headerValue = buildCspHeader(cspDirectives, nonce);
+        if (headerValue) {
+          res.setHeader(cspHeaderName, headerValue);
         }
       }
     }
 
-    // 5. X-Frame-Options
-    if (frameGuard && typeof res.setHeader === 'function') {
-      const val = typeof frameGuard === 'string' ? frameGuard.toUpperCase() : 'SAMEORIGIN';
-      res.setHeader('X-Frame-Options', val);
-    }
+    if (canSetHeader) {
+      // 3. Apply all precompiled static security headers in a tight loop
+      for (let i = 0; i < staticHeaders.length; i++) {
+        res.setHeader(staticHeaders[i][0], staticHeaders[i][1]);
+      }
 
-    // 6. X-Content-Type-Options: nosniff
-    if (noSniff && typeof res.setHeader === 'function') {
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-    }
-
-    // 7. Referrer-Policy
-    if (referrerPolicy && typeof res.setHeader === 'function') {
-      res.setHeader('Referrer-Policy', String(referrerPolicy));
-    }
-
-    // 8. Permissions-Policy
-    if (permissionsPolicy && typeof res.setHeader === 'function') {
-      const policyVal = typeof permissionsPolicy === 'string'
-        ? permissionsPolicy
-        : 'camera=(), microphone=(), geolocation=()';
-      res.setHeader('Permissions-Policy', policyVal);
-    }
-
-    // 9. X-XSS-Protection (0 disables buggy legacy XSS auditor per OWASP)
-    if (xssFilter && typeof res.setHeader === 'function') {
-      res.setHeader('X-XSS-Protection', '0');
-    }
-
-    // 10. X-DNS-Prefetch-Control: off
-    if (dnsPrefetchControl && typeof res.setHeader === 'function') {
-      res.setHeader('X-DNS-Prefetch-Control', 'off');
-    }
-
-    // 11. Cross-Origin-Opener-Policy
-    if (crossOriginOpenerPolicy && typeof res.setHeader === 'function') {
-      res.setHeader('Cross-Origin-Opener-Policy', String(crossOriginOpenerPolicy));
-    }
-
-    // 12. Cross-Origin-Resource-Policy
-    if (crossOriginResourcePolicy && typeof res.setHeader === 'function') {
-      res.setHeader('Cross-Origin-Resource-Policy', String(crossOriginResourcePolicy));
+      // 4. Strict-Transport-Security (Apply if HTTPS or trust proxy indicates secure)
+      if (hstsHeaderValue) {
+        const isHttps = forceHsts || req.secure || req.headers?.['x-forwarded-proto'] === 'https' || req.protocol === 'https';
+        if (isHttps) {
+          res.setHeader('Strict-Transport-Security', hstsHeaderValue);
+        }
+      }
     }
 
     next();

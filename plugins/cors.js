@@ -163,10 +163,19 @@ function createCorsMiddleware(options = {}) {
     return callback(null, false);
   }
 
-  function shouldApplyToRoute(reqPath) {
-    if (config.routes === true || !config.routes) return true;
-    const routesList = Array.isArray(config.routes) ? config.routes : [config.routes];
-    return routesList.some((prefix) => reqPath.startsWith(prefix));
+  const routesList = (config.routes === true || !config.routes)
+    ? null
+    : (Array.isArray(config.routes) ? config.routes : [config.routes]);
+
+  function shouldApplyToRoute(req) {
+    if (!routesList) return true;
+    const rawUrl = req.url || '/';
+    const qIdx = rawUrl.indexOf('?');
+    const reqPath = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+    for (let i = 0; i < routesList.length; i++) {
+      if (reqPath.startsWith(routesList[i])) return true;
+    }
+    return false;
   }
 
   // Credentials-enabled CORS middleware: strictly requires an explicit allowlist
@@ -180,8 +189,7 @@ function createCorsMiddleware(options = {}) {
       typeof config.origin === 'function';
 
     return (req, res, next) => {
-      const reqPath = req.path || req.url || '/';
-      if (!shouldApplyToRoute(reqPath)) {
+      if (routesList && !shouldApplyToRoute(req)) {
         return next();
       }
 
@@ -207,10 +215,17 @@ function createCorsMiddleware(options = {}) {
     };
   }
 
+  // Fast-path for default global wildcard CORS (`origin: '*'`, no credentials, no route filter)
+  if (!routesList && config.origin !== false && (!config.origin || config.origin === '*')) {
+    return (req, res, next) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      return finishCorsResponse(req, res, next, true);
+    };
+  }
+
   // Non-credentials CORS middleware: never emits Access-Control-Allow-Credentials.
   return (req, res, next) => {
-    const reqPath = req.path || req.url || '/';
-    if (!shouldApplyToRoute(reqPath)) {
+    if (routesList && !shouldApplyToRoute(req)) {
       return next();
     }
 

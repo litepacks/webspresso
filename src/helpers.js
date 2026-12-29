@@ -33,14 +33,19 @@ function parseViewTtlMs(ttl) {
   return Math.round(num * mult);
 }
 
+let _cachedSafeStringCtor;
 function toSafeString(str) {
-  try {
-    const nunjucks = require('nunjucks');
-    if (nunjucks && nunjucks.runtime && typeof nunjucks.runtime.SafeString === 'function') {
-      return new nunjucks.runtime.SafeString(str);
+  if (_cachedSafeStringCtor === undefined) {
+    try {
+      const nunjucks = require('nunjucks');
+      _cachedSafeStringCtor = (nunjucks && nunjucks.runtime && typeof nunjucks.runtime.SafeString === 'function')
+        ? nunjucks.runtime.SafeString
+        : null;
+    } catch (_) {
+      _cachedSafeStringCtor = null;
     }
-  } catch (_) {}
-  return str;
+  }
+  return _cachedSafeStringCtor ? new _cachedSafeStringCtor(str) : str;
 }
 
 // Extend dayjs with plugins
@@ -52,9 +57,9 @@ dayjs.extend(customParseFormat);
 /**
  * Zero-allocation bounded Map LRU helpers
  */
-function lruGet(map, key) {
+function lruGet(map, key, maxSize = 0) {
   const val = map.get(key);
-  if (val !== undefined) {
+  if (val !== undefined && (maxSize === 0 || map.size > (maxSize >> 1))) {
     map.delete(key);
     map.set(key, val);
   }
@@ -744,7 +749,7 @@ function createHelpers(ctx) {
   } = ctx || {};
   const resolveAssetManager = () => ctx?.assetManager || ctx?.app?.assetManager || req?.app?.assetManager || getAssetManager();
   const resolveNunjucks = () => ctx?.nunjucksEnv || ctx?.app?.nunjucksEnv || req?.app?.nunjucksEnv || req?.nunjucks || null;
-  const viewStacks = new Map();
+  let viewStacks = null;
   const assetManager = new Proxy({}, {
     get(_, prop) {
       const mgr = resolveAssetManager();
@@ -769,6 +774,7 @@ function createHelpers(ctx) {
     push(name, content) {
       if (!name || content === undefined || content === null) return '';
       const str = String(content);
+      if (!viewStacks) viewStacks = new Map();
       let entry = viewStacks.get(name);
       if (!entry) {
         entry = { seen: new Set(), items: [] };
@@ -787,7 +793,7 @@ function createHelpers(ctx) {
      * @returns {import('nunjucks').runtime.SafeString|string}
      */
     stack(name) {
-      const entry = viewStacks.get(name);
+      const entry = viewStacks ? viewStacks.get(name) : undefined;
       if (!entry || entry.items.length === 0) return toSafeString('');
       return toSafeString(entry.items.join('\n'));
     },

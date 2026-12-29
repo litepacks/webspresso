@@ -69,15 +69,28 @@ function sanitizeRecordTree(record, model) {
     return record;
   }
   if (Array.isArray(record)) {
+    if (record.length === 0) return record;
+    const hasHidden = Boolean(model.hidden && model.hidden.length > 0);
+    const relationKeys = model.relations ? Object.keys(model.relations) : [];
+    if (!hasHidden && relationKeys.length === 0) {
+      return record;
+    }
     return record.map((r) => sanitizeRecordTree(r, model));
   }
   if (typeof record !== 'object') {
     return record;
   }
 
-  let base = model.hidden?.length ? omit(record, model.hidden) : { ...record };
+  const hasHidden = Boolean(model.hidden && model.hidden.length > 0);
+  const relationEntries = model.relations ? Object.entries(model.relations) : [];
+  if (!hasHidden && relationEntries.length === 0) {
+    return record;
+  }
 
-  for (const [relName, rel] of Object.entries(model.relations)) {
+  let base = hasHidden ? omit(record, model.hidden) : { ...record };
+
+  for (let i = 0; i < relationEntries.length; i++) {
+    const [relName, rel] = relationEntries[i];
     if (!(relName in base)) {
       continue;
     }
@@ -336,7 +349,6 @@ function restResourcePlugin(options = {}) {
 
               const sortEntries = parseSortParams(model, req.query.sort, req.query.order);
 
-              const total = await countQuery.count();
               let listQ = query;
               for (const s of sortEntries) {
                 listQ = listQ.orderBy(s.column, s.direction);
@@ -345,7 +357,7 @@ function restResourcePlugin(options = {}) {
               if (include.length > 0) {
                 listQ = listQ.with(...include);
               }
-              const records = await listQ.list();
+              const [total, records] = await Promise.all([countQuery.count(), listQ.list()]);
 
               res.json({
                 data: sanitizeRecordTree(records, model),

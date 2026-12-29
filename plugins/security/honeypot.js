@@ -95,22 +95,45 @@ function createHoneypotMiddleware(options = {}) {
     trapPaths = [...DEFAULT_HONEYPOT_PATHS];
   }
 
+  // Precompute exact Set, prefix array, and first-segment Set for O(1) rejection of normal paths
+  const trapExactSet = new Set(trapPaths);
+  const trapPrefixes = trapPaths.map(p => `${p}/`);
+  const trapFirstSegments = new Set();
+  for (let i = 0; i < trapPaths.length; i++) {
+    const p = trapPaths[i];
+    const nextSlash = p.indexOf('/', 1);
+    trapFirstSegments.add(nextSlash === -1 ? p : p.slice(0, nextSlash));
+  }
+
   const badBotsRegex = blockBadBots ? new RegExp(`\\b(?:${MALICIOUS_USER_AGENTS.join('|')})\\b`, 'i') : null;
 
   return function honeypotMiddleware(req, res, next) {
     const rawUrl = req.originalUrl || req.url || '/';
-    const cleanPath = (req.path || rawUrl.split('?')[0] || '/').toLowerCase();
+    const qIdx = rawUrl.indexOf('?');
+    const cleanPath = (qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)).toLowerCase() || '/';
     const userAgent = req.headers?.['user-agent'] || '';
-    const clientIp = extractClientIp(req);
+    const clientIp = req._wsClientIp || (req._wsClientIp = extractClientIp(req));
 
     // Whitelist bypass
     if (firewall && firewall.isWhitelisted(clientIp)) {
       return next();
     }
 
-    // 1. Honeypot Path Detection
+    // 1. Honeypot Path Detection (O(1) first-segment gate avoids scanning 25 traps on normal routes)
     if (trapPaths.length > 0) {
-      const isHoneypot = trapPaths.some(trap => cleanPath === trap || cleanPath.startsWith(`${trap}/`));
+      let isHoneypot = trapExactSet.has(cleanPath);
+      if (!isHoneypot) {
+        const nextSlash = cleanPath.indexOf('/', 1);
+        const firstSeg = nextSlash === -1 ? cleanPath : cleanPath.slice(0, nextSlash);
+        if (trapFirstSegments.has(firstSeg)) {
+          for (let i = 0; i < trapPrefixes.length; i++) {
+            if (cleanPath.startsWith(trapPrefixes[i])) {
+              isHoneypot = true;
+              break;
+            }
+          }
+        }
+      }
       if (isHoneypot) {
         if (incidentRecorder) {
           incidentRecorder.record({
@@ -146,10 +169,14 @@ function createHoneypotMiddleware(options = {}) {
       }
     }
 
-    // 2. Path Traversal & LFI Detection
+    // 2. Path Traversal & LFI Detection (skip decodeURIComponentSafe & 2nd regex when URL has no '%')
     if (detectTraversal) {
-      const decodedUrl = decodeURIComponentSafe(rawUrl);
-      if (PATH_TRAVERSAL_REGEX.test(rawUrl) || PATH_TRAVERSAL_REGEX.test(decodedUrl)) {
+      let isTraversal = PATH_TRAVERSAL_REGEX.test(rawUrl);
+      if (!isTraversal && rawUrl.includes('%')) {
+        const decodedUrl = decodeURIComponentSafe(rawUrl);
+        isTraversal = decodedUrl !== rawUrl && PATH_TRAVERSAL_REGEX.test(decodedUrl);
+      }
+      if (isTraversal) {
         if (incidentRecorder) {
           incidentRecorder.record({
             type: 'path_traversal',

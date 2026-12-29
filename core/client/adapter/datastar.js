@@ -1137,6 +1137,11 @@ function morphDomTrees(toEl, fromEl, ctx = {}) {
   }
 
   // Morph childNodes
+  // Empty leaf fast-path: avoid Array.from + Map + Set allocations on childless elements
+  if (!toEl.firstChild && !fromEl.firstChild) {
+    return;
+  }
+
   const existingChildren = Array.from(toEl.childNodes);
   const newChildren = Array.from(fromEl.childNodes);
 
@@ -1189,10 +1194,10 @@ function morphDomTrees(toEl, fromEl, ctx = {}) {
         if (currentAtPos !== match) {
           toEl.insertBefore(match, currentAtPos || null);
         }
-        morphDomTrees(match, newChild, {
-          ...ctx,
-          insideDirtyForm,
-        });
+        const childCtx = Boolean(ctx.insideDirtyForm) === Boolean(insideDirtyForm)
+          ? ctx
+          : { ...ctx, insideDirtyForm };
+        morphDomTrees(match, newChild, childCtx);
       } else {
         const imported = toEl.ownerDocument
           ? toEl.ownerDocument.importNode(newChild, true)
@@ -1349,11 +1354,32 @@ function createDatastarAdapter(options = {}) {
 
   function collectScopedElements(rootEl) {
     const result = [rootEl];
-    if (!rootEl || !isFn(rootEl.querySelectorAll)) return result;
-    const all = rootEl.querySelectorAll('*');
-    for (let i = 0; i < all.length; i++) {
-      if (isWithinControllerScope(rootEl, all[i])) {
-        result.push(all[i]);
+    if (!rootEl) return result;
+    // O(scopedNodes) tree walk stopping at nested [data-w-controller] boundaries
+    // (avoids full querySelectorAll('*') + O(N * depth) parentElement climbs in real DOMs)
+    const first = rootEl.firstElementChild;
+    if (first && first.nextElementSibling !== undefined) {
+      const walk = (parent) => {
+        let child = parent.firstElementChild;
+        while (child) {
+          if (!child.hasAttribute || !child.hasAttribute('data-w-controller')) {
+            result.push(child);
+            if (child.firstElementChild) {
+              walk(child);
+            }
+          }
+          child = child.nextElementSibling;
+        }
+      };
+      walk(rootEl);
+      return result;
+    }
+    if (isFn(rootEl.querySelectorAll)) {
+      const all = rootEl.querySelectorAll('*');
+      for (let i = 0; i < all.length; i++) {
+        if (isWithinControllerScope(rootEl, all[i])) {
+          result.push(all[i]);
+        }
       }
     }
     return result;

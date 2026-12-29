@@ -17,6 +17,7 @@ const ignoreRegexCache = new Map();
 
 const { safeCompare, randomToken } = require('../../core/utils/crypto');
 const { globToRegExp } = require('../../core/utils/regex');
+const { getContext } = require('../../core/context/request');
 
 /**
  * Check if the request path matches any ignore patterns
@@ -61,7 +62,7 @@ function isIgnored(req, ignorePaths) {
  * @returns {string}
  */
 function csrfToken() {
-  const req = csrfStorage.getStore();
+  const req = csrfStorage.getStore() || getContext()?.req;
   if (req && typeof req.csrfToken === 'function') {
     return req.csrfToken();
   }
@@ -144,6 +145,7 @@ function csrfPlugin(options = {}) {
    */
   function createMiddleware(overrideOpts = EMPTY_OBJECT) {
     const activeMethods = overrideOpts.methods || methods;
+    const activeMethodSet = new Set(activeMethods);
     const activeIgnorePaths = overrideOpts.ignorePaths || ignorePaths;
 
     return (req, res, next) => {
@@ -186,7 +188,7 @@ function csrfPlugin(options = {}) {
 
       // 2. Perform CSRF verification for mutating HTTP methods
       const method = req.method ? req.method.toUpperCase() : 'GET';
-      if (activeMethods.includes(method) && !isIgnored(req, activeIgnorePaths)) {
+      if (activeMethodSet.has(method) && !isIgnored(req, activeIgnorePaths)) {
         const body = req.body && typeof req.body === 'object' ? req.body : EMPTY_OBJECT;
         const query = req.query && typeof req.query === 'object' ? req.query : EMPTY_OBJECT;
         const rawSubmitted = (
@@ -208,7 +210,11 @@ function csrfPlugin(options = {}) {
         }
       }
 
-      // 3. Run downstream handlers inside AsyncLocalStorage context
+      // 3. Skip nested AsyncLocalStorage.run() when Webspresso's requestContextStorage already tracks this req
+      const ambientCtx = getContext();
+      if (ambientCtx && ambientCtx.req === req) {
+        return next();
+      }
       csrfStorage.run(req, () => {
         next();
       });

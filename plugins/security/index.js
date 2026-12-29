@@ -86,16 +86,18 @@ function securityPlugin(options = {}) {
           }));
         }
 
-        // Context injection on request object
+        // Shared immutable request security API (zero per-request object/closure allocation)
+        const sharedSecurityApi = Object.freeze({
+          firewall,
+          incidentRecorder,
+          isBanned: (ip) => firewall.isBanned(ip),
+          ban: (ip, opts) => firewall.ban(ip, opts),
+          unban: (ip) => firewall.unban(ip),
+        });
+
         app.use((req, res, next) => {
           req.firewall = firewall;
-          req.security = {
-            firewall,
-            incidentRecorder,
-            isBanned: (ip) => firewall.isBanned(ip),
-            ban: (ip, opts) => firewall.ban(ip, opts),
-            unban: (ip) => firewall.unban(ip),
-          };
+          req.security = sharedSecurityApi;
           next();
         });
       }
