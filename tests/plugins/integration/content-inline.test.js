@@ -37,7 +37,9 @@ describe('content inline edit & helpers', () => {
     expect(res.text).toContain('id="ws-content-inline-edit"');
     expect(res.text).toContain('window.__WS_CONTENT__');
     expect(res.text).toContain('/_admin');
-    expect(res.text).toContain('ws-content-modal');
+    expect(res.text).toContain('/_admin/api/content/inline-edit.js');
+    const jsRes = await request(app).get('/_admin/api/content/inline-edit.js').expect(200);
+    expect(jsRes.text).toContain('ws-content-modal');
   });
 
   it('skips inline edit when inlineEdit: false', async () => {

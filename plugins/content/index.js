@@ -59,14 +59,17 @@ function contentPlugin(options = {}) {
     if (!inlineEdit || !isAdminSession(req, adminPath)) {
       return html;
     }
-    const nonce = req.res?.locals?.cspNonce || req.res?.locals?.nonce || req.cspNonce || '';
-    const nonceAttr = nonce ? ` nonce="${nonce}"` : '';
+    const safeConfigJson = JSON.stringify({ enabled: true, adminPath })
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e')
+      .replace(/&/g, '\\u0026')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+    const assetBase = `${adminPath.replace(/\/$/, '')}/api/content`;
     const configScript =
-      `<script${nonceAttr}>window.__WS_CONTENT__=` +
-      JSON.stringify({ enabled: true, adminPath }) +
-      ';</script>';
-    const styleTag = `<style id="ws-content-inline-css"${nonceAttr}>` + INLINE_EDIT_CSS + '</style>';
-    const scriptTag = `<script id="ws-content-inline-edit"${nonceAttr}>` + INLINE_EDIT_JS + '</script>';
+      `<script type="application/json" id="__ws_content_config__" data-ws-global="window.__WS_CONTENT__">${safeConfigJson}</script>`;
+    const styleTag = `<link rel="stylesheet" id="ws-content-inline-css" href="${assetBase}/inline-edit.css">`;
+    const scriptTag = `<script id="ws-content-inline-edit" src="${assetBase}/inline-edit.js" defer></script>`;
     const bundle = configScript + styleTag + scriptTag;
     if (html.includes('</body>')) {
       return html.replace('</body>', bundle + '</body>');
@@ -123,6 +126,19 @@ function contentPlugin(options = {}) {
         `${publicBase}/:typeSlug/:entrySlug`,
         handlers.publicGetEntryHandler
       );
+
+      // Serve inline-edit assets as same-origin files so strict CSP (`script-src 'self'`) works without 'unsafe-inline'
+      const assetBase = `${adminPath.replace(/\/$/, '')}/api/content`;
+      ctx.addRoute('get', `${assetBase}/inline-edit.js`, (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.send(INLINE_EDIT_JS);
+      });
+      ctx.addRoute('get', `${assetBase}/inline-edit.css`, (_req, res) => {
+        res.setHeader('Content-Type', 'text/css; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.send(INLINE_EDIT_CSS);
+      });
 
       const adminApi = ctx.usePlugin('admin-panel');
       if (!adminApi) {

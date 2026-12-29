@@ -6,6 +6,15 @@
   'use strict';
 
   var config = window.__WS_CONTENT__;
+  if (!config) {
+    var cfgEl = document.getElementById('__ws_content_config__');
+    if (cfgEl && cfgEl.textContent) {
+      try {
+        config = JSON.parse(cfgEl.textContent);
+        window.__WS_CONTENT__ = config;
+      } catch (_) {}
+    }
+  }
   if (!config || !config.enabled) return;
 
   var API = config.adminPath + '/api/content';
