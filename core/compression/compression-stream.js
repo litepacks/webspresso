@@ -54,6 +54,49 @@ function createCompressionStream(encoding, options = {}) {
   }
 }
 
+/**
+ * Synchronously compress a single small/medium Buffer (<= 64 KB) for one-shot `res.end(buf)` responses,
+ * avoiding Transform stream allocation and libuv threadpool round-trip overhead.
+ * @param {'br'|'gzip'|'deflate'} encoding
+ * @param {Buffer} buf
+ * @param {Object} [options]
+ * @returns {Buffer|null}
+ */
+function compressBufferSync(encoding, buf, options = {}) {
+  const enc = (encoding || '').toLowerCase();
+  const level = typeof options.level === 'number' ? options.level : 6;
+
+  switch (enc) {
+    case 'br': {
+      if (options.supportsBrotli === false || !negotiate.supportsBrotli()) {
+        return null;
+      }
+      const brotliOpts = { ...(options.brotli || {}) };
+      const params = { ...(brotliOpts.params || {}) };
+      if (params[zlib.constants.BROTLI_PARAM_QUALITY] === undefined) {
+        params[zlib.constants.BROTLI_PARAM_QUALITY] = typeof options.brotli?.quality === 'number'
+          ? options.brotli.quality
+          : (typeof options.brotliQuality === 'number' ? options.brotliQuality : 4);
+      }
+      if (params[zlib.constants.BROTLI_PARAM_SIZE_HINT] === undefined) {
+        params[zlib.constants.BROTLI_PARAM_SIZE_HINT] = buf.length;
+      }
+      brotliOpts.params = params;
+      return zlib.brotliCompressSync(buf, brotliOpts);
+    }
+
+    case 'gzip':
+      return zlib.gzipSync(buf, { level, ...(options.gzip || {}) });
+
+    case 'deflate':
+      return zlib.deflateSync(buf, { level, ...(options.deflate || {}) });
+
+    default:
+      return null;
+  }
+}
+
 module.exports = {
   createCompressionStream,
+  compressBufferSync,
 };

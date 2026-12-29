@@ -67,8 +67,40 @@ function modelCacheStrategy(model, defaultStrategy) {
   return defaultStrategy;
 }
 
-function cloneForCache(value) {
-  if (value === undefined) return undefined;
+/**
+ * Fast V8 plain-JS recursive cloner for ORM cached rows/arrays/primitives.
+ * Avoids V8/C++ `structuredClone` serialization overhead on plain DB objects
+ * while falling back to `structuredClone` for exotic types or deep/cyclic graphs.
+ * @param {*} value
+ * @param {number} [depth=0]
+ */
+function cloneForCache(value, depth = 0) {
+  if (value === null || typeof value !== 'object') return value;
+  if (depth > 32) {
+    return typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+  }
+  if (Array.isArray(value)) {
+    const len = value.length;
+    const out = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const item = value[i];
+      out[i] = item !== null && typeof item === 'object' ? cloneForCache(item, depth + 1) : item;
+    }
+    return out;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto === Object.prototype || proto === null) {
+    const out = proto === null ? Object.create(null) : {};
+    const keys = Object.keys(value);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = value[k];
+      out[k] = v !== null && typeof v === 'object' ? cloneForCache(v, depth + 1) : v;
+    }
+    return out;
+  }
+  if (value instanceof Date) return new Date(value.getTime());
+  if (Buffer.isBuffer(value)) return Buffer.from(value);
   if (typeof structuredClone === 'function') return structuredClone(value);
   return JSON.parse(JSON.stringify(value));
 }

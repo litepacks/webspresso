@@ -12,30 +12,36 @@ const app = await bootFullstack();
 afterAll(() => app.stop());
 
 const slug = app.samplePost.slug;
+const getAbout = app.prepareRequest('/about');
+const getHome = app.prepareRequest('/');
+const getPostsPage3 = app.prepareRequest('/posts?page=3');
+const getPostsCategory = app.prepareRequest('/posts?category=engineering');
+const getPostDetail = app.prepareRequest(`/posts/${slug}`);
+const getNotFound = app.prepareRequest('/does-not-exist', undefined, 404);
 
 describe('SSR: page rendering (fullstack-app)', () => {
   bench('GET /about — static template, no loader', async () => {
-    await app.request('/about');
+    await getAbout();
   });
 
   bench('GET / — 3 composed services (2 memoized) + partials', async () => {
-    await app.request('/');
+    await getHome();
   });
 
   bench('GET /posts?page=3 — paginated ORM query + eager loading', async () => {
-    await app.request('/posts?page=3');
+    await getPostsPage3();
   });
 
   bench('GET /posts?category=engineering — filtered listing', async () => {
-    await app.request('/posts?category=engineering');
+    await getPostsCategory();
   });
 
   bench('GET /posts/:slug — detail with author, category, comments', async () => {
-    await app.request(`/posts/${slug}`);
+    await getPostDetail();
   });
 
   bench('GET /does-not-exist — custom 404 template', async () => {
-    await app.request('/does-not-exist', {}, 404);
+    await getNotFound();
   });
 });
 

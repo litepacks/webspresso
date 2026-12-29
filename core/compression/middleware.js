@@ -7,7 +7,9 @@
 
 const { selectEncoding, getDefaultSupportedEncodings } = require('./negotiate');
 const { isCompressible } = require('./compressible');
-const { createCompressionStream } = require('./compression-stream');
+const { createCompressionStream, compressBufferSync } = require('./compression-stream');
+
+const SYNC_COMPRESS_MAX_BYTES = 65536;
 
 /**
  * Safely append a field to the HTTP Vary header
@@ -126,13 +128,17 @@ function createCompressionMiddleware(options = {}) {
       return isCompressible(contentType);
     }
 
-    function flushHeaders(compressing, encoding) {
+    function flushHeaders(compressing, encoding, contentLength) {
       if (headersFlushed) return;
       headersFlushed = true;
 
       if (compressing && encoding) {
         appendVary(res, 'Accept-Encoding');
-        res.removeHeader('Content-Length');
+        if (typeof contentLength === 'number') {
+          _setHeader.call(res, 'Content-Length', contentLength);
+        } else {
+          res.removeHeader('Content-Length');
+        }
         _setHeader.call(res, 'Content-Encoding', encoding);
       }
 
@@ -141,6 +147,9 @@ function createCompressionMiddleware(options = {}) {
         if (compressing && headers) {
           delete headers['content-length'];
           delete headers['Content-Length'];
+          if (typeof contentLength === 'number') {
+            headers['content-length'] = String(contentLength);
+          }
           headers['content-encoding'] = encoding;
         }
         if (reason) {
@@ -357,6 +366,23 @@ function createCompressionMiddleware(options = {}) {
 
       if (!decided) {
         if (bufferedBytes >= threshold) {
+          // One-shot fast path for single-shot responses <= 64 KB (res.send / res.json):
+          // avoids Transform stream allocation + libuv threadpool hop and emits exact Content-Length.
+          if (bufferedBytes <= SYNC_COMPRESS_MAX_BYTES) {
+            const acceptEncoding = req.headers['accept-encoding'];
+            const encoding = selectEncoding(acceptEncoding, supportedEncodings);
+            if (encoding && encoding !== 'identity' && checkCanCompress()) {
+              const payload = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, bufferedBytes);
+              const compressed = compressBufferSync(encoding, payload, options);
+              if (compressed) {
+                decided = true;
+                shouldCompress = true;
+                chunks = [];
+                flushHeaders(true, encoding, compressed.length);
+                return _end.call(res, compressed, callback);
+              }
+            }
+          }
           startCompression();
         } else {
           decided = true;

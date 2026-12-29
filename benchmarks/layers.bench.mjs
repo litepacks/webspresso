@@ -7,18 +7,23 @@ import { afterAll, bench, describe } from 'vitest';
 import { bootFullstack } from './_fullstack-harness.mjs';
 
 const app = await bootFullstack({ listen: false });
-afterAll(() => app.stop());
+// Isolate mutating write benchmarks (`post.create`) on a separate in-memory DB so
+// subsequent read/eager-load benches always measure the exact 200-post seeded dataset.
+const writeApp = await bootFullstack({ listen: false });
+afterAll(async () => {
+  await writeApp.stop();
+  await app.stop();
+});
 
 const { db, samplePost } = app;
 const service = (name, input) => app.app.service(name, input);
+const writeService = (name, input) => writeApp.app.service(name, input);
 const PostRepo = db.getRepository('Post');
 const UserRepo = db.getRepository('User');
 
 let createCounter = 0;
 
 describe('Services (fullstack-app)', () => {
-  afterAll(() => app.resetWriteBloat());
-
   bench('post.list — validate + paginate + include(author, category)', async () => {
     await service('post.list', { page: 2, perPage: 10 });
   });
@@ -33,11 +38,11 @@ describe('Services (fullstack-app)', () => {
 
   bench('post.create — ACID transaction + event + queue dispatch', async () => {
     createCounter += 1;
-    await service('post.create', {
+    await writeService('post.create', {
       title: `Service bench ${createCounter}`,
       body: 'Service benchmark body',
-      categoryId: samplePost.category_id,
-      authorId: samplePost.author_id,
+      categoryId: writeApp.samplePost.category_id,
+      authorId: writeApp.samplePost.author_id,
     });
   });
 });
