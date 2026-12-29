@@ -105,9 +105,17 @@ function createMetricsManager(options = {}, context = {}) {
   function requestMiddleware(req, res, next) {
     // 1. Distributed Tracing Propagation
     const traceCtx = extractTraceContext(req);
-    // crypto.randomUUID() draws from a pre-filled entropy pool; randomBytes() made two
-    // synchronous CSPRNG calls per request (visible in benchmark CPU profiles).
-    const traceId = traceCtx.traceId || randomHex32();
+    // Reuse req.id when it is already a v4 UUID (36 chars) from server middleware to avoid an
+    // extra crypto.randomUUID() call on every request.
+    let traceId = traceCtx.traceId;
+    if (!traceId) {
+      const rid = req.id;
+      if (typeof rid === 'string' && rid.length === 36 && rid.charCodeAt(8) === 45 && rid.charCodeAt(13) === 45) {
+        traceId = rid.replace(/-/g, '').toLowerCase();
+      } else {
+        traceId = randomHex32();
+      }
+    }
     const spanId = traceCtx.spanId || randomHex32().slice(0, 16);
 
     req.traceId = traceId;
@@ -124,8 +132,11 @@ function createMetricsManager(options = {}, context = {}) {
       }
     }
 
-    // Skip metrics tracking for /metrics and /healthz endpoints to prevent noise
-    const isMetricsEndpoint = req.path === config.path || req.path === `${config.path}.json`;
+    // Skip metrics tracking for /metrics endpoints without invoking Express's req.path URL parser
+    const rawUrl = req.url || '';
+    const qPos = rawUrl.indexOf('?');
+    const reqPathname = qPos === -1 ? rawUrl : rawUrl.slice(0, qPos);
+    const isMetricsEndpoint = reqPathname === config.path || reqPathname === `${config.path}.json`;
     if (isMetricsEndpoint) {
       return next();
     }

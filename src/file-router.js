@@ -1729,10 +1729,11 @@ function mountPages(app, options) {
       let lastPageConfigMtime = null;
       let lastPageMwSig = null;
       const staticRouteHooks = mountConfig?.hooks || EMPTY_OBJECT;
+      const isWildcardRoute = route.routePath.includes('*');
 
       app.get(route.routePath, async (req, res, next) => {
         try {
-          if (route.routePath.includes('*') && req.params) {
+          if (isWildcardRoute && req.params) {
             for (const val of Object.values(req.params)) {
               if (Array.isArray(val) && req.params[0] === undefined) {
                 req.params[0] = val.join('/');
