@@ -12,8 +12,11 @@ const slug = app.samplePost.slug;
 const token = await app.login();
 const authHeaders = { authorization: `Bearer ${token}` };
 const jsonAuthHeaders = { ...authHeaders, 'content-type': 'application/json' };
-const validPost = JSON.stringify({ title: 'Benchmark post', body: 'Benchmark body '.repeat(20), categoryId: 1 });
-const invalidPost = JSON.stringify({ title: 'x', categoryId: 'nope' });
+const validPost = Buffer.from(JSON.stringify({ title: 'Benchmark post', body: 'Benchmark body '.repeat(20), categoryId: 1 }));
+const invalidPost = Buffer.from(JSON.stringify({ title: 'x', categoryId: 'nope' }));
+const createValidPost = app.prepareRequest('/api/posts', { method: 'POST', headers: jsonAuthHeaders, body: validPost }, 201);
+const createInvalidPost = app.prepareRequest('/api/posts', { method: 'POST', headers: jsonAuthHeaders, body: invalidPost }, 400);
+const getAuthMe = app.prepareRequest('/api/me', { headers: authHeaders }, 200);
 
 describe('API: reads (fullstack-app)', () => {
   bench('GET /api/posts — query schema + service + paginate + include', async () => {
@@ -35,21 +38,23 @@ describe('API: reads (fullstack-app)', () => {
 
 describe('API: auth (fullstack-app)', () => {
   bench('GET /api/me — JWT verification + user lookup', async () => {
-    await app.request('/api/me', { headers: authHeaders });
+    await getAuthMe();
   });
 
   bench('GET /api/me — rejected without token (401)', async () => {
-    await app.request('/api/me', {}, 401);
+    await app.request('/api/me', undefined, 401);
   });
 });
 
 describe('API: writes (fullstack-app)', () => {
+  afterAll(() => app.resetWriteBloat());
+
   bench('POST /api/posts — JWT + rate limit + Zod + transactional service + event + job', async () => {
-    await app.request('/api/posts', { method: 'POST', headers: jsonAuthHeaders, body: validPost }, 201);
+    await createValidPost();
   });
 
   bench('POST /api/posts — Zod validation failure (400)', async () => {
-    await app.request('/api/posts', { method: 'POST', headers: jsonAuthHeaders, body: invalidPost }, 400);
+    await createInvalidPost();
   });
 });
 
