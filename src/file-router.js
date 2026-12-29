@@ -1312,8 +1312,8 @@ function runHooks(globalHooks, routeHooks, hookName, ctx, ...extra) {
 function detectLocale(req, supported = parseSupportedLocaleSet(), def = getDefaultLocale(supported)) {
   if (req) {
     const rawUrl = req.url;
-    // Skip triggering Express req.query getter when URL has no query string
-    if (!rawUrl || rawUrl.indexOf('?') !== -1) {
+    // Skip triggering Express req.query getter when URL has no query string (unless req.query is an own property on mock reqs)
+    if (!rawUrl || rawUrl.indexOf('?') !== -1 || Object.prototype.hasOwnProperty.call(req, 'query')) {
       const qLang = req.query && req.query.lang;
       if (qLang != null && qLang !== '') {
         const q = normalizeLocaleCandidate(String(qLang));
@@ -1737,9 +1737,18 @@ function mountPages(app, options) {
             t: tr.t,
             service: req.service,
             db,
-            sse: sharedCtxSse,
-            streamText: sharedCtxStreamText,
-            streamJson: sharedCtxStreamJson,
+            get sse() {
+              return (sourceOrOptions, maybeOptions) =>
+                res && typeof res.sse === 'function' ? res.sse(sourceOrOptions, maybeOptions) : null;
+            },
+            get streamText() {
+              return (sourceOrCallback, maybeOptions) =>
+                res && typeof res.streamText === 'function' ? res.streamText(sourceOrCallback, maybeOptions) : null;
+            },
+            get streamJson() {
+              return (sourceOrCallback, maybeOptions) =>
+                res && typeof res.streamJson === 'function' ? res.streamJson(sourceOrCallback, maybeOptions) : null;
+            },
             result: apiResult,
             apiResult,
           });

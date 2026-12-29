@@ -1,5 +1,7 @@
 'use strict';
 
+const IS_NON_PROD = typeof process !== 'undefined' && process.env && process.env.NODE_ENV !== 'production';
+
 /**
  * Webspresso Client Behavior Layer (`core/client`)
  *

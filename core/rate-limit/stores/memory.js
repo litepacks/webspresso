@@ -6,6 +6,16 @@
 
 'use strict';
 
+class HitBucket {
+  constructor(buf, head = 0) {
+    this.buf = buf;
+    this.head = head;
+  }
+  get length() {
+    return this.buf.length - this.head;
+  }
+}
+
 class MemoryRateLimitStore {
   /**
    * @param {Object} [options]
@@ -44,7 +54,7 @@ class MemoryRateLimitStore {
 
     let entry = this.hits.get(key);
     if (Array.isArray(entry)) {
-      entry = { buf: entry, head: 0 };
+      entry = new HitBucket(entry, 0);
       this.hits.set(key, entry);
     }
     if (!entry || entry.head >= entry.buf.length) {
@@ -54,7 +64,7 @@ class MemoryRateLimitStore {
         const oldestKey = this.hits.keys().next().value;
         if (oldestKey !== undefined) this.hits.delete(oldestKey);
       }
-      this.hits.set(key, { buf: [now], head: 0 });
+      this.hits.set(key, new HitBucket([now], 0));
       return {
         totalHits: 1,
         resetTime: new Date(now + windowMs),

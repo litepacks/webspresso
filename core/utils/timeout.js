@@ -466,9 +466,9 @@ function clearTimeoutHandler() {
     res.once('finish', cleanup);
     res.once('close', () => {
       cleanup();
-      if (!res.writableEnded && !req.timedout && controller) {
+      if (!res.writableEnded && !req.timedout && state.controller) {
         try {
-          controller.abort(new Error('Client connection closed'));
+          state.controller.abort(new Error('Client connection closed'));
         } catch (_) {}
       }
     });

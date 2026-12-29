@@ -1138,7 +1138,7 @@ function morphDomTrees(toEl, fromEl, ctx = {}) {
 
   // Morph childNodes
   // Empty leaf fast-path: avoid Array.from + Map + Set allocations on childless elements
-  if (!toEl.firstChild && !fromEl.firstChild) {
+  if (toEl.childNodes.length === 0 && fromEl.childNodes.length === 0) {
     return;
   }
 
