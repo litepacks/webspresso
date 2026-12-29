@@ -80,20 +80,29 @@ function createCompressionMiddleware(options = {}) {
       return next();
     }
 
-    // Fast-path: skip wrapping res.write/end/writeHead/setHeader when client accepts no supported encoding
+    const _setHeader = res.setHeader;
+
+    // Fast-path: skip wrapping res.write/end/writeHead and chunk buffering when client accepts
+    // no supported encoding, while preserving the Content-Length guard if Content-Encoding is set.
     const initialAcceptEncoding = req.headers && req.headers['accept-encoding'];
-    if (!initialAcceptEncoding) {
-      return next();
-    }
-    const negotiatedEncoding = selectEncoding(initialAcceptEncoding, supportedEncodings);
+    const negotiatedEncoding = initialAcceptEncoding
+      ? selectEncoding(initialAcceptEncoding, supportedEncodings)
+      : null;
     if (!negotiatedEncoding || negotiatedEncoding === 'identity') {
+      res.setHeader = function(field, val) {
+        if (typeof field === 'string' && field.toLowerCase() === 'content-length') {
+          if (res.getHeader('Content-Encoding')) {
+            return res;
+          }
+        }
+        return _setHeader.call(res, field, val);
+      };
       return next();
     }
 
     const _write = res.write;
     const _end = res.end;
     const _writeHead = res.writeHead;
-    const _setHeader = res.setHeader;
 
     let chunks = [];
     let bufferedBytes = 0;
