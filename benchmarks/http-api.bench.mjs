@@ -58,3 +58,13 @@ describe('API: writes (fullstack-app)', () => {
   });
 });
 
+describe('API: concurrent throughput (fullstack-app, concurrency=16)', () => {
+  bench('16x GET /api/categories — concurrent batch', async () => {
+    await app.requestBatch('/api/categories', 16);
+  });
+
+  bench('16x GET /api/me — concurrent JWT batch', async () => {
+    await app.requestBatch('/api/me', 16, { headers: authHeaders });
+  });
+});
+

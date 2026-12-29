@@ -52,15 +52,7 @@ const {
   ServiceRegistry,
 } = require('./core/services');
 const { ShutdownManager, NodeHttpAdapter } = require('./core/shutdown');
-const compression = require('./core/compression');
-const earlyHints = require('./core/early-hints');
-const limits = require('./core/limits');
-const health = require('./core/health');
-const cache = require('./core/cache');
-const resilience = require('./core/resilience');
 const errors = require('./core/errors');
-const secrets = require('./core/secrets');
-const metrics = require('./core/metrics');
 const { 
   mountPages, 
   filePathToRoute, 
@@ -97,7 +89,6 @@ const { defineApi } = require('./src/api/define-api');
 const { defineModule } = require('./src/modules/define-module');
 const { scanRoutes, discoverAppRoutes } = require('./src/discovery/scan-routes');
 const { generateRouteManifest, loadRouteManifest } = require('./src/discovery/route-manifest');
-const { precompileTemplates, loadPrecompiledTemplates } = require('./src/template/precompile');
 const { parseFileRoute } = require('./src/discovery/file-route-parser');
 const { compileRouteTable, RouteTable } = require('./src/routing/route-table');
 const { mountDiscoveredRoutes } = require('./src/routing/mount-discovered-routes');
@@ -179,75 +170,6 @@ module.exports = {
   ShutdownManager,
   NodeHttpAdapter,
 
-  // HTTP Response Compression
-  compression,
-  supportsBrotli: compression.supportsBrotli,
-  getDefaultSupportedEncodings: compression.getDefaultSupportedEncodings,
-  parseAcceptEncoding: compression.parseAcceptEncoding,
-  selectEncoding: compression.selectEncoding,
-  isCompressible: compression.isCompressible,
-  createCompressionStream: compression.createCompressionStream,
-  createCompressionMiddleware: compression.createCompressionMiddleware,
-  appendVary: compression.appendVary,
-
-  // HTTP 103 Early Hints
-  earlyHints,
-  EXTENSION_AS_MAP: earlyHints.EXTENSION_AS_MAP,
-  sendEarlyHints: earlyHints.sendEarlyHints,
-  createEarlyHintsMiddleware: earlyHints.createEarlyHintsMiddleware,
-  formatLink: earlyHints.formatLink,
-  formatLinkHeader: earlyHints.formatLinkHeader,
-  inferAsType: earlyHints.inferAsType,
-
-  // Payload Limits & DoS Protection
-  limits,
-  DEFAULT_LIMITS: limits.DEFAULT_LIMITS,
-  normalizeLimits: limits.normalizeLimits,
-  setupLimitsMiddleware: limits.setupLimitsMiddleware,
-  createLimitsMiddleware: limits.createLimitsMiddleware,
-  parseByteSize: limits.parseByteSize,
-  matchesPath: limits.matchesPath,
-  shouldSkipBodyParser: limits.shouldSkipBodyParser,
-  shouldCaptureRawBody: limits.shouldCaptureRawBody,
-
-  // Health & Readiness Probes
-  health,
-  DEFAULT_HEALTH_CONFIG: health.DEFAULT_HEALTH_CONFIG,
-  normalizeHealthConfig: health.normalizeHealthConfig,
-  setupHealthMiddleware: health.setupHealthMiddleware,
-  createHealthManager: health.createHealthManager,
-  probeDatabase: health.probeDatabase,
-  probeQueue: health.probeQueue,
-
-  // High-Performance In-Memory & Tagged LRU Cache Engine & Edge CDN
-  cache,
-  LruCache: cache.LruCache,
-  createLruCache: cache.createLruCache,
-  TaggedLruCache: cache.TaggedLruCache,
-  createTaggedLruCache: cache.createTaggedLruCache,
-  approximateByteSize: cache.approximateByteSize,
-  buildCdnCacheHeaders: cache.buildCdnCacheHeaders,
-  setCdnCache: cache.setCdnCache,
-  createCdnPurgeClient: cache.createCdnPurgeClient,
-  bindOrmCdnPurge: cache.bindOrmCdnPurge,
-
-  // Enterprise Resilience & Fault Tolerance (Circuit Breaker & Retry Engine)
-  resilience,
-  CircuitBreaker: resilience.CircuitBreaker,
-  createCircuitBreaker: resilience.createCircuitBreaker,
-  STATE_CLOSED: resilience.STATE_CLOSED,
-  STATE_OPEN: resilience.STATE_OPEN,
-  STATE_HALF_OPEN: resilience.STATE_HALF_OPEN,
-  retry: resilience.retry,
-  withRetry: resilience.withRetry,
-  isTransientError: resilience.isTransientError,
-  calculateBackoffDelay: resilience.calculateBackoffDelay,
-  CircuitBreakerRegistry: resilience.CircuitBreakerRegistry,
-  circuitBreakerRegistry: resilience.circuitBreakerRegistry,
-  getBreaker: resilience.getBreaker,
-  CircuitBreakerOpenError: resilience.CircuitBreakerOpenError,
-  CircuitBreakerTimeoutError: resilience.CircuitBreakerTimeoutError,
-
   // Exceptions & Error Handling
   errors,
   WebspressoError: errors.WebspressoError,
@@ -320,8 +242,6 @@ module.exports = {
   discoverAppRoutes,
   generateRouteManifest,
   loadRouteManifest,
-  precompileTemplates,
-  loadPrecompiledTemplates,
   parseFileRoute,
   compileRouteTable,
   RouteTable,
@@ -358,8 +278,7 @@ module.exports = {
   executeApiPipeline: require('./core/http').executeApiPipeline,
   executePagePipeline: require('./core/http').executePagePipeline,
 
-  // Authentication & Verification
-  authenticateRequest: require('./core/auth').authenticateRequest,
+  // Authentication & Verification (lazy-loaded below to avoid eager auth subsystem import)
 
   // Forms & Flash subsystem (AdonisJS & Django-inspired)
   createFlashMiddleware: require('./core/forms').createFlashMiddleware,
@@ -430,59 +349,128 @@ module.exports = {
   withTimeout: require('./core/utils/timeout').withTimeout,
   createTimeoutMiddleware: require('./core/utils/timeout').createTimeoutMiddleware,
   TimeoutError: require('./core/utils/timeout').TimeoutError,
-
-  // Native Cloud & Kubernetes Health & Readiness Probes
-  health,
-  normalizeHealthConfig: health.normalizeHealthConfig,
-  setupHealthMiddleware: health.setupHealthMiddleware,
-  createHealthManager: health.createHealthManager,
-  probeDatabase: health.probeDatabase,
-  probeQueue: health.probeQueue,
-  probeCustomChecks: health.probeCustomChecks,
-  formatMb: health.formatMb,
-  createEventLoopMonitor: health.createEventLoopMonitor,
-  getSystemMetrics: health.getSystemMetrics,
-
-  // Payload Limits & DoS Protection
-  limits,
-  normalizeLimits: limits.normalizeLimits,
-  setupLimitsMiddleware: limits.setupLimitsMiddleware,
-  createLimitsMiddleware: limits.createLimitsMiddleware,
-  parseByteSize: limits.parseByteSize,
   PayloadTooLargeError: errors.PayloadTooLargeError,
   BadRequestError: errors.BadRequestError,
-
-  // High-Performance In-Memory LRU & Tagged Cache
-  cache,
-  normalizeCacheConfig: require('./core/orm/cache').normalizeCacheConfig,
-  LruCache: cache.LruCache,
-  TaggedLruCache: cache.TaggedLruCache,
-  createTaggedLruCache: cache.createTaggedLruCache,
-
-  // Enterprise Resilience & Circuit Breaker Engine
-  resilience,
-  CircuitBreaker: resilience.CircuitBreaker,
-  CircuitBreakerRegistry: resilience.CircuitBreakerRegistry,
-  circuitBreakerRegistry: resilience.circuitBreakerRegistry,
-  getBreaker: resilience.getBreaker,
-  retry: resilience.retry,
-  withRetry: resilience.withRetry,
-  CircuitBreakerOpenError: resilience.CircuitBreakerOpenError,
-  CircuitBreakerTimeoutError: resilience.CircuitBreakerTimeoutError,
-
-  // Cloud Secrets Management
-  secrets,
-  SecretManager: secrets.SecretManager,
-  createSecretManager: secrets.createSecretManager,
-  loadSecrets: secrets.loadSecrets,
-  resolveSecret: secrets.resolveSecret,
-  SecretNotFoundError: secrets.SecretNotFoundError,
-
-  // Cloud Metrics & Distributed Tracing
-  metrics,
-  MetricsRegistry: metrics.MetricsRegistry,
-  createMetricsRegistry: metrics.createMetricsRegistry,
 };
+
+function defineLazySubmodule(target, namespaceKey, loader, keys) {
+  let cached = null;
+  const load = () => (cached || (cached = loader()));
+  if (namespaceKey) {
+    Object.defineProperty(target, namespaceKey, {
+      enumerable: true,
+      configurable: true,
+      get: load,
+    });
+  }
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    Object.defineProperty(target, key, {
+      enumerable: true,
+      configurable: true,
+      get: () => load()[key],
+    });
+  }
+}
+
+defineLazySubmodule(module.exports, 'compression', () => require('./core/compression'), [
+  'supportsBrotli',
+  'getDefaultSupportedEncodings',
+  'parseAcceptEncoding',
+  'selectEncoding',
+  'isCompressible',
+  'createCompressionStream',
+  'createCompressionMiddleware',
+  'appendVary',
+]);
+
+defineLazySubmodule(module.exports, 'earlyHints', () => require('./core/early-hints'), [
+  'EXTENSION_AS_MAP',
+  'sendEarlyHints',
+  'createEarlyHintsMiddleware',
+  'formatLink',
+  'formatLinkHeader',
+  'inferAsType',
+]);
+
+defineLazySubmodule(module.exports, 'limits', () => require('./core/limits'), [
+  'DEFAULT_LIMITS',
+  'normalizeLimits',
+  'setupLimitsMiddleware',
+  'createLimitsMiddleware',
+  'parseByteSize',
+  'matchesPath',
+  'shouldSkipBodyParser',
+  'shouldCaptureRawBody',
+]);
+
+defineLazySubmodule(module.exports, 'health', () => require('./core/health'), [
+  'DEFAULT_HEALTH_CONFIG',
+  'normalizeHealthConfig',
+  'setupHealthMiddleware',
+  'createHealthManager',
+  'probeDatabase',
+  'probeQueue',
+  'probeCustomChecks',
+  'formatMb',
+  'createEventLoopMonitor',
+  'getSystemMetrics',
+]);
+
+defineLazySubmodule(module.exports, null, () => require('./core/orm/cache'), [
+  'normalizeCacheConfig',
+]);
+
+defineLazySubmodule(module.exports, 'cache', () => require('./core/cache'), [
+  'LruCache',
+  'createLruCache',
+  'TaggedLruCache',
+  'createTaggedLruCache',
+  'approximateByteSize',
+  'buildCdnCacheHeaders',
+  'setCdnCache',
+  'createCdnPurgeClient',
+  'bindOrmCdnPurge',
+]);
+
+defineLazySubmodule(module.exports, 'resilience', () => require('./core/resilience'), [
+  'CircuitBreaker',
+  'createCircuitBreaker',
+  'STATE_CLOSED',
+  'STATE_OPEN',
+  'STATE_HALF_OPEN',
+  'retry',
+  'withRetry',
+  'isTransientError',
+  'calculateBackoffDelay',
+  'CircuitBreakerRegistry',
+  'circuitBreakerRegistry',
+  'getBreaker',
+  'CircuitBreakerOpenError',
+  'CircuitBreakerTimeoutError',
+]);
+
+defineLazySubmodule(module.exports, 'secrets', () => require('./core/secrets'), [
+  'SecretManager',
+  'createSecretManager',
+  'loadSecrets',
+  'resolveSecret',
+  'SecretNotFoundError',
+]);
+
+defineLazySubmodule(module.exports, 'metrics', () => require('./core/metrics'), [
+  'MetricsRegistry',
+  'createMetricsRegistry',
+]);
+
+defineLazySubmodule(module.exports, null, () => require('./src/template/precompile'), [
+  'precompileTemplates',
+  'loadPrecompiledTemplates',
+]);
+
+defineLazySubmodule(module.exports, null, () => require('./core/auth'), [
+  'authenticateRequest',
+]);
 
 // Define lazy getters for plugins, ORM, and heavy core subsystems
 Object.defineProperties(module.exports, {

@@ -23,8 +23,29 @@ const { mountClientRuntime } = require('./client-runtime/mount');
 const { resolveClientRuntime } = require('./client-runtime/resolve');
 const { mountPages, detectLocale, loadI18n, createTranslator } = require('./file-router');
 const { configureAssets, createHelpers, getScriptInjector, AssetManager } = require('./helpers');
-const { createDevReloadHub } = require('./dev-reload');
-const { createDevBundler, findDefaultEntryPoints } = require('./bundle');
+let _devReloadMod = null;
+function getDevReloadMod() {
+  if (!_devReloadMod) _devReloadMod = require('./dev-reload');
+  return _devReloadMod;
+}
+
+let _bundleMod = null;
+function getBundleMod() {
+  if (!_bundleMod) _bundleMod = require('./bundle');
+  return _bundleMod;
+}
+
+let _devProfilerMod = null;
+function getDevProfilerMod() {
+  if (!_devProfilerMod) _devProfilerMod = require('./dev/profiler');
+  return _devProfilerMod;
+}
+
+let _devBannerMod = null;
+function getDevBannerMod() {
+  if (!_devBannerMod) _devBannerMod = require('./dev/banner');
+  return _devBannerMod;
+}
 const { registerClearHook } = require('./njk-frontmatter');
 const { createPluginManager } = require('./plugin-manager');
 const { createServiceRegistry } = require('./services');
@@ -46,12 +67,6 @@ const {
 } = require('../core/resilience');
 const { createFlashMiddleware } = require('../core/forms/flash');
 const { createBouncerMiddleware } = require('../core/auth/bouncer');
-const {
-  createDevProfilerMiddleware,
-  attachProfilerToKnex,
-  formatDevBanner,
-  printDevBanner,
-} = require('./dev');
 const {
   WebspressoError,
   HttpError,
@@ -752,9 +767,9 @@ function createApp(options = {}) {
   // Centralized global timeout configuration
   const timeouts = normalizeTimeouts(options);
 
-  // Auto-instrument Knex queries for dev profiler
-  if (options.db && options.db.knex) {
-    attachProfilerToKnex(options.db.knex);
+  // Auto-instrument Knex queries for dev profiler (only when logging is enabled)
+  if (logging && options.db && options.db.knex) {
+    getDevProfilerMod().attachProfilerToKnex(options.db.knex);
   }
   
   if (!initialPagesDir && !options.pages && !options.api && !options.modules && !options.routes && !options.rootDir && options.adapter !== 'hono') {
@@ -1673,43 +1688,45 @@ function createApp(options = {}) {
   const isDevReloadDisabled = devReloadOption === false || (typeof devReloadOption === 'object' && devReloadOption.enabled === false);
   const devReloadEnabled = isDevReloadExplicit || (!isDevReloadDisabled && isDev && !isTest);
 
-  const devReloadHub = createDevReloadHub({
-    app,
-    publicDir,
-    pagesDir,
-    viewsDir,
-    options: typeof devReloadOption === 'object' ? devReloadOption : {},
-    enabled: devReloadEnabled,
-    logger: logging ? console : null,
-    getDevMeta: () => {
-      const pluginsList =
-        pluginManager && pluginManager.plugins instanceof Map
-          ? Array.from(pluginManager.plugins.keys())
-          : [];
-      const hasDb = Boolean(options.db || core.db || (app.locals && app.locals.db));
-      const hasStudio = Boolean(
-        hasDb ||
-          options.studio ||
-          pluginsList.includes('studio') ||
-          pluginsList.includes('db-studio')
-      );
-      const hasAdmin = Boolean(
-        pluginsList.includes('admin-panel') ||
-          pluginsList.includes('adminPanel') ||
-          pluginsList.includes('admin') ||
-          app.adminApi ||
-          (app.locals && app.locals.adminRegistry)
-      );
-      const adminPath = (app.locals && app.locals.adminBasePath) || '/_admin';
-      return {
-        hasDb,
-        hasStudio,
-        hasAdmin,
-        adminPath,
-        plugins: pluginsList,
-      };
-    },
-  });
+  const devReloadHub = devReloadEnabled
+    ? getDevReloadMod().createDevReloadHub({
+        app,
+        publicDir,
+        pagesDir,
+        viewsDir,
+        options: typeof devReloadOption === 'object' ? devReloadOption : {},
+        enabled: true,
+        logger: logging ? console : null,
+        getDevMeta: () => {
+          const pluginsList =
+            pluginManager && pluginManager.plugins instanceof Map
+              ? Array.from(pluginManager.plugins.keys())
+              : [];
+          const hasDb = Boolean(options.db || core.db || (app.locals && app.locals.db));
+          const hasStudio = Boolean(
+            hasDb ||
+              options.studio ||
+              pluginsList.includes('studio') ||
+              pluginsList.includes('db-studio')
+          );
+          const hasAdmin = Boolean(
+            pluginsList.includes('admin-panel') ||
+              pluginsList.includes('adminPanel') ||
+              pluginsList.includes('admin') ||
+              app.adminApi ||
+              (app.locals && app.locals.adminRegistry)
+          );
+          const adminPath = (app.locals && app.locals.adminBasePath) || '/_admin';
+          return {
+            hasDb,
+            hasStudio,
+            hasAdmin,
+            adminPath,
+            plugins: pluginsList,
+          };
+        },
+      })
+    : null;
 
   if (devReloadHub) {
     app.devReloadHub = devReloadHub;
@@ -1723,12 +1740,12 @@ function createApp(options = {}) {
   const bundleOption = options.bundle;
   const isBundleExplicit = bundleOption === true || (typeof bundleOption === 'object' && bundleOption.enabled !== false);
   const isBundleDisabled = bundleOption === false || (typeof bundleOption === 'object' && bundleOption.enabled === false);
-  const shouldAutoBundle = bundleOption === undefined && isDev && !isTest && findDefaultEntryPoints(rootDir).length > 0;
+  const shouldAutoBundle = bundleOption === undefined && isDev && !isTest && getBundleMod().findDefaultEntryPoints(rootDir).length > 0;
 
   if ((isBundleExplicit || shouldAutoBundle) && !isBundleDisabled) {
     const bundlerOpts = typeof bundleOption === 'object' ? { ...bundleOption } : {};
     if (!bundlerOpts.cwd) bundlerOpts.cwd = rootDir;
-    const devBundler = createDevBundler(bundlerOpts, devReloadHub);
+    const devBundler = getBundleMod().createDevBundler(bundlerOpts, devReloadHub);
     app.devBundler = devBundler;
 
     if (devBundler.isAvailable() && bundlerOpts.watch !== false && isDev && !isTest) {
@@ -1966,7 +1983,7 @@ function createApp(options = {}) {
   
   // Request logging & query profiling middleware
   if (logging) {
-    const profilerMiddleware = createDevProfilerMiddleware({
+    const profilerMiddleware = getDevProfilerMod().createDevProfilerMiddleware({
       db: options.db ?? null,
       logger: options.logger || console,
       detectNPlusOne: devOpts.nPlusOne !== false,
@@ -2504,7 +2521,7 @@ function createApp(options = {}) {
 
     if (shouldShowBanner) {
       server.once('listening', () => {
-        printDevBanner({
+        getDevBannerMod().printDevBanner({
           app,
           server,
           routeTable: bannerRoutes,
@@ -2522,7 +2539,7 @@ function createApp(options = {}) {
   };
 
   app.printDevBanner = function(opts = {}) {
-    printDevBanner({
+    getDevBannerMod().printDevBanner({
       app,
       server: app.server,
       routeTable: bannerRoutes,
@@ -2537,7 +2554,7 @@ function createApp(options = {}) {
   };
 
   app.formatDevBanner = function(opts = {}) {
-    return formatDevBanner({
+    return getDevBannerMod().formatDevBanner({
       app,
       server: app.server,
       routeTable: bannerRoutes,

@@ -24,11 +24,16 @@ const {
 } = require('../discovery/file-route-parser');
 const { z, zdb } = require('../../core/validation');
 
-let tsCompiler = null;
-try {
-  tsCompiler = require('typescript');
-} catch {
-  tsCompiler = null;
+let tsCompiler;
+function getTsCompiler() {
+  if (tsCompiler === undefined) {
+    try {
+      tsCompiler = require('typescript');
+    } catch {
+      tsCompiler = null;
+    }
+  }
+  return tsCompiler;
 }
 
 /**
@@ -88,12 +93,13 @@ function loadApiRouteModule(filePath) {
     }
   }
 
-  if (tsCompiler) {
+  const ts = getTsCompiler();
+  if (ts) {
     try {
-      const transpiled = tsCompiler.transpileModule(source, {
+      const transpiled = ts.transpileModule(source, {
         compilerOptions: {
-          module: tsCompiler.ModuleKind.CommonJS,
-          target: tsCompiler.ScriptTarget.ES2022,
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
           esModuleInterop: true,
         },
         fileName: fullPath,

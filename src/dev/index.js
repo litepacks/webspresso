@@ -22,19 +22,15 @@ const {
   createDevProfilerMiddleware,
 } = require('./profiler');
 
-const {
-  zodToTsType,
-  collectModelMetadata,
-  collectServiceMetadata,
-  collectRouteMetadata,
-  collectApiRouteContracts,
-  generateDeclarationCode,
-  generateApiDeclarationCode,
-  checkTemplateFormContracts,
-  generateTypes,
-} = require('./typegen');
+let _typegen = null;
+function getTypegen() {
+  if (!_typegen) {
+    _typegen = require('./typegen');
+  }
+  return _typegen;
+}
 
-module.exports = {
+const exportsObj = {
   // Colors & ANSI
   colors,
   createColors,
@@ -54,15 +50,26 @@ module.exports = {
   detectNPlusOne,
   formatRequestLog,
   createDevProfilerMiddleware,
-
-  // TypeGen
-  zodToTsType,
-  collectModelMetadata,
-  collectServiceMetadata,
-  collectRouteMetadata,
-  collectApiRouteContracts,
-  generateDeclarationCode,
-  generateApiDeclarationCode,
-  checkTemplateFormContracts,
-  generateTypes,
 };
+
+for (const key of [
+  'zodToTsType',
+  'collectModelMetadata',
+  'collectServiceMetadata',
+  'collectRouteMetadata',
+  'collectApiRouteContracts',
+  'generateDeclarationCode',
+  'generateApiDeclarationCode',
+  'checkTemplateFormContracts',
+  'generateTypes',
+]) {
+  Object.defineProperty(exportsObj, key, {
+    enumerable: true,
+    configurable: true,
+    get() {
+      return getTypegen()[key];
+    },
+  });
+}
+
+module.exports = exportsObj;

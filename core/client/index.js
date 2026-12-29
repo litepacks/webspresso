@@ -100,11 +100,9 @@ const NOOP_DEVTOOL_HANDLE = Object.freeze({
   destroy() {},
 });
 
-const IS_NON_PROD = typeof process !== 'undefined' && process.env && process.env.NODE_ENV !== 'production';
-
 let _debugMod = null;
 function getDebugModule() {
-  if (IS_NON_PROD) {
+  if (process.env.NODE_ENV !== 'production') {
     if (!_debugMod) {
       _debugMod = require('./debug');
     }
@@ -119,7 +117,7 @@ function getDebugModule() {
 
 let _devtoolMod = null;
 function getDevtoolModule() {
-  if (IS_NON_PROD) {
+  if (process.env.NODE_ENV !== 'production') {
     if (!_devtoolMod) {
       _devtoolMod = require('./devtool');
     }

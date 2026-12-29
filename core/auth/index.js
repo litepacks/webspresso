@@ -32,63 +32,41 @@ const {
   dropAuthTokensTable,
   createKnexAuthTokensAdapter,
 } = require('./tokens');
-const {
-  OAuthClient,
-  OAuthError,
-  createOAuthClient,
-  generatePKCE,
-  createSignedState,
-  verifySignedState,
-  DEFAULT_PROVIDERS,
-} = require('./oauth');
-const totp = require('./totp');
-const {
-  base32Encode,
-  base32Decode,
-  generateTotpSecret,
-  generateHotp,
-  verifyHotp,
-  generateTotp,
-  verifyTotp,
-  generateTotpUri,
-  generateTotpQrSvg,
-  generateTotpQrDataUri,
-  generateRecoveryCodes,
-  hashRecoveryCode,
-  verifyRecoveryCode,
-  createTotpSetup,
-} = totp;
-const {
-  createQrMatrix,
-  generateQrSvg,
-  generateQrDataUri,
-} = require('./qrcode');
-const {
-  buildMagicLinkUrl,
-  formatMagicLinkHtml,
-  createMagicLinkVerifyMiddleware,
-  createMagicLinkRequestHandler,
-} = require('./magic-link');
-const {
-  createUserSessionsTable,
-  dropUserSessionsTable,
-  createKnexSessionTracker,
-  createMemorySessionTracker,
-  createKvSessionTracker,
-  createRedisSessionStore,
-  createRedisSessionTracker,
-  RedisSessionStore,
-  MiniRedisClient,
-  InMemoryRedisClient,
-  createMiniRedisClient,
-  getClientIp,
-  parseUserAgent,
-} = require('./sessions');
-const {
-  SessionManager,
-  createListSessionsHandler,
-  createRevokeSessionHandler,
-} = require('./session-manager');
+let _oauth = null;
+function getOAuth() {
+  if (!_oauth) _oauth = require('./oauth');
+  return _oauth;
+}
+
+let _totp = null;
+function getTotp() {
+  if (!_totp) _totp = require('./totp');
+  return _totp;
+}
+
+let _qrcode = null;
+function getQrcode() {
+  if (!_qrcode) _qrcode = require('./qrcode');
+  return _qrcode;
+}
+
+let _magicLink = null;
+function getMagicLink() {
+  if (!_magicLink) _magicLink = require('./magic-link');
+  return _magicLink;
+}
+
+let _sessions = null;
+function getSessions() {
+  if (!_sessions) _sessions = require('./sessions');
+  return _sessions;
+}
+
+let _sessionManager = null;
+function getSessionManager() {
+  if (!_sessionManager) _sessionManager = require('./session-manager');
+  return _sessionManager;
+}
 
 // Pre-built dummy scrypt hash matching DEFAULT_SCRYPT_OPTIONS for constant-time user-not-found verification
 const DUMMY_SCRYPT_HASH = `$scrypt$N=${DEFAULT_SCRYPT_OPTIONS.cost},r=${DEFAULT_SCRYPT_OPTIONS.blockSize},p=${DEFAULT_SCRYPT_OPTIONS.parallelization}$${'00'.repeat(16)}$${'00'.repeat(64)}`;
@@ -213,7 +191,7 @@ function quickAuth(options) {
 
   if (sessionTracking) {
     config.sessionTracking = true;
-    config.sessionTracker = createKnexSessionTracker(db);
+    config.sessionTracker = getSessions().createKnexSessionTracker(db);
   }
 
   return createAuth(config);
@@ -304,83 +282,132 @@ module.exports = {
   createKnexAuthTokensAdapter,
   TOKEN_TYPES,
   
-  // OAuth 2.0 & Social Login
-  OAuthClient,
-  OAuthError,
-  createOAuthClient,
-  generatePKCE,
-  createSignedState,
-  verifySignedState,
-  DEFAULT_PROVIDERS,
-
-  // 2FA / TOTP (RFC 6238, RFC 4226, RFC 4648)
-  totp,
-  base32Encode,
-  base32Decode,
-  generateTotpSecret,
-  generateHotp,
-  verifyHotp,
-  generateTotp,
-  verifyTotp,
-  generateTotpUri,
-  generateTotpQrSvg,
-  generateTotpQrDataUri,
-  generateRecoveryCodes,
-  hashRecoveryCode,
-  verifyRecoveryCode,
-  createTotpSetup,
-  createQrMatrix,
-  generateQrSvg,
-  generateQrDataUri,
-
-  // Magic Link / Passwordless Authentication
-  buildMagicLinkUrl,
-  formatMagicLinkHtml,
-  createMagicLinkVerifyMiddleware,
-  createMagicLinkRequestHandler,
-  magicLink: {
-    buildMagicLinkUrl,
-    formatMagicLinkHtml,
-    createMagicLinkVerifyMiddleware,
-    createMagicLinkRequestHandler,
-  },
-
-  // Active Devices & Session Management
-  SessionManager,
-  createUserSessionsTable,
-  dropUserSessionsTable,
-  createKnexSessionTracker,
-  createMemorySessionTracker,
-  createKvSessionTracker,
-  createRedisSessionStore,
-  createRedisSessionTracker,
-  RedisSessionStore,
-  MiniRedisClient,
-  InMemoryRedisClient,
-  createMiniRedisClient,
-  getClientIp,
-  parseUserAgent,
-  createListSessionsHandler,
-  createRevokeSessionHandler,
-  sessions: {
-    SessionManager,
-    createUserSessionsTable,
-    dropUserSessionsTable,
-    createKnexSessionTracker,
-    createMemorySessionTracker,
-    createKvSessionTracker,
-    createRedisSessionStore,
-    createRedisSessionTracker,
-    RedisSessionStore,
-    MiniRedisClient,
-    InMemoryRedisClient,
-    createMiniRedisClient,
-    getClientIp,
-    parseUserAgent,
-    createListSessionsHandler,
-    createRevokeSessionHandler,
-  },
-
   // Config
   DEFAULT_CONFIG,
 };
+
+function defineLazyExports(target, loader, keys) {
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    Object.defineProperty(target, key, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return loader()[key];
+      },
+    });
+  }
+}
+
+defineLazyExports(module.exports, getOAuth, [
+  'OAuthClient',
+  'OAuthError',
+  'createOAuthClient',
+  'generatePKCE',
+  'createSignedState',
+  'verifySignedState',
+  'DEFAULT_PROVIDERS',
+]);
+
+Object.defineProperty(module.exports, 'totp', {
+  enumerable: true,
+  configurable: true,
+  get() {
+    return getTotp();
+  },
+});
+
+defineLazyExports(module.exports, getTotp, [
+  'base32Encode',
+  'base32Decode',
+  'generateTotpSecret',
+  'generateHotp',
+  'verifyHotp',
+  'generateTotp',
+  'verifyTotp',
+  'generateTotpUri',
+  'generateTotpQrSvg',
+  'generateTotpQrDataUri',
+  'generateRecoveryCodes',
+  'hashRecoveryCode',
+  'verifyRecoveryCode',
+  'createTotpSetup',
+]);
+
+defineLazyExports(module.exports, getQrcode, [
+  'createQrMatrix',
+  'generateQrSvg',
+  'generateQrDataUri',
+]);
+
+const MAGIC_LINK_KEYS = [
+  'buildMagicLinkUrl',
+  'formatMagicLinkHtml',
+  'createMagicLinkVerifyMiddleware',
+  'createMagicLinkRequestHandler',
+];
+defineLazyExports(module.exports, getMagicLink, MAGIC_LINK_KEYS);
+Object.defineProperty(module.exports, 'magicLink', {
+  enumerable: true,
+  configurable: true,
+  get() {
+    const m = getMagicLink();
+    return {
+      buildMagicLinkUrl: m.buildMagicLinkUrl,
+      formatMagicLinkHtml: m.formatMagicLinkHtml,
+      createMagicLinkVerifyMiddleware: m.createMagicLinkVerifyMiddleware,
+      createMagicLinkRequestHandler: m.createMagicLinkRequestHandler,
+    };
+  },
+});
+
+const SESSION_KEYS = [
+  'createUserSessionsTable',
+  'dropUserSessionsTable',
+  'createKnexSessionTracker',
+  'createMemorySessionTracker',
+  'createKvSessionTracker',
+  'createRedisSessionStore',
+  'createRedisSessionTracker',
+  'RedisSessionStore',
+  'MiniRedisClient',
+  'InMemoryRedisClient',
+  'createMiniRedisClient',
+  'getClientIp',
+  'parseUserAgent',
+];
+defineLazyExports(module.exports, getSessions, SESSION_KEYS);
+
+const SESSION_MANAGER_KEYS = [
+  'SessionManager',
+  'createListSessionsHandler',
+  'createRevokeSessionHandler',
+];
+defineLazyExports(module.exports, getSessionManager, SESSION_MANAGER_KEYS);
+
+Object.defineProperty(module.exports, 'sessions', {
+  enumerable: true,
+  configurable: true,
+  get() {
+    const s = getSessions();
+    const sm = getSessionManager();
+    return {
+      SessionManager: sm.SessionManager,
+      createUserSessionsTable: s.createUserSessionsTable,
+      dropUserSessionsTable: s.dropUserSessionsTable,
+      createKnexSessionTracker: s.createKnexSessionTracker,
+      createMemorySessionTracker: s.createMemorySessionTracker,
+      createKvSessionTracker: s.createKvSessionTracker,
+      createRedisSessionStore: s.createRedisSessionStore,
+      createRedisSessionTracker: s.createRedisSessionTracker,
+      RedisSessionStore: s.RedisSessionStore,
+      MiniRedisClient: s.MiniRedisClient,
+      InMemoryRedisClient: s.InMemoryRedisClient,
+      createMiniRedisClient: s.createMiniRedisClient,
+      getClientIp: s.getClientIp,
+      parseUserAgent: s.parseUserAgent,
+      createListSessionsHandler: sm.createListSessionsHandler,
+      createRevokeSessionHandler: sm.createRevokeSessionHandler,
+    };
+  },
+});
