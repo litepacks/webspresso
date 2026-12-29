@@ -136,13 +136,49 @@ function fastETag(body, encoding) {
  * @param {Object} options - Nunjucks options
  * @returns {nunjucks.Environment}
  */
+const MAX_FILTER_INTL_CACHE = 200;
+const filterRtfCache = new Map();
+const filterCurrencyFmtCache = new Map();
+
+function getCachedFilterRtf(loc) {
+  if (typeof Intl === 'undefined' || !Intl.RelativeTimeFormat) return null;
+  const key = String(loc || 'en');
+  let fmt = filterRtfCache.get(key);
+  if (fmt === undefined) {
+    fmt = new Intl.RelativeTimeFormat(key, { numeric: 'auto' });
+    if (filterRtfCache.size >= MAX_FILTER_INTL_CACHE) {
+      const oldest = filterRtfCache.keys().next().value;
+      if (oldest !== undefined) filterRtfCache.delete(oldest);
+    }
+    filterRtfCache.set(key, fmt);
+  }
+  return fmt;
+}
+
+function getCachedFilterCurrencyFmt(loc, curr) {
+  if (typeof Intl === 'undefined' || !Intl.NumberFormat) return null;
+  const key = `${loc || 'en-US'}::${curr || 'USD'}`;
+  let fmt = filterCurrencyFmtCache.get(key);
+  if (fmt === undefined) {
+    fmt = new Intl.NumberFormat(loc || 'en-US', { style: 'currency', currency: curr || 'USD' });
+    if (filterCurrencyFmtCache.size >= MAX_FILTER_INTL_CACHE) {
+      const oldest = filterCurrencyFmtCache.keys().next().value;
+      if (oldest !== undefined) filterCurrencyFmtCache.delete(oldest);
+    }
+    filterCurrencyFmtCache.set(key, fmt);
+  }
+  return fmt;
+}
+
 const normalizedTemplateNameCache = new Map();
 function normalizeTemplateName(name) {
   if (typeof name !== 'string') return name;
   const cached = normalizedTemplateNameCache.get(name);
   if (cached !== undefined) {
-    normalizedTemplateNameCache.delete(name);
-    normalizedTemplateNameCache.set(name, cached);
+    if (normalizedTemplateNameCache.size >= 256) {
+      normalizedTemplateNameCache.delete(name);
+      normalizedTemplateNameCache.set(name, cached);
+    }
     return cached;
   }
   let normalized = name;
@@ -166,8 +202,10 @@ function canonicalTemplateKey(name) {
   if (typeof name !== 'string') return String(name);
   const cached = canonicalKeyCache.get(name);
   if (cached !== undefined) {
-    canonicalKeyCache.delete(name);
-    canonicalKeyCache.set(name, cached);
+    if (canonicalKeyCache.size >= 256) {
+      canonicalKeyCache.delete(name);
+      canonicalKeyCache.set(name, cached);
+    }
     return cached;
   }
   const norm = normalizeTemplateName(name);
@@ -1889,7 +1927,7 @@ function createApp(options = {}) {
     }
     if (format === 'relative') {
       const diffSec = Math.round((d.getTime() - Date.now()) / 1000);
-      const rtf = typeof Intl !== 'undefined' && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat('en', { numeric: 'auto' }) : null;
+      const rtf = getCachedFilterRtf('en');
       if (!rtf) return d.toLocaleDateString();
       const abs = Math.abs(diffSec);
       if (abs < 60) return rtf.format(diffSec, 'second');
@@ -1905,8 +1943,8 @@ function createApp(options = {}) {
     const d = new Date(date);
     if (Number.isNaN(d.getTime())) return '';
     const diffSec = Math.round((d.getTime() - Date.now()) / 1000);
-    if (typeof Intl === 'undefined' || !Intl.RelativeTimeFormat) return d.toLocaleDateString();
-    const rtf = new Intl.RelativeTimeFormat(loc, { numeric: 'auto' });
+    const rtf = getCachedFilterRtf(loc);
+    if (!rtf) return d.toLocaleDateString();
     const abs = Math.abs(diffSec);
     if (abs < 60) return rtf.format(diffSec, 'second');
     if (abs < 3600) return rtf.format(Math.round(diffSec / 60), 'minute');
@@ -1917,8 +1955,9 @@ function createApp(options = {}) {
   nunjucksEnv.addFilter('currency', (amount, curr = 'USD', loc = 'en-US') => {
     const num = Number(amount);
     if (!Number.isFinite(num)) return '';
-    if (typeof Intl !== 'undefined' && Intl.NumberFormat) {
-      return new Intl.NumberFormat(loc, { style: 'currency', currency: curr }).format(num);
+    const nf = getCachedFilterCurrencyFmt(loc, curr);
+    if (nf) {
+      return nf.format(num);
     }
     return `${num.toFixed(2)} ${curr}`;
   });

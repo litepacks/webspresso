@@ -203,9 +203,9 @@ const EMPTY_ARRAY = Object.freeze([]);
 /**
  * Zero-allocation bounded Map LRU helpers
  */
-function lruGet(map, key) {
+function lruGet(map, key, maxSize = 256) {
   const val = map.get(key);
-  if (val !== undefined) {
+  if (val !== undefined && map.size >= (maxSize >> 1)) {
     map.delete(key);
     map.set(key, val);
   }

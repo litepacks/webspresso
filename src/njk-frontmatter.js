@@ -20,9 +20,9 @@ const FRONTMATTER_BLOCK = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/;
 /**
  * Zero-allocation bounded Map LRU helpers
  */
-function lruGet(map, key) {
+function lruGet(map, key, maxSize = 256) {
   const val = map.get(key);
-  if (val !== undefined) {
+  if (val !== undefined && map.size >= (maxSize >> 1)) {
     map.delete(key);
     map.set(key, val);
   }
@@ -180,8 +180,10 @@ function loadNjkRouteTemplate(absPath, isDev) {
   const stat = fs.statSync(absPath);
   const prev = devRouteCache.get(absPath);
   if (prev && prev.mtimeMs >= stat.mtimeMs) {
-    devRouteCache.delete(absPath);
-    devRouteCache.set(absPath, prev);
+    if (devRouteCache.size >= (MAX_ROUTE_CACHE >> 1)) {
+      devRouteCache.delete(absPath);
+      devRouteCache.set(absPath, prev);
+    }
     return prev.cached;
   }
   const fresh = readAndParse(absPath, true);
