@@ -1902,7 +1902,10 @@ function mountPages(app, options) {
         if (db && !req.db) req.db = db;
         if (!req.service) req.service = ctx.service;
 
-        const hasAnyHooks = Boolean(globalHooks || routeHooks);
+        const hasAnyHooks = Boolean(
+          (globalHooks && Object.keys(globalHooks).length > 0) ||
+          (routeHooks && Object.keys(routeHooks).length > 0)
+        );
         let hookPromise;
         if (hasAnyHooks) {
           hookPromise = runHooks(globalHooks, routeHooks, 'onRequest', ctx);
@@ -1913,8 +1916,14 @@ function mountPages(app, options) {
           if (hookPromise) await hookPromise;
         }
         
-        // Run cascading folder middlewares (_middleware.js)
-        const cascadingMw = loadCascadingMiddlewares(absolutePagesDir, route.file, middlewares, isDev);
+        // Run cascading folder middlewares (_middleware.js) — cached per route in production
+        const cascadingMw = !isDev && route._cachedCascadingMw !== undefined
+          ? route._cachedCascadingMw
+          : (() => {
+              const resMw = loadCascadingMiddlewares(absolutePagesDir, route.file, middlewares, isDev);
+              if (!isDev) route._cachedCascadingMw = resMw;
+              return resMw;
+            })();
         if (cascadingMw.length) {
           await runMiddlewareChain(cascadingMw, req, res);
           if (res.headersSent) return;
@@ -1943,8 +1952,14 @@ function mountPages(app, options) {
           if (hookPromise) await hookPromise;
         }
         
-        // Find cascading layouts (_layout.njk)
-        const cascadingLayouts = findCascadingLayouts(absolutePagesDir, route.file, isDev);
+        // Find cascading layouts (_layout.njk) — cached per route in production
+        const cascadingLayouts = !isDev && route._cachedCascadingLayouts !== undefined
+          ? route._cachedCascadingLayouts
+          : (() => {
+              const resLayouts = findCascadingLayouts(absolutePagesDir, route.file, isDev);
+              if (!isDev) route._cachedCascadingLayouts = resLayouts;
+              return resLayouts;
+            })();
 
         // Run cascading _layout.js load() functions in top-down order (outermost first)
         if (cascadingLayouts.length > 0) {

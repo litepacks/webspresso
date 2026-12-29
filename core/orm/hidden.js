@@ -235,30 +235,38 @@ function applyWithPlan(plan, model, value, seen) {
       return value;
     }
 
-    // Ultra-fast flat path: parent has no own hidden columns, single leaf hidden relation (e.g. Post[] -> author: User)
-    if (!plan.descriptor && hiddenRels.length === 1) {
-      const rel = hiddenRels[0];
-      const relPlan = rel.plan;
-      const relSubRels = relPlan.hiddenRelations !== null ? relPlan.hiddenRelations : getHiddenRelations(relPlan, rel.model);
-      if (relSubRels.length === 0 && relPlan.descriptor) {
-        const relName = rel.name;
-        const relDesc = relPlan.descriptor;
-        for (let i = 0; i < len; i++) {
-          const item = value[i];
-          if (!item || typeof item !== 'object') continue;
-          const related = item[relName];
+    // Ultra-fast flat path: check only relations actually present on rows without WeakSet/recursion when leaf
+    const rLen = hiddenRels.length;
+    if (!plan.descriptor && rLen > 0) {
+      let allPresentAreLeaves = true;
+      for (let i = 0; i < len && allPresentAreLeaves; i++) {
+        const item = value[i];
+        if (!item || typeof item !== 'object') continue;
+        for (let r = 0; r < rLen; r++) {
+          const rel = hiddenRels[r];
+          const related = item[rel.name];
           if (!related || typeof related !== 'object') continue;
-          if (Array.isArray(related)) {
-            for (let j = 0; j < related.length; j++) {
-              const child = related[j];
-              if (child && typeof child === 'object' && !Object.prototype.hasOwnProperty.call(child, 'toJSON')) {
-                Object.defineProperty(child, 'toJSON', relDesc);
+          const relPlan = rel.plan;
+          const relSubRels = relPlan.hiddenRelations !== null ? relPlan.hiddenRelations : getHiddenRelations(relPlan, rel.model);
+          if (relSubRels.length > 0) {
+            allPresentAreLeaves = false;
+            break;
+          }
+          if (relPlan.descriptor) {
+            if (Array.isArray(related)) {
+              for (let j = 0; j < related.length; j++) {
+                const child = related[j];
+                if (child && typeof child === 'object' && !Object.prototype.hasOwnProperty.call(child, 'toJSON')) {
+                  Object.defineProperty(child, 'toJSON', relPlan.descriptor);
+                }
               }
+            } else if (!Object.prototype.hasOwnProperty.call(related, 'toJSON')) {
+              Object.defineProperty(related, 'toJSON', relPlan.descriptor);
             }
-          } else if (!Object.prototype.hasOwnProperty.call(related, 'toJSON')) {
-            Object.defineProperty(related, 'toJSON', relDesc);
           }
         }
+      }
+      if (allPresentAreLeaves) {
         try { value[HIDDEN_APPLIED_PLAN] = plan; } catch {}
         return value;
       }
