@@ -108,12 +108,32 @@ class TaggedLruCache {
     const tags = this.keyToTags.get(key);
     if (!tags) return;
 
-    for (const tag of tags) {
-      const set = this.tagToKeys.get(tag);
+    if (typeof tags === 'string') {
+      const set = this.tagToKeys.get(tags);
       if (set) {
         set.delete(key);
         if (set.size === 0) {
-          this.tagToKeys.delete(tag);
+          this.tagToKeys.delete(tags);
+        }
+      }
+    } else if (Array.isArray(tags)) {
+      for (let i = 0; i < tags.length; i++) {
+        const set = this.tagToKeys.get(tags[i]);
+        if (set) {
+          set.delete(key);
+          if (set.size === 0) {
+            this.tagToKeys.delete(tags[i]);
+          }
+        }
+      }
+    } else {
+      for (const tag of tags) {
+        const set = this.tagToKeys.get(tag);
+        if (set) {
+          set.delete(key);
+          if (set.size === 0) {
+            this.tagToKeys.delete(tag);
+          }
         }
       }
     }
@@ -122,23 +142,38 @@ class TaggedLruCache {
   }
 
   /**
-   * Associate tags with a key
+   * Associate tags with a key (stores compact string or string[] instead of per-key Set)
    * @private
    */
   _addKeyToTags(key, tags) {
     if (!tags || tags.length === 0) return;
 
-    const tagSet = new Set(tags);
-    this.keyToTags.set(key, tagSet);
-
-    for (const tag of tagSet) {
+    if (tags.length === 1) {
+      const tag = tags[0];
+      this.keyToTags.set(key, tag);
       let keySet = this.tagToKeys.get(tag);
       if (!keySet) {
         keySet = new Set();
         this.tagToKeys.set(tag, keySet);
       }
       keySet.add(key);
+      return;
     }
+
+    const dedup = [];
+    for (let i = 0; i < tags.length; i++) {
+      const tag = tags[i];
+      if (dedup.indexOf(tag) === -1) {
+        dedup.push(tag);
+        let keySet = this.tagToKeys.get(tag);
+        if (!keySet) {
+          keySet = new Set();
+          this.tagToKeys.set(tag, keySet);
+        }
+        keySet.add(key);
+      }
+    }
+    this.keyToTags.set(key, dedup.length === 1 ? dedup[0] : dedup);
   }
 
   /**

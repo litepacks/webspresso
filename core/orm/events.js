@@ -51,7 +51,26 @@ class ModelEventsClass {
     this.listeners = new Map();
     /** @type {Map<string, readonly Function[]>} */
     this._resolvedCache = new Map();
+    /** @type {Set<string>} Active hook suffixes for O(1) hasListeners() fast-path */
+    this._activeHooks = new Set();
+    this._hasGlobalHookWildcard = false;
     this.maxListeners = DEFAULT_MAX_LISTENERS;
+  }
+
+  _rebuildHookIndex() {
+    this._activeHooks.clear();
+    this._hasGlobalHookWildcard = false;
+    for (const key of this.listeners.keys()) {
+      const dotIdx = key.indexOf('.');
+      if (dotIdx !== -1) {
+        const suffix = key.slice(dotIdx + 1);
+        if (suffix === '*') {
+          this._hasGlobalHookWildcard = true;
+        } else {
+          this._activeHooks.add(suffix);
+        }
+      }
+    }
   }
 
   /**
@@ -93,6 +112,15 @@ class ModelEventsClass {
     const set = this.listeners.get(event);
     set.add(callback);
     this._resolvedCache.clear();
+    const dotIdx = event.indexOf('.');
+    if (dotIdx !== -1) {
+      const suffix = event.slice(dotIdx + 1);
+      if (suffix === '*') {
+        this._hasGlobalHookWildcard = true;
+      } else {
+        this._activeHooks.add(suffix);
+      }
+    }
 
     // Memory leak detection & warning
     if (this.maxListeners > 0 && set.size > this.maxListeners) {
@@ -155,6 +183,7 @@ class ModelEventsClass {
       const removed = listeners.delete(callback);
       if (listeners.size === 0) {
         this.listeners.delete(event);
+        this._rebuildHookIndex();
       }
       if (removed) {
         this._resolvedCache.clear();
@@ -171,8 +200,11 @@ class ModelEventsClass {
   removeAllListeners(event) {
     if (event) {
       this.listeners.delete(event);
+      this._rebuildHookIndex();
     } else {
       this.listeners.clear();
+      this._activeHooks.clear();
+      this._hasGlobalHookWildcard = false;
     }
     this._resolvedCache.clear();
   }
@@ -239,6 +271,7 @@ class ModelEventsClass {
    */
   hasListeners(model, hook) {
     if (this.listeners.size === 0) return false;
+    if (!this._hasGlobalHookWildcard && !this._activeHooks.has(hook)) return false;
     return this.getMatchingListeners(model, hook).length > 0;
   }
 

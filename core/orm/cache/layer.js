@@ -335,6 +335,7 @@ class OrmCacheLayer {
 
     const existing = this.inFlight.get(fingerprintKey);
     if (existing) {
+      existing.waiters += 1;
       this.metrics.coalesced += 1;
       const sharedResult = await existing.promise;
       return cloneForCache(sharedResult);
@@ -344,6 +345,7 @@ class OrmCacheLayer {
     const entry = {
       tags: Array.isArray(tags) ? tags : [],
       invalidated: false,
+      waiters: 0,
       promise: null,
     };
 
@@ -364,7 +366,8 @@ class OrmCacheLayer {
 
     this.inFlight.set(fingerprintKey, entry);
     const result = await entry.promise;
-    return cloneForCache(result);
+    // Cached copy was already cloned on provider.set(); skip second clone when there are no coalesced waiters
+    return entry.waiters > 0 ? cloneForCache(result) : result;
   }
 
   /**

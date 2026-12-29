@@ -764,7 +764,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       const hasAfterVal = hooks && ModelEvents.hasListeners(model.name, Hooks.AFTER_VALIDATION);
       const hasBeforeSave = hooks && ModelEvents.hasListeners(model.name, Hooks.BEFORE_SAVE);
       const hasBeforeCreate = hooks && ModelEvents.hasListeners(model.name, Hooks.BEFORE_CREATE);
-      const hasAfterCreate = hooks && ModelEvents.hasListeners(model.name, Hooks.AFTER_CREATE);
+      const hasAfterCreate = hooks && hasNonCacheListeners(model.name, Hooks.AFTER_CREATE);
       const hasAfterSave = hooks && ModelEvents.hasListeners(model.name, Hooks.AFTER_SAVE);
       const anyHook = hasBeforeVal || hasAfterVal || hasBeforeSave || hasBeforeCreate || hasAfterCreate || hasAfterSave;
 
@@ -1166,49 +1166,78 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    * @returns {Promise<Object|null>}
    */
   async function update(id, data) {
-    const ctx = createEventContext(model.name, 'update', getHookTrx());
-    // Don't include primary key in working data for validation
-    // to avoid type mismatch issues (URL params come as strings)
-    let workingData = { ...data };
-    delete workingData[model.primaryKey]; // Remove if passed in data
+    const hasBeforeVal = ModelEvents.hasListeners(model.name, Hooks.BEFORE_VALIDATION);
+    const hasAfterVal = ModelEvents.hasListeners(model.name, Hooks.AFTER_VALIDATION);
+    const hasBeforeSave = ModelEvents.hasListeners(model.name, Hooks.BEFORE_SAVE);
+    const hasBeforeUpdate = ModelEvents.hasListeners(model.name, Hooks.BEFORE_UPDATE);
+    const hasAfterUpdate = ModelEvents.hasListeners(model.name, Hooks.AFTER_UPDATE);
+    const hasAfterSave = ModelEvents.hasListeners(model.name, Hooks.AFTER_SAVE);
+    const anyHook = hasBeforeVal || hasAfterVal || hasBeforeSave || hasBeforeUpdate || hasAfterUpdate || hasAfterSave;
+    const ctx = anyHook ? createEventContext(model.name, 'update', getHookTrx()) : null;
 
-    // Emit beforeValidation
-    await ModelEvents.emitAsync(model.name, Hooks.BEFORE_VALIDATION, workingData, ctx);
-    if (ctx.isCancelled) {
-      throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_VALIDATION);
+    // Omit primaryKey without `delete` (avoids V8 dictionary-mode transition)
+    const pk = model.primaryKey;
+    let workingData;
+    if (data && typeof data === 'object' && (hasBeforeVal || pk in data)) {
+      workingData = {};
+      for (const k in data) {
+        if (k !== pk && Object.prototype.hasOwnProperty.call(data, k)) {
+          workingData[k] = data[k];
+        }
+      }
+    } else {
+      workingData = data;
+    }
+
+    if (hasBeforeVal) {
+      await ModelEvents.emitAsync(model.name, Hooks.BEFORE_VALIDATION, workingData, ctx);
+      if (ctx.isCancelled) {
+        throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_VALIDATION);
+      }
     }
 
     // Check RLS update invariants
     checkUpdateRls(workingData, scopeContext, model);
 
-    // Validate with Zod schema (partial for update)
+    // Validate with Zod schema (partial for update) — returns a fresh Zod-owned object
     const validated = getPartialSchema(model).parse(workingData);
 
-    // Emit afterValidation
-    ModelEvents.emit(model.name, Hooks.AFTER_VALIDATION, validated, ctx);
-
-    // Emit beforeSave
-    await ModelEvents.emitAsync(model.name, Hooks.BEFORE_SAVE, validated, ctx);
-    if (ctx.isCancelled) {
-      throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_SAVE);
+    if (hasAfterVal) {
+      ModelEvents.emit(model.name, Hooks.AFTER_VALIDATION, validated, ctx);
     }
 
-    // Emit beforeUpdate
-    await ModelEvents.emitAsync(model.name, Hooks.BEFORE_UPDATE, validated, ctx);
-    if (ctx.isCancelled) {
-      throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_UPDATE);
+    if (hasBeforeSave) {
+      await ModelEvents.emitAsync(model.name, Hooks.BEFORE_SAVE, validated, ctx);
+      if (ctx.isCancelled) {
+        throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_SAVE);
+      }
     }
 
-    // Apply update modifiers (timestamps)
-    let updateData = applyUpdateModifiers(validated, model);
+    if (hasBeforeUpdate) {
+      await ModelEvents.emitAsync(model.name, Hooks.BEFORE_UPDATE, validated, ctx);
+      if (ctx.isCancelled) {
+        throw new HookCancellationError(ctx.cancelReason, model.name, Hooks.BEFORE_UPDATE);
+      }
+    }
 
-    // Remove primary key from update data
-    delete updateData[model.primaryKey];
+    // Apply update modifiers (timestamps) — avoid extra clone & dictionary-mode `delete`
+    const updateData = pk in validated
+      ? (() => {
+          const clean = {};
+          for (const k in validated) {
+            if (k !== pk && Object.prototype.hasOwnProperty.call(validated, k)) {
+              clean[k] = validated[k];
+            }
+          }
+          return applyUpdateModifiers(clean, model);
+        })()
+      : applyUpdateModifiers(validated, model);
 
     // Optimistic locking check
     const versionCol = model._versionCol || 'version';
     const hasExplicitVersion =
       model.optimisticLock &&
+      workingData &&
       workingData[versionCol] !== undefined &&
       workingData[versionCol] !== null;
     const expectedVersion = hasExplicitVersion ? Number(workingData[versionCol]) : null;
@@ -1220,9 +1249,9 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
       }
     }
 
-    // Serialize JSON fields
+    // Serialize JSON fields in-place on the fresh updateData object
     if (hasJson) {
-      updateData = serializeJsonFields(updateData, jsonColumns);
+      serializeJsonFieldsInPlace(updateData, jsonColumns);
     }
 
     // Update the record using cached dialect RETURNING support
@@ -1230,7 +1259,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     const activeKnex = getActiveKnex();
 
     const buildUpdateQuery = () => {
-      let q = baseQuery('update', updateData).where(model.primaryKey, id);
+      let q = baseQuery('update', updateData).where(pk, id);
       if (hasExplicitVersion) {
         q = q.where(versionCol, expectedVersion);
       }
@@ -1253,12 +1282,23 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
         return null;
       }
       const firstRow = updateResult[0];
-      const hasFullRow = firstRow &&
-        typeof firstRow === 'object' &&
-        (model.columns ? Object.keys(firstRow).length >= Math.min(model.columns.size, 2) : Object.keys(firstRow).length > 1);
+      let hasFullRow = false;
+      if (firstRow && typeof firstRow === 'object') {
+        const minKeys = model.columns ? Math.min(model.columns.size, 2) : 2;
+        let seenKeys = 0;
+        for (const k in firstRow) {
+          if (Object.prototype.hasOwnProperty.call(firstRow, k)) {
+            seenKeys++;
+            if (seenKeys >= minKeys) {
+              hasFullRow = true;
+              break;
+            }
+          }
+        }
+      }
 
       if (hasFullRow) {
-        record = { ...firstRow };
+        record = firstRow;
         if (hasJson) {
           deserializeJsonFields(record, jsonColumns);
         }
@@ -1979,8 +2019,14 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
     }
   }
 
-  // Records returned to callers serialize without the model's hidden columns (see ./hidden)
-  const withHidden = (fn) => async (...args) => applyHiddenSerialization(model, await fn(...args));
+  // Records returned to callers serialize without the model's hidden columns (see ./hidden).
+  // Fast-path: when model._hiddenPlan confirms zero hidden columns in graph, skip async wrapper & microtask.
+  const withHidden = (fn) => function hiddenAwareWrapper() {
+    if (model._hiddenPlan && model._hiddenPlan.hasHiddenInGraph === false) {
+      return fn.apply(this, arguments);
+    }
+    return fn.apply(this, arguments).then((res) => applyHiddenSerialization(model, res));
+  };
 
   return {
     findById: withHidden(findById),

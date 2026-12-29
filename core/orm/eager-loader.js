@@ -299,7 +299,10 @@ async function queryInChunks(knex, table, column, values, scopeContext, model, c
   const chunkResults = await Promise.all(chunkPromises);
   const results = [];
   for (let i = 0; i < chunkResults.length; i++) {
-    results.push(...chunkResults[i]);
+    const chunk = chunkResults[i];
+    for (let j = 0; j < chunk.length; j++) {
+      results.push(chunk[j]);
+    }
   }
   return results;
 }

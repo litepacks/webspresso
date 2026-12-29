@@ -33,8 +33,8 @@ function approximateByteSize(value, depth = 0, seen = null) {
   }
 
   if (type === 'string') {
-    // UTF-8 byte length (fast Buffer approximation)
-    return Buffer.byteLength(value, 'utf8') + 8;
+    // Pure-JS UTF-16 V8 string size approximation (avoids C++ Buffer.byteLength per string)
+    return value.length * 2 + 8;
   }
 
   if (type === 'bigint') {
@@ -68,13 +68,15 @@ function approximateByteSize(value, depth = 0, seen = null) {
   }
 
   if (type === 'object') {
-    if (!seen) {
-      seen = new Set();
+    if (depth > 0) {
+      if (!seen) {
+        seen = new Set();
+      }
+      if (seen.has(value)) {
+        return 0; // Prevent infinite recursion on circular references
+      }
+      seen.add(value);
     }
-    if (seen.has(value)) {
-      return 0; // Prevent infinite recursion on circular references
-    }
-    seen.add(value);
 
     let bytes = 32; // V8 object header baseline
 
@@ -110,7 +112,7 @@ function approximateByteSize(value, depth = 0, seen = null) {
     const keys = Object.keys(value);
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
-      bytes += Buffer.byteLength(k, 'utf8') + 8 + approximateByteSize(value[k], depth + 1, seen);
+      bytes += k.length * 2 + 8 + approximateByteSize(value[k], depth + 1, seen);
     }
     return bytes;
   }

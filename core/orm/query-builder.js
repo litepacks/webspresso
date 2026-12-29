@@ -945,61 +945,98 @@ class QueryBuilder {
       }
     }
 
-    // Apply wheres grouped inside parentheses so OR predicates cannot bypass global scopes (tenant, soft-delete, RLS)
+    // Apply wheres: pure-AND queries chain directly onto qb without allocating a nested Knex child builder.
+    // Whenever any OR or raw predicate exists, group inside parentheses so OR cannot bypass global scopes.
     if (this.state.wheres.length > 0) {
       const wheres = this.state.wheres;
-      qb = qb.where(function applyGroupedWheres() {
-        let grouped = this;
+      let needsGrouping = false;
+      for (let i = 0; i < wheres.length; i++) {
+        if (wheres[i].raw || (i > 0 && wheres[i].boolean === 'or')) {
+          needsGrouping = true;
+          break;
+        }
+      }
+
+      if (!needsGrouping) {
         for (let i = 0; i < wheres.length; i++) {
           const where = wheres[i];
-          const isOr = i > 0 && where.boolean === 'or';
-
-          // Handle raw where clauses
-          if (where.raw) {
-            grouped = isOr
-              ? grouped.orWhereRaw(where.sql, where.bindings)
-              : grouped.whereRaw(where.sql, where.bindings);
-            continue;
-          }
-
-          const method = isOr ? 'orWhere' : 'where';
-
           switch (where.operator) {
             case 'in':
-              grouped = isOr
-                ? grouped.orWhereIn(where.column, where.value)
-                : grouped.whereIn(where.column, where.value);
+              qb = qb.whereIn(where.column, where.value);
               break;
             case 'not in':
-              grouped = isOr
-                ? grouped.orWhereNotIn(where.column, where.value)
-                : grouped.whereNotIn(where.column, where.value);
+              qb = qb.whereNotIn(where.column, where.value);
               break;
             case 'between':
-              grouped = isOr
-                ? grouped.orWhereBetween(where.column, where.value)
-                : grouped.whereBetween(where.column, where.value);
+              qb = qb.whereBetween(where.column, where.value);
               break;
             case 'not between':
-              grouped = isOr
-                ? grouped.orWhereNotBetween(where.column, where.value)
-                : grouped.whereNotBetween(where.column, where.value);
+              qb = qb.whereNotBetween(where.column, where.value);
               break;
             case 'is null':
-              grouped = isOr
-                ? grouped.orWhereNull(where.column)
-                : grouped.whereNull(where.column);
+              qb = qb.whereNull(where.column);
               break;
             case 'is not null':
-              grouped = isOr
-                ? grouped.orWhereNotNull(where.column)
-                : grouped.whereNotNull(where.column);
+              qb = qb.whereNotNull(where.column);
               break;
             default:
-              grouped = grouped[method](where.column, where.operator, where.value);
+              qb = qb.where(where.column, where.operator, where.value);
           }
         }
-      });
+      } else {
+        qb = qb.where(function applyGroupedWheres() {
+          let grouped = this;
+          for (let i = 0; i < wheres.length; i++) {
+            const where = wheres[i];
+            const isOr = i > 0 && where.boolean === 'or';
+
+            // Handle raw where clauses
+            if (where.raw) {
+              grouped = isOr
+                ? grouped.orWhereRaw(where.sql, where.bindings)
+                : grouped.whereRaw(where.sql, where.bindings);
+              continue;
+            }
+
+            const method = isOr ? 'orWhere' : 'where';
+
+            switch (where.operator) {
+              case 'in':
+                grouped = isOr
+                  ? grouped.orWhereIn(where.column, where.value)
+                  : grouped.whereIn(where.column, where.value);
+                break;
+              case 'not in':
+                grouped = isOr
+                  ? grouped.orWhereNotIn(where.column, where.value)
+                  : grouped.whereNotIn(where.column, where.value);
+                break;
+              case 'between':
+                grouped = isOr
+                  ? grouped.orWhereBetween(where.column, where.value)
+                  : grouped.whereBetween(where.column, where.value);
+                break;
+              case 'not between':
+                grouped = isOr
+                  ? grouped.orWhereNotBetween(where.column, where.value)
+                  : grouped.whereNotBetween(where.column, where.value);
+                break;
+              case 'is null':
+                grouped = isOr
+                  ? grouped.orWhereNull(where.column)
+                  : grouped.whereNull(where.column);
+                break;
+              case 'is not null':
+                grouped = isOr
+                  ? grouped.orWhereNotNull(where.column)
+                  : grouped.whereNotNull(where.column);
+                break;
+              default:
+                grouped = grouped[method](where.column, where.operator, where.value);
+            }
+          }
+        });
+      }
     }
 
     // Apply group by
