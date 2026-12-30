@@ -12,7 +12,7 @@ const {
   ForbiddenError,
 } = require('../errors');
 const { scheduleCoarseTimeout, cancelCoarseTimeout } = require('../utils/timeout');
-const { validateServiceInput } = require('./validator');
+const { validateServiceInput, sanitizeInput } = require('./validator');
 const { parseTtlMs } = require('./memoize');
 const {
   ambientTransactionStorage,
@@ -302,9 +302,11 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
   const logger = executionContext.logger || registry.logger || null;
 
   const timeoutConfig = options.timeout ?? serviceDef.timeout ?? executionContext?.timeouts?.service ?? registry?.timeouts?.service ?? registry?.timeout;
-  const timeoutMs = (timeoutConfig !== undefined && timeoutConfig !== null && timeoutConfig !== false)
-    ? parseTtlMs(timeoutConfig)
-    : null;
+  const timeoutMs = typeof timeoutConfig === 'number'
+    ? (timeoutConfig > 0 ? timeoutConfig : null)
+    : ((timeoutConfig !== undefined && timeoutConfig !== null && timeoutConfig !== false)
+      ? parseTtlMs(timeoutConfig)
+      : null);
 
   // Resolve circuit breaker configuration
   let breaker = null;
@@ -644,7 +646,9 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
   };
 
   try {
-    const maybeValidated = validateServiceInput(serviceDef.schema, input, name, serviceDef.validationOptions || options?.validation);
+    const maybeValidated = !serviceDef.schema
+      ? sanitizeInput(input)
+      : validateServiceInput(serviceDef.schema, input, name, serviceDef.validationOptions || options?.validation);
     validatedInput = (maybeValidated && typeof maybeValidated.then === 'function')
       ? await maybeValidated
       : maybeValidated;
