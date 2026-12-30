@@ -112,25 +112,81 @@ function createMetricsManager(options = {}, context = {}) {
   }
 
   const metricsJsonPath = `${config.path}.json`;
+  const METRICS_STATE = Symbol('wsMetricsState');
+
+  function onMetricsClose() {
+    const state = this[METRICS_STATE];
+    if (state && !state.decremented) {
+      state.decremented = true;
+      activeRequests.dec();
+    }
+  }
+
+  function onMetricsFinish() {
+    if (typeof this.removeListener === 'function') {
+      this.removeListener('close', onMetricsClose);
+    }
+    const state = this[METRICS_STATE];
+    if (!state) return;
+    try {
+      const req = state.req;
+      const durationSec = (performance.now() - state.startMs) * 0.001;
+      const method = req.method || 'GET';
+      const status = String(this.statusCode || 200);
+
+      // Extract normalized route path; collapse all unmatched routes (including 2xx) to prevent cardinality DoS
+      let route;
+      if (req.route && req.route.path) {
+        route = req.baseUrl ? `${req.baseUrl}${req.route.path}` : String(req.route.path);
+      } else {
+        route = '__unmatched__';
+      }
+
+      const durKey = `6:method=${method.length}:${method};5:route=${route.length}:${route}`;
+      const reqKey = `${durKey};6:status=${status.length}:${status}`;
+      requestsTotal.incPrekeyed(reqKey, () => ({ method, route, status }), 1);
+      requestDuration.observePrekeyed(durKey, () => ({ method, route }), durationSec);
+    } finally {
+      if (!state.decremented) {
+        state.decremented = true;
+        activeRequests.dec();
+      }
+    }
+  }
 
   /**
    * Request instrumenter middleware
    */
   function requestMiddleware(req, res, next) {
     // 1. Distributed Tracing Propagation (share extracted context with CloudLogger)
-    const traceCtx = req._wsTraceCtx || (req._wsTraceCtx = extractTraceContext(req));
+    const hdrs = req.headers;
+    let traceCtx = req._wsTraceCtx;
+    if (!traceCtx && hdrs && (
+      hdrs['traceparent'] ||
+      hdrs['x-cloud-trace-context'] ||
+      hdrs['x-amzn-trace-id'] ||
+      hdrs['x-trace-id'] ||
+      hdrs['x-request-id']
+    )) {
+      traceCtx = req._wsTraceCtx = extractTraceContext(req);
+    }
+
     // Reuse req.id when it is already a v4 UUID (36 chars) from server middleware to avoid an
     // extra crypto.randomUUID() call on every request.
-    let traceId = traceCtx.traceId;
+    let traceId = traceCtx ? traceCtx.traceId : null;
+    let fastGeneratedTrace = false;
     if (!traceId) {
       const rid = req.id;
       if (typeof rid === 'string' && rid.length === 36 && rid.charCodeAt(8) === 45 && rid.charCodeAt(13) === 45) {
         traceId = rid.replace(/-/g, '').toLowerCase();
+        fastGeneratedTrace = true;
       } else {
         traceId = randomHex32();
+        fastGeneratedTrace = true;
       }
     }
-    const spanId = traceCtx.spanId || fastSpanId16();
+    const fastGeneratedSpan = !(traceCtx && traceCtx.spanId);
+    const spanId = fastGeneratedSpan ? fastSpanId16() : traceCtx.spanId;
 
     req.traceId = traceId;
     req.spanId = spanId;
@@ -141,8 +197,12 @@ function createMetricsManager(options = {}, context = {}) {
         res.setHeader('x-trace-id', traceId);
       }
       if (!res.getHeader('traceparent')) {
-        const sampled = traceCtx.platform !== 'generic' ? Boolean(traceCtx.sampled) : true;
-        res.setHeader('traceparent', formatW3cTraceparent({ traceId, spanId, sampled }));
+        if (fastGeneratedTrace && fastGeneratedSpan) {
+          res.setHeader('traceparent', `00-${traceId}-${spanId}-01`);
+        } else {
+          const sampled = (traceCtx && traceCtx.platform !== 'generic') ? Boolean(traceCtx.sampled) : true;
+          res.setHeader('traceparent', formatW3cTraceparent({ traceId, spanId, sampled }));
+        }
       }
     }
 
@@ -155,42 +215,9 @@ function createMetricsManager(options = {}, context = {}) {
     }
 
     activeRequests.inc();
-    const startMs = performance.now();
-    let decremented = false;
-    const decActive = () => {
-      if (!decremented) {
-        decremented = true;
-        activeRequests.dec();
-      }
-    };
-
-    res.once('finish', () => {
-      if (typeof res.removeListener === 'function') {
-        res.removeListener('close', decActive);
-      }
-      try {
-        const durationSec = (performance.now() - startMs) * 0.001;
-        const method = req.method || 'GET';
-        const status = String(res.statusCode || 200);
-
-        // Extract normalized route path; collapse all unmatched routes (including 2xx) to prevent cardinality DoS
-        let route;
-        if (req.route && req.route.path) {
-          route = req.baseUrl ? `${req.baseUrl}${req.route.path}` : String(req.route.path);
-        } else {
-          route = '__unmatched__';
-        }
-
-        const durKey = `6:method=${method.length}:${method};5:route=${route.length}:${route}`;
-        const reqKey = `${durKey};6:status=${status.length}:${status}`;
-        requestsTotal.incPrekeyed(reqKey, () => ({ method, route, status }), 1);
-        requestDuration.observePrekeyed(durKey, () => ({ method, route }), durationSec);
-      } finally {
-        decActive();
-      }
-    });
-
-    res.once('close', decActive);
+    res[METRICS_STATE] = { req, startMs: performance.now(), decremented: false };
+    res.once('finish', onMetricsFinish);
+    res.once('close', onMetricsClose);
 
     next();
   }
