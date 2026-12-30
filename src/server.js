@@ -1990,10 +1990,55 @@ function createApp(options = {}) {
   
   // Static files (if publicDir provided)
   if (publicDir) {
-    app.use(express.static(publicDir, {
+    const staticMiddleware = express.static(publicDir, {
       maxAge: isDev ? 0 : '1d',
       etag: true
-    }));
+    });
+    if (isDev) {
+      app.use(staticMiddleware);
+    } else {
+      // Production fast-path: index top-level entries of publicDir once so API/SSR routes
+      // skip express.static's async fs.stat() libuv syscall completely when the first
+      // path segment does not exist in publicDir. Sub-paths under existing top-level
+      // directories (e.g. /uploads/*, /css/*) still delegate directly to express.static.
+      let topLevelEntries = null;
+      let hasIndexHtml = false;
+      try {
+        const resolvedPublic = path.resolve(publicDir);
+        if (fs.existsSync(resolvedPublic)) {
+          const entries = fs.readdirSync(resolvedPublic);
+          topLevelEntries = new Set(entries);
+          hasIndexHtml = topLevelEntries.has('index.html');
+        } else {
+          topLevelEntries = new Set();
+        }
+      } catch {
+        topLevelEntries = null;
+      }
+
+      if (topLevelEntries) {
+        app.use(function serveStatic(req, res, next) {
+          const method = req.method;
+          if (method !== 'GET' && method !== 'HEAD') {
+            return next();
+          }
+          const rawUrl = req.url || '/';
+          const qIdx = rawUrl.indexOf('?');
+          const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+          if (pathname === '/' || pathname === '') {
+            return hasIndexHtml ? staticMiddleware(req, res, next) : next();
+          }
+          const slashIdx = pathname.indexOf('/', 1);
+          const firstSeg = slashIdx === -1 ? pathname.slice(1) : pathname.slice(1, slashIdx);
+          if (topLevelEntries.has(firstSeg) || firstSeg.includes('%')) {
+            return staticMiddleware(req, res, next);
+          }
+          return next();
+        });
+      } else {
+        app.use(staticMiddleware);
+      }
+    }
   }
 
   mountClientRuntime(app, clientRuntime);
