@@ -1204,8 +1204,13 @@ function createTranslator(translations = {}, options = EMPTY_OBJECT) {
   };
 
   t.has = function hasKey(key) {
-    if (resolveTranslationValue(translations, key) !== undefined) return true;
-    if (fallbackTranslations && resolveTranslationValue(fallbackTranslations, key) !== undefined) return true;
+    if (typeof key !== 'string' || FORBIDDEN_I18N_KEYS.has(key)) return false;
+    if (translations && hasOwn.call(translations, key) && translations[key] !== undefined) return true;
+    if (key.includes('.') && resolveTranslationValue(translations, key) !== undefined) return true;
+    if (fallbackTranslations && fallbackTranslations !== translations) {
+      if (hasOwn.call(fallbackTranslations, key) && fallbackTranslations[key] !== undefined) return true;
+      if (key.includes('.') && resolveTranslationValue(fallbackTranslations, key) !== undefined) return true;
+    }
     return false;
   };
   t.exists = t.has;

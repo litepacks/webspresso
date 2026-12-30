@@ -299,7 +299,14 @@ class OrmCacheLayer {
     };
 
     walk(model, tree);
-    const result = { models: out, unresolved };
+    let hasRls = false;
+    for (let i = 0; i < out.length; i++) {
+      if (out[i] && out[i].rls) {
+        hasRls = true;
+        break;
+      }
+    }
+    const result = { models: out, unresolved, hasRls };
     if (inspectKey) {
       if (this._includeInspectCache.size >= 512) {
         const firstKey = this._includeInspectCache.keys().next().value;
@@ -331,11 +338,8 @@ class OrmCacheLayer {
     if (model && model.rls) return true;
     if (isTransactionKnex(knex)) return true;
     if (includes && (!Array.isArray(includes) || includes.length > 0)) {
-      const { models: related, unresolved } = this._inspectIncludes(model, includes);
-      if (unresolved) {
-        return true;
-      }
-      if (related.some((m) => Boolean(m.rls))) {
+      const inspected = this._inspectIncludes(model, includes);
+      if (inspected.unresolved || inspected.hasRls) {
         return true;
       }
     }

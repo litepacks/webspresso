@@ -509,7 +509,7 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
                 txCtx.breaker = (bName, bOpts) =>
                   circuitBreakerRegistry.getBreaker(bName, bOpts);
                 txCtx.retry = retry;
-                const handlerRun = runWithContext(txCtx, () => serviceDef.handler(currentInput, txCtx));
+                const handlerRun = runWithContext(txCtx, serviceDef.handler, currentInput, txCtx);
                 if (!timeoutSignal) {
                   return await handlerRun;
                 }
@@ -553,7 +553,7 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
         return txResult;
       }
 
-      return await runWithContext(activeCtx, () => serviceDef.handler(currentInput, activeCtx));
+      return await runWithContext(activeCtx, serviceDef.handler, currentInput, activeCtx);
     };
 
     const invokeOperation = () => {
@@ -688,7 +688,7 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
     ) {
       // Flat fast-path: skips 5 nested async closures & eager AbortControllers on common services
       if (!(timeoutMs && timeoutMs > 0)) {
-        finalResult = await runWithContext(executionContext, () => serviceDef.handler(validatedInput, executionContext));
+        finalResult = await runWithContext(executionContext, serviceDef.handler, validatedInput, executionContext);
       } else {
         let timerId;
         let lazyController = null;
@@ -703,7 +703,7 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
             },
           });
         }
-        const handlerPromise = runWithContext(attemptContext, () => serviceDef.handler(validatedInput, attemptContext));
+        const handlerPromise = runWithContext(attemptContext, serviceDef.handler, validatedInput, attemptContext);
         if (handlerPromise && typeof handlerPromise.then === 'function') {
           handlerPromise.catch(() => {});
           finalResult = await new Promise((resolve, reject) => {
