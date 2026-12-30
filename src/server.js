@@ -353,18 +353,35 @@ function configureSafeNunjucks(templateDirs, options = {}) {
       eagerCompile = false;
     }
 
-    const cleanName = normalizeTemplateName(name);
-    const cycleKey = canonicalTemplateKey(cleanName);
-
     const store = renderStackStorage.getStore();
-    if (store && cycleKey) {
-      if (store.stack.includes(cycleKey)) {
+
+    // Production fast-path: skip normalizeTemplateName/canonicalTemplateKey/origGetTemplate on cached hits
+    if (!store && productionTemplateCache && typeof name === 'string') {
+      const cacheKey = parentName ? `${parentName}\0${name}` : name;
+      const cached = productionTemplateCache.get(cacheKey);
+      if (cached) {
+        if (typeof cb === 'function') {
+          cb(null, cached);
+          return;
+        }
+        return cached;
+      }
+    }
+
+    const cleanName = normalizeTemplateName(name);
+    if (store) {
+      const cycleKey = canonicalTemplateKey(cleanName);
+      if (cycleKey && store.stack.includes(cycleKey)) {
         const cycle = [...store.stack, cycleKey].join(' -> ');
         const err = new Error(`Circular template extension detected: ${cycle}`);
         if (typeof cb === 'function') return cb(err);
         throw err;
       }
     }
+
+    const cacheKey = productionTemplateCache && typeof name === 'string'
+      ? (parentName ? `${parentName}\0${name}` : name)
+      : null;
 
     if (!cb && !parentName && productionTemplateCache && typeof cleanName === 'string') {
       const cached = productionTemplateCache.get(cleanName);
@@ -375,8 +392,9 @@ function configureSafeNunjucks(templateDirs, options = {}) {
       if (tmpl && !tmpl._safeWrapped) {
         wrapTemplateRoot(tmpl, cleanName);
       }
-      if (productionTemplateCache && tmpl && !err && typeof cleanName === 'string' && !parentName) {
-        productionTemplateCache.set(cleanName, tmpl);
+      if (productionTemplateCache && tmpl && !err) {
+        if (cacheKey) productionTemplateCache.set(cacheKey, tmpl);
+        if (typeof cleanName === 'string' && !parentName) productionTemplateCache.set(cleanName, tmpl);
       }
       cb(err, tmpl);
     } : undefined;

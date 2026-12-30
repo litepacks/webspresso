@@ -1050,16 +1050,47 @@ function createTranslator(translations = {}, options = EMPTY_OBJECT) {
   const opts = typeof options === 'string' ? { locale: options } : (options || EMPTY_OBJECT);
   const locale = opts.locale || 'en';
   const fallbackTranslations = opts.fallbackTranslations || null;
+  const hasDistinctFallback = Boolean(fallbackTranslations && fallbackTranslations !== translations);
+
+  let primaryCache = translations && typeof translations === 'object'
+    ? TRANSLATION_RESOLVED_CACHE.get(translations)
+    : undefined;
+  let fallbackCache = hasDistinctFallback && typeof fallbackTranslations === 'object'
+    ? TRANSLATION_RESOLVED_CACHE.get(fallbackTranslations)
+    : undefined;
 
   function t(key, params = EMPTY_OBJECT, defaultVal = null) {
     const defaultValue = typeof params === 'string' ? params : defaultVal;
     const interpolationParams = typeof params === 'object' && params !== null ? params : EMPTY_OBJECT;
 
-    let value = resolveTranslationValue(translations, key);
+    let value;
+    if (primaryCache !== undefined) {
+      const cached = primaryCache.get(key);
+      if (cached !== undefined) {
+        value = cached === NOT_FOUND_I18N ? undefined : cached;
+      } else {
+        value = resolveTranslationValue(translations, key);
+      }
+    } else {
+      value = resolveTranslationValue(translations, key);
+      if (translations && typeof translations === 'object') {
+        primaryCache = TRANSLATION_RESOLVED_CACHE.get(translations);
+      }
+    }
 
     // If missing in primary locale, fallback to fallback translations
-    if (value === undefined && fallbackTranslations) {
-      value = resolveTranslationValue(fallbackTranslations, key);
+    if (value === undefined && hasDistinctFallback) {
+      if (fallbackCache !== undefined) {
+        const cached = fallbackCache.get(key);
+        value = cached !== undefined
+          ? (cached === NOT_FOUND_I18N ? undefined : cached)
+          : resolveTranslationValue(fallbackTranslations, key);
+      } else {
+        value = resolveTranslationValue(fallbackTranslations, key);
+        if (typeof fallbackTranslations === 'object') {
+          fallbackCache = TRANSLATION_RESOLVED_CACHE.get(fallbackTranslations);
+        }
+      }
     }
 
     // Handle Pluralization if value is an object (or when count is passed)
@@ -1206,10 +1237,35 @@ function createTranslator(translations = {}, options = EMPTY_OBJECT) {
   t.has = function hasKey(key) {
     if (typeof key !== 'string' || FORBIDDEN_I18N_KEYS.has(key)) return false;
     if (translations && hasOwn.call(translations, key) && translations[key] !== undefined) return true;
-    if (key.includes('.') && resolveTranslationValue(translations, key) !== undefined) return true;
-    if (fallbackTranslations && fallbackTranslations !== translations) {
+    if (key.includes('.')) {
+      if (primaryCache !== undefined) {
+        const cached = primaryCache.get(key);
+        if (cached !== undefined) {
+          if (cached !== NOT_FOUND_I18N) return true;
+        } else if (resolveTranslationValue(translations, key) !== undefined) {
+          return true;
+        }
+      } else {
+        const val = resolveTranslationValue(translations, key);
+        if (translations && typeof translations === 'object') {
+          primaryCache = TRANSLATION_RESOLVED_CACHE.get(translations);
+        }
+        if (val !== undefined) return true;
+      }
+    }
+    if (hasDistinctFallback) {
       if (hasOwn.call(fallbackTranslations, key) && fallbackTranslations[key] !== undefined) return true;
-      if (key.includes('.') && resolveTranslationValue(fallbackTranslations, key) !== undefined) return true;
+      if (key.includes('.')) {
+        if (fallbackCache !== undefined) {
+          const cached = fallbackCache.get(key);
+          if (cached !== undefined) return cached !== NOT_FOUND_I18N;
+        }
+        const val = resolveTranslationValue(fallbackTranslations, key);
+        if (typeof fallbackTranslations === 'object') {
+          fallbackCache = TRANSLATION_RESOLVED_CACHE.get(fallbackTranslations);
+        }
+        if (val !== undefined) return true;
+      }
     }
     return false;
   };
