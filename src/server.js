@@ -1132,7 +1132,9 @@ function createApp(options = {}) {
     app.response.streamText = streamTextHelper;
     app.response.streamJson = streamJsonHelper;
 
-    // Fast res.json(): read app.settings directly to avoid 3x app.get() wrapper calls per JSON response
+    // Fast res.json(): read app.settings directly and write via res.end() to bypass Express's
+    // res.send() overhead (3x app.get(), charset regex, fresh() parser) while preserving
+    // ETag, 304 Not Modified, HEAD, and compression semantics.
     const origResJson = app.response.json;
     if (typeof origResJson === 'function') {
       app.response.json = function fastResJson(obj) {
@@ -1142,18 +1144,36 @@ function createApp(options = {}) {
           if (!this.getHeader('Content-Type')) {
             this.setHeader('Content-Type', 'application/json; charset=utf-8');
           }
-          // For mutation responses (POST/PUT/PATCH/DELETE) or when ETag is disabled,
-          // write directly via res.end() to bypass Express res.send() ETag/fresh/app.get overhead.
-          const reqMethod = this.req && this.req.method;
-          if (
-            body !== undefined &&
-            (settings['etag fn'] === false || (reqMethod && reqMethod !== 'GET' && reqMethod !== 'HEAD'))
-          ) {
-            const len = Buffer.byteLength(body);
-            this.setHeader('Content-Length', len);
-            return this.end(body);
+          if (body === undefined) {
+            return this.end();
           }
-          return this.send(body);
+          const req = this.req;
+          const reqMethod = req && req.method;
+          const len = Buffer.byteLength(body);
+          this.setHeader('Content-Length', len);
+          if (reqMethod === 'GET' || reqMethod === 'HEAD') {
+            const etagFn = settings['etag fn'];
+            if (typeof etagFn === 'function' && !this.getHeader('ETag')) {
+              const etag = etagFn(body, 'utf8');
+              if (etag) {
+                this.setHeader('ETag', etag);
+                const inm = req.headers && req.headers['if-none-match'];
+                if (inm && (inm === etag || inm === '*' || inm.includes(etag))) {
+                  const sc = this.statusCode;
+                  if ((sc >= 200 && sc < 300) || sc === 304) {
+                    this.statusCode = 304;
+                    this.removeHeader('Content-Type');
+                    this.removeHeader('Content-Length');
+                    return this.end();
+                  }
+                }
+              }
+            }
+          }
+          if (reqMethod === 'HEAD') {
+            return this.end();
+          }
+          return this.end(body);
         }
         return origResJson.call(this, obj);
       };
