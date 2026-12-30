@@ -1027,9 +1027,7 @@ function createApp(options = {}) {
     res.streamText = streamTextHelper;
     res.streamJson = streamJsonHelper;
 
-    runWithContext(req.context, () => {
-      next();
-    });
+    runWithContext(req.context, next);
   });
 
   function requestBreaker(name, opts) {
@@ -1133,6 +1131,17 @@ function createApp(options = {}) {
   }
 
   function dispatchFastPath(handlers, req, res, next) {
+    if (handlers.length === 1) {
+      try {
+        const ret = handlers[0](req, res, next);
+        if (ret && typeof ret.then === 'function') {
+          ret.catch(next);
+        }
+      } catch (e) {
+        next(e);
+      }
+      return;
+    }
     let idx = 0;
     function runNext(err) {
       if (err) return next(err);
@@ -2661,12 +2670,17 @@ function createApp(options = {}) {
     });
   };
 
-  const originalHandle = typeof app.handle === 'function' ? app.handle.bind(app) : null;
-  app.handle = async function(reqOrWebReq, resOrEnv, maybeNext) {
-    if (typeof Request !== 'undefined' && reqOrWebReq instanceof Request) {
+  const originalHandle = typeof app.handle === 'function' ? app.handle : null;
+  app.handle = function(reqOrWebReq, resOrEnv, maybeNext) {
+    if (
+      reqOrWebReq &&
+      !reqOrWebReq.socket &&
+      typeof Request !== 'undefined' &&
+      reqOrWebReq instanceof Request
+    ) {
       return handleWebRequest(app, reqOrWebReq, resOrEnv);
     }
-    return originalHandle ? originalHandle(reqOrWebReq, resOrEnv, maybeNext) : null;
+    return originalHandle ? originalHandle.call(this, reqOrWebReq, resOrEnv, maybeNext) : null;
   };
 
   app.inject = async function(injectOpts = {}) {
