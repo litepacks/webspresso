@@ -875,5 +875,133 @@ describe('Performance fast-path branch coverage & regressions', () => {
       expect(await listTables(emptySqlite)).toEqual([]);
       await expect(getTableSchema(emptySqlite, 'bad-name!')).rejects.toThrow('Invalid table name');
     });
+
+    it('covers core/client/debug.js (summarizePayloadSafely, active/lazy debugger, ring eviction, logger)', () => {
+      const {
+        createClientDebugger,
+        createClientLogger,
+        summarizePayloadSafely,
+      } = require('../../../core/client/debug');
+
+      // summarizePayloadSafely across null, primitives, Array, Object (redacted & unredacted), Blob, FormData
+      expect(summarizePayloadSafely(null)).toBeNull();
+      expect(summarizePayloadSafely(undefined)).toBeUndefined();
+      expect(summarizePayloadSafely('secret')).toBe('[string]');
+      expect(summarizePayloadSafely([1, 2, 3])).toEqual({ type: 'Array', length: 3 });
+      expect(summarizePayloadSafely({ a: 1, password: 'x' }, false)).toEqual({ type: 'Object', keys: ['a', 'password'] });
+      expect(summarizePayloadSafely({ a: 1, password: 'x', api_key: 'k' }, true)).toEqual({
+        a: '[OMITTED_VALUE]',
+        password: '[REDACTED]',
+        api_key: '[REDACTED]',
+      });
+      if (typeof Blob !== 'undefined') {
+        expect(summarizePayloadSafely(new Blob(['hi'], { type: 'text/plain' }))).toMatchObject({ type: 'Blob', size: 2 });
+        expect(summarizePayloadSafely(new Blob(['hi']))).toMatchObject({ type: 'Blob', mimeType: 'application/octet-stream' });
+      }
+      if (typeof FormData !== 'undefined') {
+        const fd = new FormData();
+        fd.append('email', 'a@b.com');
+        fd.append('email', 'c@d.com');
+        expect(summarizePayloadSafely(fd)).toEqual({ type: 'FormData', fields: ['email'] });
+      }
+
+      // Active debugger with maxEvents=2 to exercise ring-buffer evictions + failing customLogger
+      const dbg = createClientDebugger({
+        enabled: true,
+        maxEvents: 2,
+        logger: () => { throw new Error('logger boom'); },
+      });
+      expect(dbg.enabled).toBe(true);
+      dbg.trackControllerMount('c1', 'Counter', { tagName: 'DIV', isConnected: true });
+      dbg.trackControllerMount('c2', 'Modal', null);
+      dbg.trackControllerUnmount('c2', 'Modal');
+      dbg.trackCleanupError('c1', 'Counter', 'unmount', new Error('cleanup err'));
+      dbg.trackCleanupError('c1', 'Counter', 'unmount', 'string err');
+      dbg.trackCleanupError('c1', 'Counter', 'unmount', 'evict err');
+
+      dbg.trackRequestStart({ requestId: 'r1', key: 'k1', method: 'post', url: '/a', payload: { x: 1 } });
+      dbg.trackRequestEnd('r1', { status: 'ok', httpStatus: 200 });
+      dbg.trackRequestEnd('missing-r', {});
+
+      dbg.trackDiscardedResponse({ source: 'fragment', key: 'f1', instanceId: 'c1', reason: 'stale', version: 1, currentVersion: 2, url: '/f' });
+      dbg.trackDiscardedResponse({});
+      dbg.trackDiscardedResponse({ reason: 'aborted' });
+
+      const ch1 = dbg.startCausalChain({ method: 'post', url: '/items', requestId: 'r1', tags: ['items'], status: 201 });
+      const ch2 = dbg.startCausalChain({});
+      const ch3 = dbg.startCausalChain({ tags: ['other'] });
+      dbg.recordChainRefresh(ch3, {
+        fragmentIds: ['f1'],
+        matchedFragments: ['f1'],
+        skippedFragments: [],
+        activeFragmentTags: ['items'],
+        status: 'ok',
+        loadMs: 5,
+        renderMs: 3,
+        totalServerMs: 8,
+      });
+      dbg.recordChainRefresh(null, { error: new Error('fail') });
+      dbg.recordChainConflict(ch3, { fragmentName: 'f1', instanceId: 'c1', reason: 'conflict', attributes: ['data-x'] });
+      dbg.recordChainConflict(null, {});
+      dbg.recordChainPatch(ch3, { instanceId: 'c1', fragmentName: 'f1', patchMs: 2, loadMs: 5, renderMs: 3 });
+      dbg.recordChainPatch(ch3, { instanceId: 'c1' });
+      dbg.recordChainPatch(null, { instanceId: 'c1' });
+      dbg.recordEvent('custom:evt', { ok: true });
+
+      dbg.trackLog({ level: 'debug', source: 'ui', message: 'm1', data: { token: 't', ok: 1 } });
+      dbg.trackLog({ level: 'invalid-level', message: 'm2' });
+      dbg.trackLog({});
+
+      const snap = dbg.getSnapshot();
+      expect(snap.activeControllers).toHaveLength(1);
+      expect(snap.causalChains.length).toBeLessThanOrEqual(2);
+      dbg.setEnabled(false);
+      expect(dbg.enabled).toBe(false);
+      dbg.clear();
+      expect(dbg.getSnapshot().events).toHaveLength(0);
+
+      // Lazy proxy debugger (disabled -> calls before & after setEnabled(true))
+      const lazyDbg = createClientDebugger();
+      expect(lazyDbg.enabled).toBe(false);
+      lazyDbg.trackControllerMount('x', 'X', null);
+      lazyDbg.trackControllerUnmount('x', 'X');
+      lazyDbg.trackCleanupError('x', 'X', 'p', 'e');
+      expect(lazyDbg.trackRequestStart({ requestId: 'lr1' }).status).toBe('in-flight');
+      expect(lazyDbg.trackRequestEnd('lr1', {}).status).toBe('completed');
+      expect(lazyDbg.trackDiscardedResponse({ reason: 'stale' }).reason).toBe('stale');
+      expect(lazyDbg.startCausalChain({})).toBe('');
+      lazyDbg.recordChainRefresh('', {});
+      lazyDbg.recordChainPatch('', {});
+      lazyDbg.recordChainConflict('', {});
+      expect(lazyDbg.recordEvent('e', {})).toBeNull();
+      expect(lazyDbg.getSnapshot().enabled).toBe(false);
+      lazyDbg.clear();
+
+      lazyDbg.setEnabled(true);
+      expect(lazyDbg.enabled).toBe(true);
+      lazyDbg.trackControllerMount('x', 'X', null);
+      lazyDbg.trackControllerUnmount('x', 'X');
+      lazyDbg.trackCleanupError('x', 'X', 'p', 'e');
+      lazyDbg.trackRequestStart({ requestId: 'lr2' });
+      lazyDbg.trackRequestEnd('lr2', {});
+      lazyDbg.trackDiscardedResponse({ reason: 'stale' });
+      const lch = lazyDbg.startCausalChain({ url: '/u' });
+      lazyDbg.recordChainRefresh(lch, {});
+      lazyDbg.recordChainPatch(lch, {});
+      lazyDbg.recordChainConflict(lch, {});
+      lazyDbg.recordEvent('e', {});
+      lazyDbg.trackLog({ level: 'warn', message: 'hi' });
+      expect(lazyDbg.getSnapshot().enabled).toBe(true);
+      lazyDbg.setEnabled(false);
+      lazyDbg.clear();
+
+      // Client logger (console: false & console: true)
+      const logSilent = createClientLogger(lazyDbg, 'test', { console: false });
+      logSilent.debug('d', { a: 1 });
+      logSilent.info('i');
+      logSilent.warn('w');
+      logSilent.error('e');
+      logSilent.log('l');
+    });
   });
 });
