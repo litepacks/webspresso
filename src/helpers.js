@@ -868,682 +868,450 @@ const SHARED_HELPER_METHODS = {
   },
 };
 
-function createHelpers(ctx) {
-  const {
-    req,
-    res,
-    baseUrl = process.env.BASE_URL || 'http://localhost:7331',
-    locale = 'en',
-    t = null,
-    defaultLocale = null,
-  } = ctx || {};
-  const resolveAssetManager = () => ctx?.assetManager || ctx?.app?.assetManager || req?.app?.assetManager || getAssetManager();
-  const resolveNunjucks = () => ctx?.nunjucksEnv || ctx?.app?.nunjucksEnv || req?.app?.nunjucksEnv || req?.nunjucks || null;
-  let viewStacks = null;
+/**
+ * Request-scoped template helpers class (`fsy` in Nunjucks templates).
+ * All 66 helper methods live on `FsyHelpers.prototype` so `createHelpers(ctx)` allocates
+ * a single tiny monomorphic instance with zero per-request closures.
+ */
+class FsyHelpers {
+  constructor(ctx) {
+    const c = ctx || {};
+    this._ctx = c;
+    this._req = c.req;
+    this._res = c.res;
+    this._baseUrl = c.baseUrl !== undefined ? c.baseUrl : (process.env.BASE_URL || 'http://localhost:7331');
+    this._locale = c.locale !== undefined ? c.locale : 'en';
+    this.t = c.t !== undefined ? c.t : null;
+    this._defaultLocale = c.defaultLocale !== undefined ? c.defaultLocale : null;
+    this._viewStacks = null;
+  }
 
-  return {
-    __proto__: SHARED_HELPER_METHODS,
-    /** Active request locale */
-    locale,
+  _resolveAssetManager() {
+    const c = this._ctx;
+    const req = this._req;
+    return c.assetManager || c.app?.assetManager || req?.app?.assetManager || getAssetManager();
+  }
 
-    /** Active i18n translator function */
-    t,
+  _resolveNunjucks() {
+    const c = this._ctx;
+    const req = this._req;
+    return c.nunjucksEnv || c.app?.nunjucksEnv || req?.app?.nunjucksEnv || req?.nunjucks || null;
+  }
 
-    /**
-     * Push content (script, style, meta) into a named request-scoped stack (deduplicated)
-     * @param {string} name
-     * @param {string} content
-     * @returns {string}
-     */
-    push(name, content) {
-      if (!name || content === undefined || content === null) return '';
-      const str = String(content);
-      if (!viewStacks) viewStacks = new Map();
-      let entry = viewStacks.get(name);
-      if (!entry) {
-        entry = { seen: new Set(), items: [] };
-        viewStacks.set(name, entry);
+  push(name, content) {
+    if (!name || content === undefined || content === null) return '';
+    const str = String(content);
+    if (!this._viewStacks) this._viewStacks = new Map();
+    let entry = this._viewStacks.get(name);
+    if (!entry) {
+      entry = { seen: new Set(), items: [] };
+      this._viewStacks.set(name, entry);
+    }
+    if (!entry.seen.has(str)) {
+      entry.seen.add(str);
+      entry.items.push(str);
+    }
+    return '';
+  }
+
+  stack(name) {
+    const entry = this._viewStacks ? this._viewStacks.get(name) : undefined;
+    if (!entry || entry.items.length === 0) return toSafeString('');
+    return toSafeString(entry.items.join('\n'));
+  }
+
+  component(name, props = {}, slot = '') {
+    const env = this._resolveNunjucks();
+    if (!env) {
+      throw new Error('fsy.component() requires a configured Nunjucks environment');
+    }
+    const candidates = name.endsWith('.njk')
+      ? [name]
+      : [`components/${name}.njk`, `partials/${name}.njk`];
+
+    const isolatedCtx = {
+      ...(props && typeof props === 'object' ? props : {}),
+      slot: slot ? toSafeString(String(slot)) : '',
+      fsy: this,
+      locale: this._locale,
+      t: this.t,
+    };
+
+    let lastErr = null;
+    for (const tplPath of candidates) {
+      try {
+        const html = env.render(tplPath, isolatedCtx);
+        return toSafeString(html);
+      } catch (err) {
+        lastErr = err;
+        if (err && /template not found/i.test(String(err.message || ''))) {
+          continue;
+        }
+        throw err;
       }
-      if (!entry.seen.has(str)) {
-        entry.seen.add(str);
-        entry.items.push(str);
-      }
-      return '';
-    },
+    }
+    throw lastErr || new Error(`Component template not found: ${name}`);
+  }
 
-    /**
-     * Render all pushed items for a named stack
-     * @param {string} name
-     * @returns {import('nunjucks').runtime.SafeString|string}
-     */
-    stack(name) {
-      const entry = viewStacks ? viewStacks.get(name) : undefined;
-      if (!entry || entry.items.length === 0) return toSafeString('');
-      return toSafeString(entry.items.join('\n'));
-    },
+  cache(key, ttlOrOptions, templateOrFn, props = {}) {
+    const viewCache = getGlobalViewCache();
+    const opts = ttlOrOptions && typeof ttlOrOptions === 'object'
+      ? ttlOrOptions
+      : { ttl: ttlOrOptions };
+    const ttlMs = parseViewTtlMs(opts.ttl);
+    const tags = Array.isArray(opts.tags) ? opts.tags : [];
+    const cacheKey = `view:${key}`;
 
-    /**
-     * Render an isolated UI component template with explicit props (prevents parent scope leakage)
-     * @param {string} name - Component name (e.g. 'card' -> components/card.njk or partials/card.njk)
-     * @param {Record<string, any>} [props={}]
-     * @param {string} [slot='']
-     * @returns {import('nunjucks').runtime.SafeString|string}
-     */
-    component(name, props = {}, slot = '') {
-      const env = resolveNunjucks();
+    const existing = viewCache.get(cacheKey);
+    if (existing !== undefined) {
+      return toSafeString(existing);
+    }
+
+    let html = '';
+    if (typeof templateOrFn === 'function') {
+      html = String(templateOrFn() ?? '');
+    } else if (typeof templateOrFn === 'string') {
+      const env = this._resolveNunjucks();
       if (!env) {
-        throw new Error('fsy.component() requires a configured Nunjucks environment');
+        throw new Error('fsy.cache() requires a configured Nunjucks environment when rendering a template path');
       }
-      const candidates = name.endsWith('.njk')
-        ? [name]
-        : [`components/${name}.njk`, `partials/${name}.njk`];
-
-      const isolatedCtx = {
+      html = env.render(templateOrFn, {
         ...(props && typeof props === 'object' ? props : {}),
-        slot: slot ? toSafeString(String(slot)) : '',
         fsy: this,
-        locale,
-        t,
-      };
-
-      let lastErr = null;
-      for (const tplPath of candidates) {
-        try {
-          const html = env.render(tplPath, isolatedCtx);
-          return toSafeString(html);
-        } catch (err) {
-          lastErr = err;
-          if (err && /template not found/i.test(String(err.message || ''))) {
-            continue;
-          }
-          throw err;
-        }
-      }
-      throw lastErr || new Error(`Component template not found: ${name}`);
-    },
-
-    /**
-     * Cache expensive SSR HTML partial/component output with TTL and optional tags
-     * @param {string} key
-     * @param {number|string|{ ttl?: number|string, tags?: string[] }} ttlOrOptions
-     * @param {string|(() => string)} templateOrFn
-     * @param {Record<string, any>} [props={}]
-     * @returns {import('nunjucks').runtime.SafeString|string}
-     */
-    cache(key, ttlOrOptions, templateOrFn, props = {}) {
-      const viewCache = getGlobalViewCache();
-      const opts = ttlOrOptions && typeof ttlOrOptions === 'object'
-        ? ttlOrOptions
-        : { ttl: ttlOrOptions };
-      const ttlMs = parseViewTtlMs(opts.ttl);
-      const tags = Array.isArray(opts.tags) ? opts.tags : [];
-      const cacheKey = `view:${key}`;
-
-      const existing = viewCache.get(cacheKey);
-      if (existing !== undefined) {
-        return toSafeString(existing);
-      }
-
-      let html = '';
-      if (typeof templateOrFn === 'function') {
-        html = String(templateOrFn() ?? '');
-      } else if (typeof templateOrFn === 'string') {
-        const env = resolveNunjucks();
-        if (!env) {
-          throw new Error('fsy.cache() requires a configured Nunjucks environment when rendering a template path');
-        }
-        html = env.render(templateOrFn, {
-          ...(props && typeof props === 'object' ? props : {}),
-          fsy: this,
-          locale,
-          t,
-        });
-      }
-      viewCache.set(cacheKey, html, { ttlMs, tags });
-      return toSafeString(html);
-    },
-
-    /**
-     * Invalidate cached view fragments by tag(s)
-     * @param {string|string[]} tags
-     */
-    invalidateViewCache(tags) {
-      const list = Array.isArray(tags) ? tags : [tags];
-      getGlobalViewCache().invalidateTags(list.filter(Boolean));
-    },
-
-    /**
-     * Emit a CSP-safe `<script type="application/json" id="__webspresso_context__">` tag
-     * containing sanitized route metadata and explicit public context values for client controllers.
-     * Supports positive `options.allow` / `options.schema` filtering.
-     * @param {Record<string, unknown>} [extra={}]
-     * @param {{ allow?: string[], schema?: { parse: Function } }} [contextOptions={}]
-     * @returns {string}
-     */
-    clientContext(extra = {}, contextOptions = {}) {
-      const { renderClientContextTag } = require('../core/client/context');
-      const filteredExtra =
-        extra && typeof extra === 'object'
-          ? (Array.isArray(contextOptions?.allow) || contextOptions?.schema
-              ? require('../core/client/context').sanitizeValue(
-                  Array.isArray(contextOptions.allow)
-                    ? Object.fromEntries(contextOptions.allow.filter((k) => k in extra).map((k) => [k, extra[k]]))
-                    : extra
-                )
-              : extra)
-          : {};
-      const parsedExtra =
-        contextOptions?.schema && typeof contextOptions.schema.parse === 'function'
-          ? contextOptions.schema.parse(filteredExtra)
-          : filteredExtra;
-      const routeInfo = req
-        ? {
-            path: req.path || '/',
-            pattern: (req.route && req.route.path) || req.baseUrl || req.path || '/',
-            params: req.params || {},
-            query: req.query || {},
-          }
-        : undefined;
-      return renderClientContextTag({
-        ...(parsedExtra && typeof parsedExtra === 'object' ? parsedExtra : {}),
-        locale,
-        ...(routeInfo ? { route: routeInfo } : {}),
+        locale: this._locale,
+        t: this.t,
       });
-    },
+    }
+    viewCache.set(cacheKey, html, { ttlMs, tags });
+    return toSafeString(html);
+  }
 
-    /**
-     * Emit a CSP-safe `<script type="application/json" id="__webspresso_i18n__">` tag
-     * containing only explicitly allowlisted client translation namespaces/keys.
-     * Pre-merged with fallback translations; `'*'` and `allowAll` are strictly rejected.
-     * @param {{ allow?: string[], keys?: string[] }} [i18nOptions={}]
-     * @returns {import('nunjucks').runtime.SafeString|string}
-     */
-    clientI18n(i18nOptions = {}) {
-      const { selectClientTranslations, renderClientI18nScript } = require('../core/client/i18n-server');
-      const translations = (t && t.translations) || {};
-      const fallbackTranslations = (t && t.fallbackTranslations) || {};
-      const activeLocale = (t && t.locale) || locale || 'en';
-      const activeDefaultLocale =
-        (t && t.fallbackLocale) || defaultLocale || process.env.DEFAULT_LOCALE || 'en';
-      const messages = selectClientTranslations(translations, fallbackTranslations, i18nOptions);
-      return toSafeString(
-        renderClientI18nScript({
-          locale: activeLocale,
-          defaultLocale: activeDefaultLocale,
-          messages,
-        })
-      );
-    },
+  invalidateViewCache(tags) {
+    const list = Array.isArray(tags) ? tags : [tags];
+    getGlobalViewCache().invalidateTags(list.filter(Boolean));
+  }
 
-    /**
-     * Get old input value from previous request (AdonisJS & Laravel-inspired)
-     * @param {string} [name] - Field name
-     * @param {any} [defaultValue=null] - Default fallback value
-     * @returns {any}
-     */
-    old(name, defaultValue = null) {
-      if (!name) return (req && typeof req.old === 'function') ? req.old() : (req?.__flash?.old || {});
-      if (req && typeof req.old === 'function') {
-        return req.old(name, defaultValue);
-      }
-      const oldVals = req?.__flash?.old || {};
-      return oldVals[name] !== undefined ? oldVals[name] : defaultValue;
-    },
-
-    /**
-     * Get first validation error message for a specific field or general form
-     * @param {string} [field='_form']
-     * @returns {string|null}
-     */
-    error(field = '_form') {
-      const errors = req?.__flash?.errors || {};
-      const list = errors[field];
-      if (Array.isArray(list) && list.length > 0) return list[0];
-      if (typeof list === 'string') return list;
-      return null;
-    },
-
-    /**
-     * Get all validation error messages for a field
-     * @param {string} [field]
-     * @returns {string[]|Record<string, string[]>}
-     */
-    errors(field) {
-      const errs = req?.__flash?.errors || {};
-      if (!field) return errs;
-      const list = errs[field];
-      if (Array.isArray(list)) return list;
-      if (typeof list === 'string') return [list];
-      return [];
-    },
-
-    /**
-     * Check if a field or the form has any validation errors
-     * @param {string} [field]
-     * @returns {boolean}
-     */
-    hasError(field) {
-      const errs = req?.__flash?.errors || {};
-      if (!field) return Object.keys(errs).length > 0;
-      return Boolean(errs[field] && (Array.isArray(errs[field]) ? errs[field].length > 0 : true));
-    },
-
-    /**
-     * Get all validation errors dictionary
-     * @returns {Record<string, string[]>}
-     */
-    allErrors() {
-      return req?.__flash?.errors || {};
-    },
-
-    /**
-     * Check if a feature flag is enabled for current request/context
-     * @param {string} flagKey
-     * @param {Object} [customContext]
-     * @returns {boolean}
-     */
-    hasFeature(flagKey, customContext) {
-      if (req && typeof req.hasFeature === 'function') {
-        return req.hasFeature(flagKey, customContext);
-      }
-      if (ctx && typeof ctx.hasFeature === 'function') {
-        return ctx.hasFeature(flagKey, customContext);
-      }
-      return false;
-    },
-
-    /**
-     * Get active variant for a multivariate feature flag
-     * @param {string} flagKey
-     * @param {Object} [customContext]
-     * @returns {string|null}
-     */
-    flag(flagKey, customContext) {
-      if (req && typeof req.getVariant === 'function') {
-        return req.getVariant(flagKey, customContext);
-      }
-      if (ctx && typeof ctx.getVariant === 'function') {
-        return ctx.getVariant(flagKey, customContext);
-      }
-      return this.hasFeature(flagKey, customContext) ? 'enabled' : false;
-    },
-
-    /**
-     * Get flash message by key (e.g. 'success', 'error', 'info')
-     * @param {string} [key]
-     * @returns {any}
-     */
-    flash(key) {
-      if (!req) return null;
-      if (typeof req.flash === 'function') {
-        return key ? req.flash(key) : req.flash();
-      }
-      const data = req.__flash || {};
-      return key ? data[key] : data;
-    },
-
-    /**
-     * Check if a flash message exists for a key
-     * @param {string} [key]
-     * @returns {boolean}
-     */
-    hasFlash(key) {
-      const data = (req && typeof req.flash === 'function') ? req.flash() : (req?.__flash || {});
-      return key ? (data[key] !== undefined && data[key] !== null) : Object.keys(data).length > 0;
-    },
-
-    /**
-     * Generate CSRF hidden input or token string
-     * @param {boolean} [asInput=true]
-     * @returns {string}
-     */
-    csrf(asInput = true) {
-      const token = req?.csrfToken ? req.csrfToken() : (req?.session?._csrf || req?.__csrfToken || '');
-      if (!asInput) return token;
-      return token ? `<input type="hidden" name="_csrf" value="${token}">` : '';
-    },
-
-    /**
-     * Render an accessible HTML form field (Django-inspired)
-     * @param {string} name
-     * @param {Object} [options={}]
-     * @returns {string} HTML string
-     */
-    field(name, options = {}) {
-      const { renderField } = require('../core/forms/form-builder');
-      return renderField(name, options, { req, res });
-    },
-
-    /**
-     * Render a complete HTML form from an ORM model definition (Django ModelForm-inspired)
-     * @param {Object} modelOrRepo
-     * @param {Object} [options={}]
-     * @returns {string} HTML string
-     */
-    formFor(modelOrRepo, options = {}) {
-      const { renderFormFor } = require('../core/forms/form-builder');
-      return renderFormFor(modelOrRepo, options, { req, res });
-    },
-
-    /**
-     * Check authorization for current user (AdonisJS Bouncer & Laravel Can-inspired)
-     * @param {string|Function} actionOrPolicy - e.g. 'Post.update' or 'admin'
-     * @param {...any} args - Resource or additional arguments
-     * @returns {boolean}
-     */
-    can(actionOrPolicy, ...args) {
-      if (req && req.bouncer && typeof req.bouncer.allows === 'function') {
-        return req.bouncer.allows(actionOrPolicy, ...args);
-      }
-      const { createBouncer } = require('../core/auth/bouncer');
-      const user = req?.user || req?.auth?.user || null;
-      return createBouncer(user).allows(actionOrPolicy, ...args);
-    },
-
-    /**
-     * Check if current user cannot perform action
-     * @param {string|Function} actionOrPolicy
-     * @param {...any} args
-     * @returns {boolean}
-     */
-    cannot(actionOrPolicy, ...args) {
-      return !this.can(actionOrPolicy, ...args);
-    },
-
-    /**
-     * Generate URL for switching to a target locale with current query parameters preserved
-     * @param {string} targetLocale - Locale code to switch to (e.g. 'en', 'tr')
-     * @param {string} [customPath] - Optional custom path (defaults to current req.path)
-     * @returns {string} URL string with updated locale query param
-     */
-    localeUrl(targetLocale, customPath) {
-      const p = customPath || (req && req.path ? req.path : '/');
-      const q = { ...(req && req.query ? req.query : {}), lang: targetLocale };
-      return this.url(p, q);
-    },
-
-    /**
-     * Build a URL path with optional query parameters
-     * @param {string} path - URL path
-     * @param {Object} query - Query parameters
-     * @returns {string}
-     */
-    url(path, query = null) {
-      const raw = String(path || '/');
-      // Collapse leading slashes to prevent protocol-relative open redirects (e.g. //evil.com)
-      let url = '/' + raw.replace(/^\/+/, '');
-      if (query && Object.keys(query).length > 0) {
-        url += '?' + querystring.stringify(query);
-      }
-      return url;
-    },
-
-    /**
-     * Build a route path by replacing pattern params
-     * @param {string} pattern - Route pattern like /tools/:slug
-     * @param {Object} params - Parameters to replace
-     * @returns {string}
-     */
-    route(pattern, params = {}) {
-      let result = pattern;
-      for (const [key, value] of Object.entries(params)) {
-        result = result.replace(`:${key}`, encodeURIComponent(value));
-        result = result.replace(`[${key}]`, encodeURIComponent(value));
-      }
-      return result;
-    },
-
-    /**
-     * Build a full URL including the base URL
-     * @param {string} path - URL path
-     * @param {Object} query - Query parameters
-     * @returns {string}
-     */
-    fullUrl(path, query = null) {
-      const base = baseUrl.replace(/\/$/, '');
-      return base + this.url(path, query);
-    },
-
-    /**
-     * Get a query parameter from the request
-     * @param {string} name - Parameter name
-     * @param {*} def - Default value
-     * @returns {*}
-     */
-    q(name, def = null) {
-      return req && req.query && req.query[name] !== undefined ? req.query[name] : def;
-    },
-
-    /**
-     * Get a route parameter from the request
-     * @param {string} name - Parameter name
-     * @param {*} def - Default value
-     * @returns {*}
-     */
-    param(name, def = null) {
-      return req && req.params && req.params[name] !== undefined ? req.params[name] : def;
-    },
-
-    /**
-     * Get a header from the request
-     * @param {string} name - Header name
-     * @param {*} def - Default value
-     * @returns {*}
-     */
-    hdr(name, def = null) {
-      if (!req) return def;
-      return (typeof req.get === 'function' ? req.get(name) : (req.headers && req.headers[name.toLowerCase()])) || def;
-    },
-
-    /**
-     * Get the canonical URL for the current request
-     * @returns {string}
-     */
-    canonical() {
-      const base = baseUrl.replace(/\/$/, '');
-      return base + req.originalUrl.split('?')[0];
-    },
-
-    /**
-     * Get the current locale
-     * @returns {string}
-     */
-    locale() {
-      return ctx.locale || process.env.DEFAULT_LOCALE || 'en';
-    },
-
-    /**
-     * Get the current path
-     * @returns {string}
-     */
-    path() {
-      return req.path;
-    },
-
-    /**
-     * Check if the current path matches a pattern
-     * @param {string} pattern - Path pattern (supports * wildcard)
-     * @returns {boolean}
-     */
-    isPath(pattern) {
-      const currentPath = req.path;
-      if (pattern === currentPath) return true;
-      if (pattern.includes('*')) {
-        let regex = lruGet(isPathRegexCache, pattern);
-        if (regex === undefined) {
-          regex = globToRegExp(pattern, { separator: null });
-          lruSet(isPathRegexCache, pattern, regex, MAX_IS_PATH_CACHE);
+  clientContext(extra = {}, contextOptions = {}) {
+    const { renderClientContextTag } = require('../core/client/context');
+    const filteredExtra =
+      extra && typeof extra === 'object'
+        ? (Array.isArray(contextOptions?.allow) || contextOptions?.schema
+            ? require('../core/client/context').sanitizeValue(
+                Array.isArray(contextOptions.allow)
+                  ? Object.fromEntries(contextOptions.allow.filter((k) => k in extra).map((k) => [k, extra[k]]))
+                  : extra
+              )
+            : extra)
+        : {};
+    const parsedExtra =
+      contextOptions?.schema && typeof contextOptions.schema.parse === 'function'
+        ? contextOptions.schema.parse(filteredExtra)
+        : filteredExtra;
+    const req = this._req;
+    const routeInfo = req
+      ? {
+          path: req.path || '/',
+          pattern: (req.route && req.route.path) || req.baseUrl || req.path || '/',
+          params: req.params || {},
+          query: req.query || {},
         }
-        return regex.test(currentPath);
+      : undefined;
+    return renderClientContextTag({
+      ...(parsedExtra && typeof parsedExtra === 'object' ? parsedExtra : {}),
+      locale: this._locale,
+      ...(routeInfo ? { route: routeInfo } : {}),
+    });
+  }
+
+  clientI18n(i18nOptions = {}) {
+    const { selectClientTranslations, renderClientI18nScript } = require('../core/client/i18n-server');
+    const t = this.t;
+    const translations = (t && t.translations) || {};
+    const fallbackTranslations = (t && t.fallbackTranslations) || {};
+    const activeLocale = (t && t.locale) || this._locale || 'en';
+    const activeDefaultLocale =
+      (t && t.fallbackLocale) || this._defaultLocale || process.env.DEFAULT_LOCALE || 'en';
+    const messages = selectClientTranslations(translations, fallbackTranslations, i18nOptions);
+    return toSafeString(
+      renderClientI18nScript({
+        locale: activeLocale,
+        defaultLocale: activeDefaultLocale,
+        messages,
+      })
+    );
+  }
+
+  old(name, defaultValue = null) {
+    const req = this._req;
+    if (!name) return (req && typeof req.old === 'function') ? req.old() : (req?.__flash?.old || {});
+    if (req && typeof req.old === 'function') {
+      return req.old(name, defaultValue);
+    }
+    const oldVals = req?.__flash?.old || {};
+    return oldVals[name] !== undefined ? oldVals[name] : defaultValue;
+  }
+
+  error(field = '_form') {
+    const errors = this._req?.__flash?.errors || {};
+    const list = errors[field];
+    if (Array.isArray(list) && list.length > 0) return list[0];
+    if (typeof list === 'string') return list;
+    return null;
+  }
+
+  errors(field) {
+    const errs = this._req?.__flash?.errors || {};
+    if (!field) return errs;
+    const list = errs[field];
+    if (Array.isArray(list)) return list;
+    if (typeof list === 'string') return [list];
+    return [];
+  }
+
+  hasError(field) {
+    const errs = this._req?.__flash?.errors || {};
+    if (!field) return Object.keys(errs).length > 0;
+    return Boolean(errs[field] && (Array.isArray(errs[field]) ? errs[field].length > 0 : true));
+  }
+
+  allErrors() {
+    return this._req?.__flash?.errors || {};
+  }
+
+  hasFeature(flagKey, customContext) {
+    const req = this._req;
+    if (req && typeof req.hasFeature === 'function') {
+      return req.hasFeature(flagKey, customContext);
+    }
+    const ctx = this._ctx;
+    if (ctx && typeof ctx.hasFeature === 'function') {
+      return ctx.hasFeature(flagKey, customContext);
+    }
+    return false;
+  }
+
+  flag(flagKey, customContext) {
+    const req = this._req;
+    if (req && typeof req.getVariant === 'function') {
+      return req.getVariant(flagKey, customContext);
+    }
+    const ctx = this._ctx;
+    if (ctx && typeof ctx.getVariant === 'function') {
+      return ctx.getVariant(flagKey, customContext);
+    }
+    return this.hasFeature(flagKey, customContext) ? 'enabled' : false;
+  }
+
+  flash(key) {
+    const req = this._req;
+    if (!req) return null;
+    if (typeof req.flash === 'function') {
+      return key ? req.flash(key) : req.flash();
+    }
+    const data = req.__flash || {};
+    return key ? data[key] : data;
+  }
+
+  hasFlash(key) {
+    const req = this._req;
+    const data = (req && typeof req.flash === 'function') ? req.flash() : (req?.__flash || {});
+    return key ? (data[key] !== undefined && data[key] !== null) : Object.keys(data).length > 0;
+  }
+
+  csrf(asInput = true) {
+    const req = this._req;
+    const token = req?.csrfToken ? req.csrfToken() : (req?.session?._csrf || req?.__csrfToken || '');
+    if (!asInput) return token;
+    return token ? `<input type="hidden" name="_csrf" value="${token}">` : '';
+  }
+
+  field(name, options = {}) {
+    const { renderField } = require('../core/forms/form-builder');
+    return renderField(name, options, { req: this._req, res: this._res });
+  }
+
+  formFor(modelOrRepo, options = {}) {
+    const { renderFormFor } = require('../core/forms/form-builder');
+    return renderFormFor(modelOrRepo, options, { req: this._req, res: this._res });
+  }
+
+  can(actionOrPolicy, ...args) {
+    const req = this._req;
+    if (req && req.bouncer && typeof req.bouncer.allows === 'function') {
+      return req.bouncer.allows(actionOrPolicy, ...args);
+    }
+    const { createBouncer } = require('../core/auth/bouncer');
+    const user = req?.user || req?.auth?.user || null;
+    return createBouncer(user).allows(actionOrPolicy, ...args);
+  }
+
+  cannot(actionOrPolicy, ...args) {
+    return !this.can(actionOrPolicy, ...args);
+  }
+
+  localeUrl(targetLocale, customPath) {
+    const req = this._req;
+    const p = customPath || (req && req.path ? req.path : '/');
+    const q = { ...(req && req.query ? req.query : {}), lang: targetLocale };
+    return this.url(p, q);
+  }
+
+  url(urlPath, query = null) {
+    const raw = String(urlPath || '/');
+    // Collapse leading slashes to prevent protocol-relative open redirects (e.g. //evil.com)
+    let url = '/' + raw.replace(/^\/+/, '');
+    if (query && Object.keys(query).length > 0) {
+      url += '?' + querystring.stringify(query);
+    }
+    return url;
+  }
+
+  route(pattern, params = {}) {
+    let result = pattern;
+    for (const [key, value] of Object.entries(params)) {
+      result = result.replace(`:${key}`, encodeURIComponent(value));
+      result = result.replace(`[${key}]`, encodeURIComponent(value));
+    }
+    return result;
+  }
+
+  fullUrl(urlPath, query = null) {
+    const base = this._baseUrl.replace(/\/$/, '');
+    return base + this.url(urlPath, query);
+  }
+
+  q(name, def = null) {
+    const req = this._req;
+    return req && req.query && req.query[name] !== undefined ? req.query[name] : def;
+  }
+
+  param(name, def = null) {
+    const req = this._req;
+    return req && req.params && req.params[name] !== undefined ? req.params[name] : def;
+  }
+
+  hdr(name, def = null) {
+    const req = this._req;
+    if (!req) return def;
+    return (typeof req.get === 'function' ? req.get(name) : (req.headers && req.headers[name.toLowerCase()])) || def;
+  }
+
+  canonical() {
+    const base = this._baseUrl.replace(/\/$/, '');
+    return base + this._req.originalUrl.split('?')[0];
+  }
+
+  locale() {
+    return this._ctx.locale || process.env.DEFAULT_LOCALE || 'en';
+  }
+
+  path() {
+    return this._req.path;
+  }
+
+  isPath(pattern) {
+    const currentPath = this._req.path;
+    if (pattern === currentPath) return true;
+    if (pattern.includes('*')) {
+      let regex = lruGet(isPathRegexCache, pattern);
+      if (regex === undefined) {
+        regex = globToRegExp(pattern, { separator: null });
+        lruSet(isPathRegexCache, pattern, regex, MAX_IS_PATH_CACHE);
       }
-      return false;
-    },
+      return regex.test(currentPath);
+    }
+    return false;
+  }
 
-    // Asset helpers
-    /**
-     * Get asset URL with versioning/manifest support
-     * @param {string} assetPath - Asset path
-     * @returns {string}
-     */
-    asset(assetPath) {
-      return resolveAssetManager().asset(assetPath);
-    },
+  asset(assetPath) {
+    return this._resolveAssetManager().asset(assetPath);
+  }
 
-    /**
-     * Generate CSS link tag
-     * @param {string} href - CSS file path
-     * @param {Object} attrs - Additional attributes
-     * @returns {string}
-     */
-    css(href, attrs = {}) {
-      return resolveAssetManager().css(href, attrs);
-    },
+  css(href, attrs = {}) {
+    return this._resolveAssetManager().css(href, attrs);
+  }
 
-    /**
-     * Generate JS script tag
-     * @param {string} src - JS file path
-     * @param {Object} attrs - Additional attributes
-     * @returns {string}
-     */
-    js(src, attrs = {}) {
-      return resolveAssetManager().js(src, attrs);
-    },
+  js(src, attrs = {}) {
+    return this._resolveAssetManager().js(src, attrs);
+  }
 
-    /**
-     * Generate image tag
-     * @param {string} src - Image file path
-     * @param {string} alt - Alt text
-     * @param {Object} attrs - Additional attributes
-     * @returns {string}
-     */
-    img(src, alt = '', attrs = {}) {
-      return resolveAssetManager().img(src, alt, attrs);
-    },
+  img(src, alt = '', attrs = {}) {
+    return this._resolveAssetManager().img(src, alt, attrs);
+  }
 
-    /**
-     * Generate Dev Live/Hot Reload script tag in development mode
-     * @returns {string} Script tag or empty string
-     */
-    devReload() {
-      const isDev = process.env.NODE_ENV !== 'production';
-      if (!isDev) return '';
-      return '<script defer src="/__webspresso/dev-reload.js"></script>';
-    },
+  devReload() {
+    const isDev = process.env.NODE_ENV !== 'production';
+    if (!isDev) return '';
+    return '<script defer src="/__webspresso/dev-reload.js"></script>';
+  }
 
-    /**
-     * Generate page-specific JS script tag
-     * @param {string} name - Page name (e.g. 'home', 'checkout', 'pages/checkout.js')
-     * @param {Object} [attrs={}] - Additional HTML attributes
-     * @returns {string}
-     */
-    pageJs(name, attrs = {}) {
-      return resolveAssetManager().pageJs(name, attrs);
-    },
+  pageJs(name, attrs = {}) {
+    return this._resolveAssetManager().pageJs(name, attrs);
+  }
 
-    /**
-     * Resolve page-specific JS script URL
-     * @param {string} name - Page name
-     * @returns {string}
-     */
-    pageJsUrl(name) {
-      return resolveAssetManager().pageJsUrl(name);
-    },
+  pageJsUrl(name) {
+    return this._resolveAssetManager().pageJsUrl(name);
+  }
 
-    /**
-     * Generate page-specific CSS link tag
-     * @param {string} name - Page name (e.g. 'home', 'checkout', 'pages/checkout.css')
-     * @param {Object} [attrs={}] - Additional HTML attributes
-     * @returns {string}
-     */
-    pageCss(name, attrs = {}) {
-      return resolveAssetManager().pageCss(name, attrs);
-    },
+  pageCss(name, attrs = {}) {
+    return this._resolveAssetManager().pageCss(name, attrs);
+  }
 
-    /**
-     * Resolve page-specific CSS stylesheet URL
-     * @param {string} name - Page name
-     * @returns {string}
-     */
-    pageCssUrl(name) {
-      return resolveAssetManager().pageCssUrl(name);
-    },
+  pageCssUrl(name) {
+    return this._resolveAssetManager().pageCssUrl(name);
+  }
 
-    /**
-     * Check if a page-specific JS script exists
-     * @param {string} name - Page name
-     * @returns {boolean}
-     */
-    hasPageJs(name) {
-      return resolveAssetManager().hasPageJs(name);
-    },
+  hasPageJs(name) {
+    return this._resolveAssetManager().hasPageJs(name);
+  }
 
-    /**
-     * Check if a page-specific CSS stylesheet exists
-     * @param {string} name - Page name
-     * @returns {boolean}
-     */
-    hasPageCss(name) {
-      return resolveAssetManager().hasPageCss(name);
-    },
+  hasPageCss(name) {
+    return this._resolveAssetManager().hasPageCss(name);
+  }
 
-    /**
-     * Generate combined page asset tags (link and/or script) for a given page name or current route
-     * @param {string|Object} [nameOrAttrs] - Page name (e.g. 'checkout') or options object
-     * @param {Object} [attrs={}] - Additional attributes
-     * @returns {string} HTML string
-     */
-    pageAssets(nameOrAttrs, attrs) {
-      const mgr = resolveAssetManager();
-      if (typeof nameOrAttrs === 'string' && nameOrAttrs.trim()) {
-        return mgr.pageAssets(nameOrAttrs, attrs);
-      }
-      const opts = (typeof nameOrAttrs === 'object' && nameOrAttrs !== null) ? nameOrAttrs : (attrs || {});
-      const routeFile = req?.context?.file;
-      const routePath = req?.context?.path || req?.path;
-      return mgr.pageAssetsForRoute(routeFile, routePath, opts);
-    },
+  pageAssets(nameOrAttrs, attrs) {
+    const mgr = this._resolveAssetManager();
+    if (typeof nameOrAttrs === 'string' && nameOrAttrs.trim()) {
+      return mgr.pageAssets(nameOrAttrs, attrs);
+    }
+    const opts = (typeof nameOrAttrs === 'object' && nameOrAttrs !== null) ? nameOrAttrs : (attrs || {});
+    const req = this._req;
+    const routeFile = req?.context?.file;
+    const routePath = req?.context?.path || req?.path;
+    return mgr.pageAssetsForRoute(routeFile, routePath, opts);
+  }
 
-    /**
-     * Date/time helpers using dayjs
-     */
-    
-    // ============================================
-    // Script Injection Helpers (stateless date/* & inject* inherited via SHARED_HELPER_METHODS)
-    // ============================================
+  nonce() {
+    const req = this._req;
+    const res = this._res;
+    return (
+      req?.res?.locals?.cspNonce ||
+      req?.res?.locals?.nonce ||
+      res?.locals?.cspNonce ||
+      res?.locals?.nonce ||
+      req?.cspNonce ||
+      req?.nonce ||
+      ''
+    );
+  }
 
-    /**
-     * Get CSP nonce if available from request context
-     * @returns {string} Nonce string or empty string
-     */
-    nonce() {
-      return (
-        req?.res?.locals?.cspNonce ||
-        req?.res?.locals?.nonce ||
-        res?.locals?.cspNonce ||
-        res?.locals?.nonce ||
-        req?.cspNonce ||
-        req?.nonce ||
-        ''
-      );
-    },
+  devToolbar(options = {}) {
+    if (options && options.enabled === false) return '';
+    const injector = getScriptInjector();
+    const registeredPlugins = injector.getPlugins();
+    return generateDevToolbar({
+      req: this._req,
+      res: this._res,
+      ...options,
+      plugins: [...registeredPlugins, ...(options.plugins || [])]
+    });
+  }
+}
 
-    /**
-     * Get dev toolbar HTML (only in development mode)
-     * @param {Object} options - { plugins: Array, customLinks: Array }
-     * @returns {string} Dev toolbar HTML
-     */
-    devToolbar(options = {}) {
-      if (options && options.enabled === false) return '';
-      const injector = getScriptInjector();
-      const registeredPlugins = injector.getPlugins();
-      return generateDevToolbar({
-        req,
-        res,
-        ...options,
-        plugins: [...registeredPlugins, ...(options.plugins || [])]
-      });
-    },
-  };
+Object.assign(FsyHelpers.prototype, SHARED_HELPER_METHODS);
+
+function createHelpers(ctx) {
+  return new FsyHelpers(ctx);
 }
 
 /**
