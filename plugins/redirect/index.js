@@ -204,7 +204,43 @@ function redirectPlugin(options = {}) {
 
   function redirectMiddleware(req, res, next) {
     if (!req) return next();
-    const rawPath = req.path || '/';
+    const rawUrl = req.url;
+    let rawPath;
+    if (typeof rawUrl === 'string' && rawUrl.length > 0) {
+      const qi = rawUrl.indexOf('?');
+      rawPath = qi === -1 ? rawUrl : rawUrl.slice(0, qi);
+    } else {
+      rawPath = req.path || '/';
+    }
+
+    // Fast O(1) path when all configured rules are string-based and no trailingSlash normalization is active
+    if (!hasRegexRules && !pluginOpts.trailingSlash) {
+      let candidates = stringRulesMap.get(rawPath);
+      if (!candidates && rawPath.length > 1 && rawPath.charCodeAt(rawPath.length - 1) === 47) {
+        candidates = stringRulesMap.get(stripTrailingSlash(rawPath, { preserveRoot: true }));
+      }
+      if (!candidates) {
+        return next();
+      }
+      const method = req.method || 'GET';
+      for (const c of candidates) {
+        if (!methodMatches(c, method)) continue;
+        if (!pathMatches(c, rawPath, rawPath)) continue;
+
+        let location = c.to;
+        if (pluginOpts.preserveQuery && !location.includes('?')) {
+          const full = req.originalUrl || rawUrl || '';
+          const qi = full.indexOf('?');
+          if (qi !== -1) {
+            location += full.slice(qi);
+          }
+        }
+        res.redirect(c.status, location);
+        return;
+      }
+      return next();
+    }
+
     const pathForMatch = normalizePathForTrailingSlash(pluginOpts.trailingSlash, rawPath);
     const method = req.method || 'GET';
 
@@ -218,7 +254,7 @@ function redirectPlugin(options = {}) {
 
           let location = c.to;
           if (pluginOpts.preserveQuery && !location.includes('?')) {
-            const full = req.originalUrl || req.url || '';
+            const full = req.originalUrl || rawUrl || '';
             const qi = full.indexOf('?');
             if (qi !== -1) {
               location += full.slice(qi);

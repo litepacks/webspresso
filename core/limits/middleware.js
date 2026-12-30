@@ -340,23 +340,40 @@ function setupLimitsMiddleware(app, options = {}) {
     }));
   }
 
+  const defaultEmptyBody = Boolean(options && typeof options === 'object' && options._defaultEmptyBody);
+  const checkTimedout = Boolean(options && typeof options === 'object' && options._checkTimedout);
+
+  function finishBodyParsing(req, next, err) {
+    if (err) return next(err);
+    if (checkTimedout && req.timedout) return;
+    if (
+      defaultEmptyBody &&
+      req.body === undefined &&
+      (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH') &&
+      !req._skipBodyDefault
+    ) {
+      req.body = {};
+    }
+    return next();
+  }
+
   if (globalParsers.length > 0) {
     // Named `jsonParser` when JSON parsing is enabled to preserve middleware introspection contracts
     const bodyParserMiddleware = limits.json.enabled
       ? function jsonParser(req, res, next) {
-          if (req._body) return next();
+          if (req._body) return finishBodyParsing(req, next);
           // Fast-path: skip all body parsers in 1 check for bodyless GET/HEAD/DELETE requests
           const hdrs = req.headers;
           if (!hdrs['content-length'] && !hdrs['transfer-encoding']) {
-            return next();
+            return finishBodyParsing(req, next);
           }
           if (hasExcludes && shouldSkipBodyParser(req, allExcludes)) {
-            return next();
+            return finishBodyParsing(req, next);
           }
           let idx = 0;
           const runNext = (err) => {
             if (err || req._body || idx >= globalParsers.length) {
-              return next(err);
+              return finishBodyParsing(req, next, err);
             }
             const parser = globalParsers[idx++];
             parser(req, res, runNext);
@@ -364,18 +381,18 @@ function setupLimitsMiddleware(app, options = {}) {
           runNext();
         }
       : function unifiedBodyParsers(req, res, next) {
-          if (req._body) return next();
+          if (req._body) return finishBodyParsing(req, next);
           const hdrs = req.headers;
           if (!hdrs['content-length'] && !hdrs['transfer-encoding']) {
-            return next();
+            return finishBodyParsing(req, next);
           }
           if (hasExcludes && shouldSkipBodyParser(req, allExcludes)) {
-            return next();
+            return finishBodyParsing(req, next);
           }
           let idx = 0;
           const runNext = (err) => {
             if (err || req._body || idx >= globalParsers.length) {
-              return next(err);
+              return finishBodyParsing(req, next, err);
             }
             const parser = globalParsers[idx++];
             parser(req, res, runNext);
@@ -383,6 +400,7 @@ function setupLimitsMiddleware(app, options = {}) {
           runNext();
         };
     app.use(bodyParserMiddleware);
+    limits._bodyDefaultHandled = true;
   }
 
   return limits;

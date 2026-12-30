@@ -1843,19 +1843,23 @@ function createApp(options = {}) {
   
   // Configurable payload size limits & DoS protection
   const limitsOpt = options.limits ?? options.server?.limits;
-  const activeLimits = setupLimitsMiddleware(app, limitsOpt);
+  const limitsWithHooks = (limitsOpt && typeof limitsOpt === 'object')
+    ? { ...limitsOpt, _defaultEmptyBody: true, _checkTimedout: timeouts.request !== false }
+    : (limitsOpt === undefined ? { _defaultEmptyBody: true, _checkTimedout: timeouts.request !== false } : limitsOpt);
+  const activeLimits = setupLimitsMiddleware(app, limitsWithHooks);
 
-  // Ensure default empty object for body on mutating requests if not populated
-  // and halt processing if request has timed out (after body parsers)
-  app.use((req, res, next) => {
-    if (timeouts.request !== false && req.timedout) return;
-    if (req.body === undefined && (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH')) {
-      if (!req._skipBodyDefault) {
-        req.body = {};
+  // Fallback only if all global body parsers were disabled
+  if (!activeLimits?._bodyDefaultHandled) {
+    app.use((req, res, next) => {
+      if (timeouts.request !== false && req.timedout) return;
+      if (req.body === undefined && (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH')) {
+        if (!req._skipBodyDefault) {
+          req.body = {};
+        }
       }
-    }
-    next();
-  });
+      next();
+    });
+  }
 
 
   // Hardened, prototype-safe Query Parser with DoS depth & parameter limits
