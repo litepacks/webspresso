@@ -412,8 +412,12 @@ function applyHiddenSerialization(model, value, seen) {
     return value;
   }
 
-  const plan = getPlan(model);
-  if (plan.isNoop || !hasHiddenInGraph(model)) return value;
+  let plan = model._hiddenPlan;
+  if (!plan || plan.registryVersion !== registryState.version || plan.manualVersion !== manualPlanVersion) {
+    plan = getPlan(model);
+  }
+  if (plan.isNoop || plan.hasHiddenInGraph === false) return value;
+  if (plan.hasHiddenInGraph === null && !hasHiddenInGraph(model)) return value;
 
   return applyWithPlan(plan, model, value, seen);
 }

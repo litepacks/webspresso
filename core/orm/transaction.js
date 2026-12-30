@@ -9,7 +9,7 @@ const { createScopeContext } = require('./scopes');
 
 // AsyncLocalStorage instance holding active ambient transactions keyed by root Knex instance
 const ambientTransactionStorage = new AsyncLocalStorage();
-let activeAmbientTxCount = 0;
+const ambientTxState = { count: 0 };
 
 // Map each Knex transaction back to its root Knex instance for multi-DB isolation
 const trxToRootKnex = new WeakMap();
@@ -127,7 +127,7 @@ function runWithAmbientTransaction(trx, callback, options = {}) {
   };
   byKnex.set(storeKey, state);
 
-  activeAmbientTxCount += 1;
+  ambientTxState.count += 1;
   let result;
   try {
     result = ambientTransactionStorage.run(
@@ -141,16 +141,16 @@ function runWithAmbientTransaction(trx, callback, options = {}) {
       callback
     );
   } catch (err) {
-    activeAmbientTxCount -= 1;
+    ambientTxState.count -= 1;
     throw err;
   }
 
   if (result && typeof result.then === 'function') {
     return result.finally(() => {
-      activeAmbientTxCount -= 1;
+      ambientTxState.count -= 1;
     });
   }
-  activeAmbientTxCount -= 1;
+  ambientTxState.count -= 1;
   return result;
 }
 
@@ -163,7 +163,7 @@ function runWithAmbientTransaction(trx, callback, options = {}) {
  */
 function onTransactionCommit(callback, knex = null) {
   if (typeof callback !== 'function') return;
-  if (activeAmbientTxCount === 0) {
+  if (ambientTxState.count === 0) {
     callback();
     return;
   }
@@ -185,7 +185,7 @@ function onTransactionCommit(callback, knex = null) {
  */
 function onTransactionRollback(callback, knex = null) {
   if (typeof callback !== 'function') return;
-  if (activeAmbientTxCount === 0) return;
+  if (ambientTxState.count === 0) return;
   const store = ambientTransactionStorage.getStore();
   const state = getStateForKnex(store, knex);
   if (state && Array.isArray(state.afterRollbackCallbacks)) {
@@ -199,7 +199,7 @@ function onTransactionRollback(callback, knex = null) {
  * @returns {import('knex').Knex.Transaction|null}
  */
 function getAmbientTransaction(knex = null) {
-  if (activeAmbientTxCount === 0) return null;
+  if (ambientTxState.count === 0) return null;
   const store = ambientTransactionStorage.getStore();
   const state = getStateForKnex(store, knex);
   if (!state || !state.trx) return null;
@@ -485,6 +485,7 @@ module.exports = {
   onTransactionRollback,
   getAmbientTransaction,
   hasAmbientTransaction,
+  ambientTxState,
   createTransactionContext,
   runTransaction,
 };

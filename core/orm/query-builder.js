@@ -20,7 +20,7 @@ const {
   serializeJsonFields,
   deserializeJsonFields,
 } = require('./json-fields');
-const { getAmbientTransaction } = require('./transaction');
+const { getAmbientTransaction, ambientTxState } = require('./transaction');
 const { validateQueryComplexity } = require('./complexity');
 const { buildSearchClause } = require('./search');
 const { isPublicColumn } = require('./query-filters');
@@ -828,6 +828,7 @@ class QueryBuilder {
    * @returns {import('knex').Knex|import('knex').Knex.Transaction}
    */
   getActiveKnex() {
+    if (ambientTxState.count === 0) return this.knex;
     if (this.knex && (this.knex.isTransaction || typeof this.knex.commit === 'function')) {
       if (typeof this.knex.isCompleted === 'function' && this.knex.isCompleted()) {
         const ambientTrx = getAmbientTransaction(this.knex);
@@ -1106,7 +1107,7 @@ class QueryBuilder {
    * @returns {Promise<Object|null>}
    */
   async first() {
-    const shouldEmit = (
+    const shouldEmit = ModelEvents.listeners.size > 0 && (
       ModelEvents.hasListeners(this.model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(this.model.name, Hooks.AFTER_FIND)
     );
@@ -1185,7 +1186,7 @@ class QueryBuilder {
    * @returns {Promise<Object[]>}
    */
   async list() {
-    const shouldEmit = (
+    const shouldEmit = ModelEvents.listeners.size > 0 && (
       ModelEvents.hasListeners(this.model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(this.model.name, Hooks.AFTER_FIND)
     );
@@ -1383,7 +1384,7 @@ class QueryBuilder {
     perPage = validated.perPage;
     page = Math.max(1, parseInt(page, 10) || 1);
 
-    const shouldEmit = (
+    const shouldEmit = ModelEvents.listeners.size > 0 && (
       ModelEvents.hasListeners(this.model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(this.model.name, Hooks.AFTER_FIND)
     );

@@ -27,7 +27,7 @@ const { generateNanoid } = require('./utils/nanoid');
 const { ModelEvents, createEventContext, Hooks, HookCancellationError } = require('./events');
 const { getJsonColumns, serializeJsonFields, deserializeJsonFields } = require('./json-fields');
 const { normalizeDbError, OptimisticLockError, UniqueConstraintError } = require('./errors');
-const { getAmbientTransaction, hasAmbientTransaction, runTransaction } = require('./transaction');
+const { getAmbientTransaction, hasAmbientTransaction, runTransaction, ambientTxState } = require('./transaction');
 const { calculateSafeChunkSize, chunkArray } = require('./batch');
 
 /**
@@ -359,6 +359,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    * @returns {import('knex').Knex|import('knex').Knex.Transaction}
    */
   function getActiveKnex() {
+    if (ambientTxState.count === 0) return knex;
     if (knex && (knex.isTransaction || typeof knex.commit === 'function')) {
       if (typeof knex.isCompleted === 'function' && knex.isCompleted()) {
         const ambientTrx = getAmbientTransaction(knex);
@@ -411,7 +412,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    */
   async function findById(id, options = {}, emitEvents = true) {
     const { with: withs = options.include || [], select } = options;
-    const shouldEmit = emitEvents && (
+    const shouldEmit = emitEvents && ModelEvents.listeners.size > 0 && (
       ModelEvents.hasListeners(model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(model.name, Hooks.AFTER_FIND)
     );
