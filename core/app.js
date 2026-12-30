@@ -359,6 +359,47 @@ class CoreApp {
       core: this,
       http: this.http,
     };
+
+    // Shared prototype for createContext() so per-request contexts inherit the lazy `service`
+    // getter without per-request Object.defineProperty or closure allocations.
+    this._ctxProto = Object.create(this.context);
+    const coreApp = this;
+    Object.defineProperty(this._ctxProto, 'service', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const ctx = this;
+        const svc = (subName, subInput, subOpts) =>
+          coreApp.service(subName, subInput, ctx, subOpts);
+        svc.call = svc;
+        svc.execute = svc;
+        svc.invalidate = (subName, subInput, subCtx) =>
+          coreApp.serviceRegistry.invalidate(subName, subInput, subCtx || ctx);
+        svc.clearCache = (subName) =>
+          coreApp.serviceRegistry.clearCache(subName);
+        svc.invalidateByTag = (tag, serviceName) =>
+          coreApp.serviceRegistry.invalidateByTag(tag, serviceName);
+        svc.invalidateByTags = (tags, serviceName) =>
+          coreApp.serviceRegistry.invalidateByTags(tags, serviceName);
+        svc.invalidateTag = svc.invalidateByTag;
+        svc.invalidateTags = svc.invalidateByTags;
+        Object.defineProperty(ctx, 'service', {
+          value: svc,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+        return svc;
+      },
+      set(val) {
+        Object.defineProperty(this, 'service', {
+          value: val,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+      },
+    });
   }
 
   /**
@@ -407,46 +448,10 @@ class CoreApp {
    * @returns {Object} Context object
    */
   createContext(extra = {}) {
-    const ctx = Object.create(this.context);
+    const ctx = Object.create(this._ctxProto);
     if (extra) {
       Object.assign(ctx, extra);
     }
-    const coreApp = this;
-    Object.defineProperty(ctx, 'service', {
-      configurable: true,
-      enumerable: true,
-      get() {
-        const svc = (subName, subInput, subOpts) =>
-          coreApp.service(subName, subInput, ctx, subOpts);
-        svc.call = svc;
-        svc.execute = svc;
-        svc.invalidate = (subName, subInput, subCtx) =>
-          coreApp.serviceRegistry.invalidate(subName, subInput, subCtx || ctx);
-        svc.clearCache = (subName) =>
-          coreApp.serviceRegistry.clearCache(subName);
-        svc.invalidateByTag = (tag, serviceName) =>
-          coreApp.serviceRegistry.invalidateByTag(tag, serviceName);
-        svc.invalidateByTags = (tags, serviceName) =>
-          coreApp.serviceRegistry.invalidateByTags(tags, serviceName);
-        svc.invalidateTag = svc.invalidateByTag;
-        svc.invalidateTags = svc.invalidateByTags;
-        Object.defineProperty(ctx, 'service', {
-          value: svc,
-          writable: true,
-          configurable: true,
-          enumerable: true,
-        });
-        return svc;
-      },
-      set(val) {
-        Object.defineProperty(ctx, 'service', {
-          value: val,
-          writable: true,
-          configurable: true,
-          enumerable: true,
-        });
-      },
-    });
     return ctx;
   }
 

@@ -978,6 +978,8 @@ function createApp(options = {}) {
   const { streamText, streamJson } = require('../core/stream/text-stream');
   const { runWithContext, getContext } = require('../core/context/request');
 
+  let protoQueryMemoized = false;
+
   app.use((req, res, next) => {
     // 1. Request draining check during graceful shutdown (allow health/readiness probes through)
     // Check `isShuttingDown` first so normal requests avoid calling Express's `req.path` URL getter.
@@ -1010,9 +1012,11 @@ function createApp(options = {}) {
     req.id = reqId;
     res.setHeader('X-Request-Id', reqId);
 
-    // 2b. Express 5 re-parses the query string (qs.parse) on every `req.query` read; the file
-    // router, validation and loaders read it ~3x per request. Parse once, keep it assignable.
-    memoizeRequestQuery(req);
+    // 2b. Express 5 re-parses the query string (qs.parse) on every `req.query` read.
+    // On normal requests this is inherited from app.request prototype (zero per-request defineProperty).
+    if (!protoQueryMemoized || req.app !== app) {
+      memoizeRequestQuery(req);
+    }
 
     // 3. Request DB, Services, Queue, Events, and Context
     // Inherited from app.request / app.response prototypes on normal requests;
@@ -1125,6 +1129,30 @@ function createApp(options = {}) {
     app.request.timeouts = timeouts;
     app.request.breaker = requestBreaker;
     Object.defineProperty(app.request, 'service', REQUEST_SERVICE_DESCRIPTOR);
+    const reqProto = Object.getPrototypeOf(app.request);
+    const origQueryGetter = reqProto && Object.getOwnPropertyDescriptor(reqProto, 'query')?.get;
+    if (origQueryGetter) {
+      Object.defineProperty(app.request, 'query', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (MEMOIZED_QUERY_VALUE in this) {
+            return this[MEMOIZED_QUERY_VALUE];
+          }
+          const url = this.url;
+          const parsed = (typeof url === 'string' && url.indexOf('?') === -1)
+            ? {}
+            : origQueryGetter.call(this);
+          this[MEMOIZED_QUERY_VALUE] = parsed;
+          return parsed;
+        },
+        set(value) {
+          this[MEMOIZED_QUERY_VALUE] = value;
+        },
+      });
+      app.request._wsQueryMemoized = true;
+      protoQueryMemoized = true;
+    }
   }
   if (app.response) {
     app.response.renderStream = renderStreamHelper;
