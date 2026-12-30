@@ -1003,5 +1003,153 @@ describe('Performance fast-path branch coverage & regressions', () => {
       logSilent.error('e');
       logSilent.log('l');
     });
+
+    it('covers plugins/security/index.js, core/realtime/core.js, and core/studio/inspector.js CRUD/raw query branches', async () => {
+      const { securityPlugin } = require('../../../plugins/security');
+      const { RealtimeClient } = require('../../../core/realtime/core');
+      const {
+        getTableRows,
+        insertRow,
+        updateRow,
+        deleteRow,
+        executeRawQuery,
+      } = require('../../../core/studio/inspector');
+
+      // 1. securityPlugin register + api + onRoutesReady + disabled sub-features
+      const appMock = {
+        _mw: [],
+        _settings: {},
+        use(fn) { this._mw.push(fn); },
+        set(k, v) { this._settings[k] = v; },
+      };
+      const regMock = { _s: new Map(), has(k) { return this._s.has(k); }, register(k, v) { this._s.set(k, v); } };
+      const sec = securityPlugin({ headers: {}, firewall: {}, honeypot: {}, bruteForce: {}, incidents: {} });
+      const ctxMock = { app: appMock, serviceRegistry: regMock };
+      sec.register(ctxMock);
+      expect(sec.api.getFirewall()).toBeTruthy();
+      expect(sec.api.getIncidentRecorder()).toBeTruthy();
+      sec.api.ban('1.2.3.4', { reason: 'test' });
+      expect(sec.api.isBanned('1.2.3.4').banned).toBe(true);
+      expect(sec.api.listBanned().total).toBeGreaterThanOrEqual(1);
+      expect(sec.api.getStats()).toBeTruthy();
+      expect(sec.api.audit(appMock)).toBeTruthy();
+      sec.api.unban('1.2.3.4');
+      expect(sec.api.isBanned('1.2.3.4').banned).toBe(false);
+
+      // Exercise request security middleware
+      const secReq = {};
+      appMock._mw[appMock._mw.length - 1](secReq, {}, () => {});
+      expect(secReq.security.isBanned('1.2.3.4').banned).toBe(false);
+      secReq.security.ban('5.6.7.8');
+      secReq.security.unban('5.6.7.8');
+
+      // onRoutesReady with adminApi & adminPanel: false
+      const registeredModules = [];
+      sec.onRoutesReady({ usePlugin: () => ({ registerModule: (m) => registeredModules.push(m) }) });
+      expect(registeredModules.length).toBe(1);
+
+      const secMinimal = securityPlugin({ headers: false, firewall: false, honeypot: false, bruteForce: false, adminPanel: false });
+      secMinimal.register({ app: null });
+      secMinimal.onRoutesReady({});
+
+      // 2. RealtimeClient lifecycle, capabilities, subscribe, send, perform, reconnect, reauthenticate, destroy
+      expect(() => new RealtimeClient({})).toThrow();
+      let connected = false;
+      const adapter = {
+        capabilities: { send: true, perform: true },
+        isConnected: () => connected,
+        connect: vi.fn(async () => { connected = true; }),
+        disconnect: vi.fn(() => { connected = false; }),
+        subscribe: vi.fn((id, params, cbs) => {
+          cbs.connected();
+          cbs.received({ msg: 'hi' });
+          return { unsubscribe: vi.fn(), send: vi.fn(), perform: vi.fn() };
+        }),
+        send: vi.fn(),
+        perform: vi.fn(),
+      };
+      const rt = new RealtimeClient({ adapter, autoConnect: false, isBrowser: true });
+      const events = [];
+      rt.on('connected', () => events.push('connected'));
+      rt.on('reconnected', () => events.push('reconnected'));
+      rt.once('disconnected', () => events.push('disconnected'));
+      const noopH = () => {};
+      rt.on('error', noopH);
+      rt.off('error', noopH);
+
+      await rt.connect();
+      expect(rt.isConnected()).toBe(true);
+      const sub = rt.subscribe('chat', { room: '1' }, { received: () => {} });
+      sub.send({ text: 'hello' });
+      sub.perform('ping', { n: 1 });
+      await rt.reconnect();
+      await rt.reauthenticate();
+      sub.unsubscribe();
+      rt.disconnect();
+      expect(events).toContain('connected');
+      expect(events).toContain('reconnected');
+      expect(events).toContain('disconnected');
+
+      // Destroyed guards + SSR guard
+      const ssrRt = new RealtimeClient({ adapter, autoConnect: false, isBrowser: false });
+      await ssrRt.connect();
+      await ssrRt.reauthenticate();
+      rt.destroy();
+      expect(rt.isConnected()).toBe(false);
+      await expect(rt.connect()).rejects.toThrow();
+      await expect(rt.reconnect()).rejects.toThrow();
+      await expect(rt.reauthenticate()).rejects.toThrow();
+      expect(() => rt.subscribe('x')).toThrow();
+
+      // 3. studio/inspector CRUD + executeRawQuery branches
+      const makeBuilder = () => {
+        const b = {
+          where: vi.fn(() => b),
+          orWhere: vi.fn(() => b),
+          orderBy: vi.fn(() => b),
+          limit: vi.fn(() => b),
+          offset: vi.fn(() => b),
+          clone: vi.fn(() => b),
+          count: vi.fn(async () => [{ c: 2 }]),
+          insert: vi.fn(async () => [1]),
+          update: vi.fn(async () => 1),
+          delete: vi.fn(async () => 1),
+          then: (resolve) => resolve([{ id: 1, title: 'Hi' }]),
+        };
+        return b;
+      };
+      const studioKnex = Object.assign(() => makeBuilder(), {
+        client: { dialect: 'sqlite3' },
+        raw: vi.fn(async (sql) => {
+          if (sql.startsWith('PRAGMA')) {
+            return [
+              { name: 'id', type: 'INTEGER', notnull: 1, dflt_value: null, pk: 1 },
+              { name: 'title', type: 'TEXT', notnull: 0, dflt_value: null, pk: 0 },
+            ];
+          }
+          if (sql === 'SELECT_OBJ') return { rows: [{ a: 1 }], rowCount: 1 };
+          if (sql === 'SELECT_RES') return { results: [{ b: 2 }], meta: { changes: 1 } };
+          if (sql === 'SELECT_SINGLE') return { ok: true };
+          return [{ x: 1 }];
+        }),
+      });
+
+      const pageRes = await getTableRows(studioKnex, 'posts', { page: 1, limit: 10, sort: 'title', order: 'desc', search: 'hi' });
+      expect(pageRes.total).toBe(2);
+      expect(pageRes.pkField).toBe('id');
+      await expect(getTableRows(studioKnex, 'posts', { sort: 'unknown_col' })).rejects.toThrow();
+
+      expect((await insertRow(studioKnex, 'posts', { title: 'New' })).success).toBe(true);
+      expect((await updateRow(studioKnex, 'posts', 1, { title: 'Upd' })).updated).toBe(1);
+      expect((await deleteRow(studioKnex, 'posts', 1)).deleted).toBe(1);
+      await expect(updateRow(studioKnex, 'posts', 1, { title: 'x' }, 'bad_pk')).rejects.toThrow();
+      await expect(deleteRow(studioKnex, 'posts', 1, 'bad_pk')).rejects.toThrow();
+
+      expect((await executeRawQuery(studioKnex, 'SELECT 1')).rows).toEqual([{ x: 1 }]);
+      expect((await executeRawQuery(studioKnex, 'SELECT_OBJ')).rows).toEqual([{ a: 1 }]);
+      expect((await executeRawQuery(studioKnex, 'SELECT_RES')).rows).toEqual([{ b: 2 }]);
+      expect((await executeRawQuery(studioKnex, 'SELECT_SINGLE')).rows).toEqual([{ ok: true }]);
+      await expect(executeRawQuery(studioKnex, 123)).rejects.toThrow(TypeError);
+    });
   });
 });
