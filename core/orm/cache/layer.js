@@ -333,9 +333,10 @@ class OrmCacheLayer {
    * @param {Array<string|Object>|string|Object} [includes]
    */
   shouldBypassRead(model, knex, includes) {
-    if (!this.provider) return true;
-    if (!this.strategyFor(model)) return true;
-    if (model && model.rls) return true;
+    if (!this.provider || !model) return true;
+    const strategy = model._cacheStrategy !== undefined ? model._cacheStrategy : this.strategyFor(model);
+    if (!strategy) return true;
+    if (model.rls) return true;
     if (isTransactionKnex(knex)) return true;
     if (includes && (!Array.isArray(includes) || includes.length > 0)) {
       const inspected = this._inspectIncludes(model, includes);

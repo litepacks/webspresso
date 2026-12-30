@@ -180,7 +180,24 @@ class TaggedLruCache {
    * Retrieve item by key
    */
   get(key) {
-    return this.lru.get(key);
+    const lru = this.lru;
+    const entry = lru._store.get(key);
+    if (!entry) {
+      lru.misses++;
+      return undefined;
+    }
+    if (entry.expiresAt > 0 && Date.now() > entry.expiresAt) {
+      lru.expirations++;
+      lru.misses++;
+      lru._removeEntry(key, entry, 'expire');
+      return undefined;
+    }
+    if (lru._store.size > 1) {
+      lru._store.delete(key);
+      lru._store.set(key, entry);
+    }
+    lru.hits++;
+    return lru.cloneOnRead ? safeClone(entry.value) : entry.value;
   }
 
   /**

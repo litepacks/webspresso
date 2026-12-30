@@ -166,6 +166,27 @@ function sanitizeInput(input) {
   if (input === null || typeof input !== 'object') {
     return input;
   }
+  // Fast flat-object scan: avoids hasDangerousKeys() call on common flat request payloads
+  if (!Array.isArray(input)) {
+    let seen = null;
+    for (const key in input) {
+      if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        return _sanitizeRecursive(input, 0, new WeakMap());
+      }
+      const val = input[key];
+      if (val !== null && typeof val === 'object') {
+        if (seen === null) {
+          seen = new WeakSet();
+          seen.add(input);
+        }
+        if (hasDangerousKeys(val, 1, seen)) {
+          return _sanitizeRecursive(input, 0, new WeakMap());
+        }
+      }
+    }
+    return input;
+  }
   if (!hasDangerousKeys(input)) {
     return input;
   }
