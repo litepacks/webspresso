@@ -1813,7 +1813,11 @@ function createApp(options = {}) {
   }
 
   // Mount flash middleware AFTER auth/session middleware so req.session is available on GET redirects
-  app.use(createFlashMiddleware(flashConfig));
+  const flashMw = createFlashMiddleware(flashConfig);
+  if (typeof flashMw.installOnApp === 'function') {
+    flashMw.installOnApp(app);
+  }
+  app.use(flashMw);
 
   // Feature Flags & Canary Traffic Splitter
   const flagsOpt = options.flags;

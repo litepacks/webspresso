@@ -453,13 +453,21 @@ function createAuthMiddleware(authManager) {
  */
 function setupAuthMiddleware(app, authManager) {
   const middleware = createAuthMiddleware(authManager);
-  
-  // Apply global middleware
-  app.use(middleware.cookie);
-  app.use(middleware.session);
+  const { cookie, session, authenticate } = middleware;
+
+  // Fuse cookie + session + authenticate into a single Express middleware layer
+  // (eliminates 2 Express Layer.handle_request + next() hops per HTTP request)
+  app.use(function webspressoAuthPipeline(req, res, next) {
+    cookie(req, res, (cookieErr) => {
+      if (cookieErr) return next(cookieErr);
+      session(req, res, (sessionErr) => {
+        if (sessionErr) return next(sessionErr);
+        authenticate(req, res, next);
+      });
+    });
+  });
   app._webspressoSessionInitialized = true;
-  app.use(middleware.authenticate);
-  
+
   return middleware;
 }
 

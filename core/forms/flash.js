@@ -354,7 +354,25 @@ function createFlashMiddleware(options = {}) {
     return this;
   }
 
-  return function flashMiddleware(req, res, next) {
+  function attachToPrototypes(app) {
+    if (!app) return false;
+    if (app.request) {
+      app.request.__flash = EMPTY_FLASH;
+      app.request.__outgoingFlash = null;
+      app.request.flash = flash;
+      app.request.old = old;
+    }
+    if (app.response) {
+      app.response.withInput = withInput;
+      app.response.withErrors = withErrors;
+      app.response.withFlash = withFlash;
+    }
+    return Boolean(app.request && app.response);
+  }
+
+  let protoInstalled = false;
+
+  function flashMiddleware(req, res, next) {
     if (options.secret && !req.secret) {
       req.secret = options.secret;
     }
@@ -363,6 +381,21 @@ function createFlashMiddleware(options = {}) {
     const hasSessionFlash = Boolean(req.session && req.session[FLASH_SESSION_KEY]);
     const hasSignedCookie = Boolean(req.signedCookies && cookieName in req.signedCookies);
     const hasPlainCookie = Boolean(req.cookies && req.cookies[cookieName]);
+
+    if (!hasSessionFlash && !hasSignedCookie && !hasPlainCookie) {
+      if (!protoInstalled || req.flash !== flash) {
+        req.__flash = EMPTY_FLASH;
+        req.__outgoingFlash = null;
+        if (!res.req) res.req = req;
+        if (!req.res) req.res = res;
+        req.flash = flash;
+        req.old = old;
+        res.withInput = withInput;
+        res.withErrors = withErrors;
+        res.withFlash = withFlash;
+      }
+      return next();
+    }
 
     let incomingFlash = EMPTY_FLASH;
 
@@ -401,14 +434,23 @@ function createFlashMiddleware(options = {}) {
     if (!res.req) res.req = req;
     if (!req.res) req.res = res;
 
-    req.flash = flash;
-    req.old = old;
-    res.withInput = withInput;
-    res.withErrors = withErrors;
-    res.withFlash = withFlash;
+    if (!protoInstalled || req.flash !== flash) {
+      req.flash = flash;
+      req.old = old;
+      res.withInput = withInput;
+      res.withErrors = withErrors;
+      res.withFlash = withFlash;
+    }
 
     next();
+  }
+
+  flashMiddleware.installOnApp = (app) => {
+    protoInstalled = attachToPrototypes(app);
+    return flashMiddleware;
   };
+
+  return flashMiddleware;
 }
 
 module.exports = {
