@@ -78,7 +78,7 @@ const {
   withRetry,
 } = require('../core/resilience');
 const { createFlashMiddleware } = require('../core/forms/flash');
-const { createBouncerMiddleware } = require('../core/auth/bouncer');
+const { createBouncerMiddleware, installBouncerOnPrototype } = require('../core/auth/bouncer');
 const {
   WebspressoError,
   HttpError,
@@ -1833,16 +1833,24 @@ function createApp(options = {}) {
       evaluate: () => noopFlagsEval,
       all: () => noopEmptyObj,
     });
-    app.use((req, _res, next) => {
-      req.hasFeature = noopHasFeature;
-      req.getVariant = noopGetVariant;
-      req.flags = noopFlags;
-      next();
-    });
+    if (app.request) {
+      app.request.hasFeature = noopHasFeature;
+      app.request.getVariant = noopGetVariant;
+      app.request.flags = noopFlags;
+    } else {
+      app.use((req, _res, next) => {
+        req.hasFeature = noopHasFeature;
+        req.getVariant = noopGetVariant;
+        req.flags = noopFlags;
+        next();
+      });
+    }
   }
 
-  // Bouncer authorization middleware (AdonisJS Bouncer & Django Permissions-inspired)
-  app.use(createBouncerMiddleware());
+  // Bouncer authorization: install lazy getter once on app.request prototype to avoid a per-request middleware layer
+  if (!installBouncerOnPrototype(app.request)) {
+    app.use(createBouncerMiddleware());
+  }
 
   // Under Vitest, shared API fixtures use `fixtureRequireAuth`; default no-op unless overridden.
   const runsUnderVitest = process.env.VITEST === 'true' || process.env.VITEST_WORKER_ID !== undefined;

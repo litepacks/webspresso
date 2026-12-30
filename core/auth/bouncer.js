@@ -276,8 +276,17 @@ function createBouncerMiddleware(options = {}) {
   };
 }
 
+function installBouncerOnPrototype(proto, options = {}) {
+  if (!proto) return false;
+  const policyManager = options.policyManager || defaultPolicyManager;
+  proto[BOUNCER_POLICY_MANAGER_KEY] = policyManager;
+  Object.defineProperty(proto, 'bouncer', BOUNCER_DESCRIPTOR);
+  return true;
+}
+
 module.exports = {
   Bouncer,
   createBouncer,
   createBouncerMiddleware,
+  installBouncerOnPrototype,
 };
