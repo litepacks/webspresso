@@ -1631,6 +1631,75 @@ function mountPages(app, options) {
   const ssrStatic = ssrRoutes.filter((r) => routeRegistrationMeta(r.routePath).tier === 0);
   const ssrDynamic = ssrRoutes.filter((r) => routeRegistrationMeta(r.routePath).tier !== 0);
 
+  const API_CTX_TR_KEY = Symbol('wsApiCtxTr');
+  const API_CTX_DESCRIPTORS = {
+    query: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return this.req.query || {};
+      },
+    },
+    service: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return this.req.service;
+      },
+    },
+    locale: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        let tr = this[API_CTX_TR_KEY];
+        if (!tr) {
+          tr = getTranslatorForRequest(this.req, this._trOpts);
+          this[API_CTX_TR_KEY] = tr;
+        }
+        return tr.locale;
+      },
+    },
+    t: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        let tr = this[API_CTX_TR_KEY];
+        if (!tr) {
+          tr = getTranslatorForRequest(this.req, this._trOpts);
+          this[API_CTX_TR_KEY] = tr;
+        }
+        return tr.t;
+      },
+    },
+    sse: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const res = this.res;
+        return (sourceOrOptions, maybeOptions) =>
+          res && typeof res.sse === 'function' ? res.sse(sourceOrOptions, maybeOptions) : null;
+      },
+    },
+    streamText: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const res = this.res;
+        return (sourceOrCallback, maybeOptions) =>
+          res && typeof res.streamText === 'function' ? res.streamText(sourceOrCallback, maybeOptions) : null;
+      },
+    },
+    streamJson: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const res = this.res;
+        return (sourceOrCallback, maybeOptions) =>
+          res && typeof res.streamJson === 'function' ? res.streamJson(sourceOrCallback, maybeOptions) : null;
+      },
+    },
+  };
+
   /** Register API routes (shared by static phase and dynamic phase). */
   const registerApiRoutes = (routes) => {
     for (const route of routes) {
@@ -1642,6 +1711,10 @@ function mountPages(app, options) {
       let lastRouteMtime = null;
       let lastMiddlewareSig = null;
       let preCompiledSchema = null;
+      const hasWildcard = route.routePath.includes('*');
+      const routeDir = route.routeDir || (route.fullPath ? path.dirname(route.fullPath) : '');
+      const trOpts = { pagesDir: absolutePagesDir, routeDir, isDev };
+      let cachedCascadingMw = null;
 
       // In production, eager-load to compile schemas & fail fast at startup
       if (!isDev) {
@@ -1660,6 +1733,7 @@ function mountPages(app, options) {
         preResolvedMw = handler.middleware
           ? resolveMiddlewares(handler.middleware, middlewares)
           : EMPTY_ARRAY;
+        cachedCascadingMw = loadCascadingMiddlewares(absolutePagesDir, route.file, middlewares, false);
         try {
           preCompiledSchema = compileSchema(route.fullPath, handler);
         } catch (schemaErr) {
@@ -1669,7 +1743,7 @@ function mountPages(app, options) {
       
       app[route.method](route.routePath, async (req, res, next) => {
         try {
-          if (route.routePath.includes('*') && req.params) {
+          if (hasWildcard && req.params) {
             for (const val of Object.values(req.params)) {
               if (Array.isArray(val) && req.params[0] === undefined) {
                 req.params[0] = val.join('/');
@@ -1681,7 +1755,8 @@ function mountPages(app, options) {
           if (db != null && !req.db) {
             req.db = db;
           }
-          if (serviceRegistry != null && !req.service) {
+          // Use `in` check to avoid eagerly triggering app.request's lazy `service` getter
+          if (serviceRegistry != null && !('service' in req)) {
             req.service = (name, input, opts) =>
               serviceRegistry.call(name, input, { req, res, db }, opts);
           }
@@ -1749,8 +1824,10 @@ function mountPages(app, options) {
           const routeMw = preResolvedMw || EMPTY_ARRAY;
 
           // Run cascading folder middlewares (_middleware.js) before schema validation (auth & rate-limit first)
-          const cascadingMw = loadCascadingMiddlewares(absolutePagesDir, route.file, middlewares, isDev);
-          if (cascadingMw.length) {
+          const cascadingMw = isDev
+            ? loadCascadingMiddlewares(absolutePagesDir, route.file, middlewares, true)
+            : cachedCascadingMw;
+          if (cascadingMw && cascadingMw.length) {
             await runMiddlewareChain(cascadingMw, req, res);
             if (res.headersSent) return;
           }
@@ -1768,7 +1845,7 @@ function mountPages(app, options) {
               const translatedIssues = translateValidationIssues(err.issues, {
                 req,
                 pagesDir: absolutePagesDir,
-                routeDir: route.routeDir || (route.fullPath ? path.dirname(route.fullPath) : ''),
+                routeDir,
                 isDev,
               });
               // Same envelope as other framework errors (status/error/message/code) plus issues
@@ -1784,40 +1861,20 @@ function mountPages(app, options) {
             throw err;
           }
 
-          const tr = getTranslatorForRequest(req, {
-            pagesDir: absolutePagesDir,
-            routeDir: route.routeDir || (route.fullPath ? path.dirname(route.fullPath) : ''),
-            isDev,
-          });
           appendLocaleVaryHeader(res);
 
-          const apiCtx = Object.assign((err) => next(err), {
-            req,
-            res,
-            next,
-            params: req.params || {},
-            query: req.query || {},
-            body: req.body || {},
-            input: req.input,
-            locale: tr.locale,
-            t: tr.t,
-            service: req.service,
-            db,
-            get sse() {
-              return (sourceOrOptions, maybeOptions) =>
-                res && typeof res.sse === 'function' ? res.sse(sourceOrOptions, maybeOptions) : null;
-            },
-            get streamText() {
-              return (sourceOrCallback, maybeOptions) =>
-                res && typeof res.streamText === 'function' ? res.streamText(sourceOrCallback, maybeOptions) : null;
-            },
-            get streamJson() {
-              return (sourceOrCallback, maybeOptions) =>
-                res && typeof res.streamJson === 'function' ? res.streamJson(sourceOrCallback, maybeOptions) : null;
-            },
-            result: apiResult,
-            apiResult,
-          });
+          const apiCtx = (err) => next(err);
+          apiCtx.req = req;
+          apiCtx.res = res;
+          apiCtx.next = next;
+          apiCtx.params = req.params || {};
+          apiCtx.body = req.body || {};
+          apiCtx.input = req.input;
+          apiCtx.db = db;
+          apiCtx.result = apiResult;
+          apiCtx.apiResult = apiResult;
+          apiCtx._trOpts = trOpts;
+          Object.defineProperties(apiCtx, API_CTX_DESCRIPTORS);
 
           ensureRequestMemo(req, apiCtx);
           if (res && !res.apiResult) {
