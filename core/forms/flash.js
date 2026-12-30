@@ -378,7 +378,7 @@ function createFlashMiddleware(options = {}) {
     }
 
     // Fast-path: most requests (APIs, probes, static/initial page loads) carry no flash state
-    const hasSessionFlash = Boolean(req.session && req.session[FLASH_SESSION_KEY]);
+    const hasSessionFlash = Boolean(!req._wsLazySession && req.session && req.session[FLASH_SESSION_KEY]);
     const hasSignedCookie = Boolean(req.signedCookies && cookieName in req.signedCookies);
     const hasPlainCookie = Boolean(req.cookies && req.cookies[cookieName]);
 

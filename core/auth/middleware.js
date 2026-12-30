@@ -45,9 +45,10 @@ function createAuthMiddleware(authManager) {
    * Sets up express-session with secure cookie enforcement
    */
   const sessionCookieName = sessionConfig.name || 'connect.sid';
+  const saveUninitialized = Boolean(sessionConfig.saveUninitialized);
   const rawSessionMiddleware = session({
     resave: sessionConfig.resave ?? false,
-    saveUninitialized: sessionConfig.saveUninitialized ?? false,
+    saveUninitialized,
     ...sessionConfig,
     cookie: {
       httpOnly: true,
@@ -57,16 +58,97 @@ function createAuthMiddleware(authManager) {
     },
   });
 
-  // Fast-path: bypass express-session on stateless Bearer JWT requests that carry no session cookie
+  const noop = () => {};
+  let lazySessionProtoInstalled = false;
+
+  function materializeLazySession(req) {
+    if (!req._wsLazySession) return;
+    req._wsLazySession = false;
+    const res = req._wsLazySessionRes || req.res;
+    req._wsLazySessionRes = null;
+    if (res) {
+      rawSessionMiddleware(req, res, noop);
+    }
+  }
+
+  const LAZY_SESSION_DESCRIPTORS = {
+    session: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        if (!this._wsLazySession) return undefined;
+        materializeLazySession(this);
+        return Object.prototype.hasOwnProperty.call(this, 'session') ? this.session : undefined;
+      },
+      set(val) {
+        this._wsLazySession = false;
+        this._wsLazySessionRes = null;
+        Object.defineProperty(this, 'session', {
+          value: val,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+      },
+    },
+    sessionID: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        if (!this._wsLazySession) return undefined;
+        materializeLazySession(this);
+        return Object.prototype.hasOwnProperty.call(this, 'sessionID') ? this.sessionID : undefined;
+      },
+      set(val) {
+        this._wsLazySession = false;
+        this._wsLazySessionRes = null;
+        Object.defineProperty(this, 'sessionID', {
+          value: val,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+      },
+    },
+    sessionStore: {
+      configurable: true,
+      enumerable: true,
+      get() {
+        if (!this._wsLazySession) return undefined;
+        materializeLazySession(this);
+        return Object.prototype.hasOwnProperty.call(this, 'sessionStore') ? this.sessionStore : undefined;
+      },
+      set(val) {
+        this._wsLazySession = false;
+        this._wsLazySessionRes = null;
+        Object.defineProperty(this, 'sessionStore', {
+          value: val,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+      },
+    },
+  };
+
+  // Fast-path: bypass express-session on stateless Bearer JWT requests or cookie-less requests
+  // (when saveUninitialized is false, session is materialized synchronously on first req.session access)
   const sessionMiddleware = (req, res, next) => {
     const hdrs = req.headers;
-    if (hdrs) {
-      const auth = hdrs.authorization || hdrs.Authorization;
+    const cookieHdr = hdrs && hdrs.cookie;
+    const hasSessionCookie = Boolean(cookieHdr && cookieHdr.includes(sessionCookieName));
+    if (!hasSessionCookie) {
+      const auth = hdrs && (hdrs.authorization || hdrs.Authorization);
       if (auth && (auth.startsWith('Bearer ') || auth.startsWith('bearer '))) {
-        const cookieHdr = hdrs.cookie;
-        if (!cookieHdr || !cookieHdr.includes(sessionCookieName)) {
-          return next();
+        return next();
+      }
+      if (!saveUninitialized && !Object.prototype.hasOwnProperty.call(req, 'session')) {
+        req._wsLazySession = true;
+        req._wsLazySessionRes = res;
+        if (!lazySessionProtoInstalled) {
+          Object.defineProperties(req, LAZY_SESSION_DESCRIPTORS);
         }
+        return next();
       }
     }
     return rawSessionMiddleware(req, res, next);
@@ -127,9 +209,15 @@ function createAuthMiddleware(authManager) {
     : null;
 
   function installAuthOnApp(app) {
-    if (AUTH_HELPER_DESC && app && app.request) {
-      Object.defineProperty(app.request, 'auth', AUTH_HELPER_DESC);
-      authProtoInstalled = true;
+    if (app && app.request) {
+      if (AUTH_HELPER_DESC) {
+        Object.defineProperty(app.request, 'auth', AUTH_HELPER_DESC);
+        authProtoInstalled = true;
+      }
+      if (!saveUninitialized) {
+        Object.defineProperties(app.request, LAZY_SESSION_DESCRIPTORS);
+        lazySessionProtoInstalled = true;
+      }
     }
   }
 
@@ -141,7 +229,7 @@ function createAuthMiddleware(authManager) {
   function authenticate(req, res, next) {
     const hdrs = req.headers;
     const hasAuthHdr = Boolean(hdrs && (hdrs.authorization || hdrs.Authorization));
-    const hasSessionUser = Boolean(req.session && req.session.userId);
+    const hasSessionUser = Boolean(!req._wsLazySession && req.session && req.session.userId);
     const hasRememberCookie = Boolean(
       (req.signedCookies && req.signedCookies[rememberCookieName]) ||
       (req.cookies && req.cookies[rememberCookieName])
@@ -518,6 +606,11 @@ function setupAuthMiddleware(app, authManager, opts = {}) {
     (typeof authManager.getSessionConfig === 'function'
       ? authManager.getSessionConfig()?.secret
       : null) ?? authManager.config?.session?.secret ?? opts.cookieSecret;
+  const saveUninitialized = Boolean(
+    (typeof authManager.getSessionConfig === 'function'
+      ? authManager.getSessionConfig()?.saveUninitialized
+      : authManager.config?.session?.saveUninitialized)
+  );
 
   // Fuse cookie + session + authenticate into a single Express middleware layer
   // with a zero-closure synchronous fast-path when no Cookie header is present.
@@ -529,6 +622,11 @@ function setupAuthMiddleware(app, authManager, opts = {}) {
       if (sessionSecret && !req.secret) req.secret = sessionSecret;
       const auth = hdrs && (hdrs.authorization || hdrs.Authorization);
       if (auth && (auth.startsWith('Bearer ') || auth.startsWith('bearer '))) {
+        return authenticate(req, res, next);
+      }
+      if (!saveUninitialized) {
+        req._wsLazySession = true;
+        req._wsLazySessionRes = res;
         return authenticate(req, res, next);
       }
       return session(req, res, (sessionErr) => {
