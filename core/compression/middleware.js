@@ -124,20 +124,30 @@ function createCompressionMiddleware(options = {}) {
     let pendingWriteHead = null;
     let downstreamPaused = false;
 
-    // Prevent Content-Length header mismatch once compression starts
-    res.setHeader = function(field, val) {
-      if (
-        typeof field === 'string' &&
-        field.length === 14 &&
-        (field.charCodeAt(0) === 99 || field.charCodeAt(0) === 67) &&
-        field.toLowerCase() === 'content-length'
-      ) {
-        if (shouldCompress || res.getHeader('Content-Encoding')) {
-          return res;
+    // Defer installing the Content-Length setHeader guard until compression actually starts
+    // (or immediately if Content-Encoding is already set on entry). This avoids wrapping
+    // every middleware/route res.setHeader() call on the hot path.
+    let setHeaderGuarded = false;
+    function installSetHeaderGuard() {
+      if (setHeaderGuarded) return;
+      setHeaderGuarded = true;
+      res.setHeader = function(field, val) {
+        if (
+          typeof field === 'string' &&
+          field.length === 14 &&
+          (field.charCodeAt(0) === 99 || field.charCodeAt(0) === 67) &&
+          field.toLowerCase() === 'content-length'
+        ) {
+          if (shouldCompress || res.getHeader('Content-Encoding')) {
+            return res;
+          }
         }
-      }
-      return _setHeader.call(res, field, val);
-    };
+        return _setHeader.call(res, field, val);
+      };
+    }
+    if (res.getHeader('Content-Encoding')) {
+      installSetHeaderGuard();
+    }
 
     function checkCanCompress() {
       if (res._noCompression || res.locals?.compress === false || res.shouldCompress === false) {
@@ -168,6 +178,7 @@ function createCompressionMiddleware(options = {}) {
       headersFlushed = true;
 
       if (compressing && encoding) {
+        installSetHeaderGuard();
         appendVary(res, 'Accept-Encoding');
         if (typeof contentLength === 'number') {
           _setHeader.call(res, 'Content-Length', contentLength);
