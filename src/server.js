@@ -1898,8 +1898,19 @@ function createApp(options = {}) {
     process.env.SESSION_SECRET ||
     undefined;
 
-  const cookieParser = require('cookie-parser');
-  app.use(cookieParser(cookieSecret));
+  if (!authManager) {
+    const cookieParser = require('cookie-parser');
+    const rawCookieParser = cookieParser(cookieSecret);
+    app.use(function fastCookieParser(req, res, next) {
+      if (!req.headers || !req.headers.cookie) {
+        if (!req.cookies) req.cookies = {};
+        if (!req.signedCookies) req.signedCookies = {};
+        if (cookieSecret && !req.secret) req.secret = cookieSecret;
+        return next();
+      }
+      return rawCookieParser(req, res, next);
+    });
+  }
 
   const flashConfig = typeof options.flash === 'object' ? { ...options.flash } : {};
   if (cookieSecret && flashConfig.secret === undefined) {
@@ -1919,7 +1930,7 @@ function createApp(options = {}) {
   let authMiddleware = null;
   if (authManager) {
     const { setupAuthMiddleware } = require('../core/auth');
-    authMiddleware = setupAuthMiddleware(app, authManager);
+    authMiddleware = setupAuthMiddleware(app, authManager, { cookieSecret });
     
     // Add auth middleware to named middlewares for route config
     middlewares.auth = authMiddleware.auth;

@@ -100,6 +100,7 @@ function createAuthMiddleware(authManager) {
 
   const rememberCookieName = config.rememberMe?.cookieName || 'remember_token';
   const hasCreateRequestAuth = typeof authManager.createRequestAuth === 'function';
+  let authProtoInstalled = false;
   const AUTH_HELPER_DESC = hasCreateRequestAuth
     ? {
         configurable: true,
@@ -125,6 +126,13 @@ function createAuthMiddleware(authManager) {
       }
     : null;
 
+  function installAuthOnApp(app) {
+    if (AUTH_HELPER_DESC && app && app.request) {
+      Object.defineProperty(app.request, 'auth', AUTH_HELPER_DESC);
+      authProtoInstalled = true;
+    }
+  }
+
   /**
    * Authenticate middleware
    * Loads user from Bearer JWT header, session, or remember me token
@@ -143,7 +151,9 @@ function createAuthMiddleware(authManager) {
       req.user = null;
       if (AUTH_HELPER_DESC) {
         if (!req.res) req.res = res;
-        Object.defineProperty(req, 'auth', AUTH_HELPER_DESC);
+        if (!authProtoInstalled) {
+          Object.defineProperty(req, 'auth', AUTH_HELPER_DESC);
+        }
       }
       return next();
     }
@@ -486,6 +496,7 @@ function createAuthMiddleware(authManager) {
     guest: requireGuest,
     twoFactor: require2Fa,
     totp: require2Fa,
+    installOnApp: installAuthOnApp,
   };
 }
 
@@ -493,15 +504,20 @@ function createAuthMiddleware(authManager) {
  * Setup auth middleware on Express app
  * @param {Object} app - Express app
  * @param {import('./manager').AuthManager} authManager - Auth manager
+ * @param {Object} [opts] - Optional setup options
+ * @param {string} [opts.cookieSecret] - Fallback cookie secret
  * @returns {Object} Middleware functions for use in routes
  */
-function setupAuthMiddleware(app, authManager) {
+function setupAuthMiddleware(app, authManager, opts = {}) {
   const middleware = createAuthMiddleware(authManager);
+  if (typeof middleware.installOnApp === 'function') {
+    middleware.installOnApp(app);
+  }
   const { cookie, session, authenticate } = middleware;
   const sessionSecret =
     (typeof authManager.getSessionConfig === 'function'
       ? authManager.getSessionConfig()?.secret
-      : null) ?? authManager.config?.session?.secret;
+      : null) ?? authManager.config?.session?.secret ?? opts.cookieSecret;
 
   // Fuse cookie + session + authenticate into a single Express middleware layer
   // with a zero-closure synchronous fast-path when no Cookie header is present.
