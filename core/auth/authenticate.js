@@ -20,33 +20,41 @@ async function authenticateRequest(req, res, authManager) {
   // Initialize req.user as null
   req.user = null;
 
-  // Create request-bound auth helper if method exists
-  if (typeof authManager.createRequestAuth === 'function') {
+  // Create request-bound auth helper only when not already provided lazily on req prototype
+  if (res && !req.res) req.res = res;
+  if (!('auth' in req) && typeof authManager.createRequestAuth === 'function') {
     req.auth = authManager.createRequestAuth(req, res);
   }
 
   // 1. Check Bearer JWT token header first (case-insensitive per RFC 6750)
   const authHeader = req.headers?.authorization || req.headers?.Authorization;
-  if (authHeader && /^Bearer\s+/i.test(authHeader)) {
-    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    try {
-      const payload = authManager.verifyJwt(token);
-      req.token = token;
-      req.jwtPayload = payload;
-      if (payload.id && typeof authManager.findUserById === 'function') {
-        const user = await authManager.findUserById(payload.id);
-        req.user = user || null;
-      } else {
-        req.user = payload;
+  if (authHeader) {
+    let token = null;
+    if (authHeader.startsWith('Bearer ') || authHeader.startsWith('bearer ')) {
+      token = authHeader.slice(7).trim();
+    } else if (/^Bearer\s+/i.test(authHeader)) {
+      token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    }
+    if (token !== null) {
+      try {
+        const payload = authManager.verifyJwt(token);
+        req.token = token;
+        req.jwtPayload = payload;
+        if (payload.id && typeof authManager.findUserById === 'function') {
+          const user = await authManager.findUserById(payload.id);
+          req.user = user || null;
+        } else {
+          req.user = payload;
+        }
+        return req.user;
+      } catch (jwtErr) {
+        // Invalid or expired JWT token header
       }
-      return req.user;
-    } catch (jwtErr) {
-      // Invalid or expired JWT token header
     }
   }
 
   // 2. Try to load user from session if not authenticated by JWT
-  if (!req.user && req.session?.userId) {
+  if (!req.user && !req._wsLazySession && req.session?.userId) {
     let isSessionValid = true;
     if (authManager.sessionManager && req.sessionID) {
       isSessionValid = await authManager.isSessionValid(req.sessionID, req.session.userId);
