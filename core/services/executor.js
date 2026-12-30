@@ -30,6 +30,7 @@ const {
 const { runWithContext, requestContextStorage } = require('../context/request');
 
 const SERVICE_CALL_STACK_SYMBOL = Symbol.for('webspresso.service.call_stack');
+const MEMO_CACHE_MISS = Symbol.for('webspresso.memoCacheMiss');
 const EXECUTION_REGISTRY_KEY = Symbol('wsExecRegistry');
 const ATTEMPT_CONTROLLER_KEY = Symbol('wsAttemptController');
 
@@ -273,6 +274,47 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
   // Check authorization requirements (skip async hop when no auth guard is configured)
   if (serviceDef.auth || options.auth) {
     await checkServiceAuth(serviceDef, inputCtx, options);
+  }
+
+  // Zero-overhead local memoized cache fast-path:
+  // When a service is memoized locally with no schema/hooks/middleware/transaction/event listeners,
+  // a cache hit returns immediately without ALS re-entry, Object.create chains, or coarse timers.
+  if (
+    serviceDef.memoize &&
+    typeof serviceDef.memoize.peekSync === 'function' &&
+    !serviceDef.schema &&
+    options.transaction !== true &&
+    serviceDef.transaction !== true &&
+    (!registry.middlewares || registry.middlewares.length === 0) &&
+    (!serviceDef.middleware || serviceDef.middleware.length === 0) &&
+    (!registry.beforeHooks || registry.beforeHooks.length === 0) &&
+    (!serviceDef.before || serviceDef.before.length === 0) &&
+    (!registry.afterHooks || registry.afterHooks.length === 0) &&
+    (!serviceDef.after || serviceDef.after.length === 0)
+  ) {
+    const fastDispatcher = registry.events || inputCtx.events || null;
+    let fastHasEvents = false;
+    if (fastDispatcher) {
+      if (typeof fastDispatcher._listenerVersion === 'number' && typeof fastDispatcher.hasListeners === 'function') {
+        if (fastDispatcher._serviceHooksVer !== fastDispatcher._listenerVersion) {
+          fastDispatcher._serviceHooksVer = fastDispatcher._listenerVersion;
+          fastDispatcher._hasServiceHooks =
+            fastDispatcher.hasListeners('service:before') || fastDispatcher.hasListeners('service:after');
+        }
+        fastHasEvents = fastDispatcher._hasServiceHooks;
+      } else {
+        fastHasEvents = typeof fastDispatcher.hasListeners === 'function'
+          ? (fastDispatcher.hasListeners('service:before') || fastDispatcher.hasListeners('service:after'))
+          : typeof fastDispatcher.emit === 'function';
+      }
+    }
+    if (!fastHasEvents) {
+      const sanitizedFast = sanitizeInput(input);
+      const hit = serviceDef.memoize.peekSync(sanitizedFast, inputCtx);
+      if (hit !== MEMO_CACHE_MISS) {
+        return hit;
+      }
+    }
   }
 
   // Check call stack depth for circular service invocations

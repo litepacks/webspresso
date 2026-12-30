@@ -15,9 +15,56 @@ const parseTtlMs = parseDurationMs;
  * @param {WeakMap} [seen]
  * @returns {*} Cloned value
  */
-function safeClone(value, seen = null) {
+function safeClone(value, seen = null, depth = 0) {
   if (value === null || typeof value !== 'object') {
     return value;
+  }
+  // Fast V8 plain-JS clone for common service return shapes (plain objects, arrays, Dates)
+  if (!seen && depth < 16) {
+    if (Array.isArray(value)) {
+      const len = value.length;
+      const out = new Array(len);
+      for (let i = 0; i < len; i++) {
+        const item = value[i];
+        if (item === null || typeof item !== 'object') {
+          out[i] = item;
+        } else if (item.constructor === Object) {
+          const row = {};
+          for (const k in item) {
+            if (!Object.prototype.hasOwnProperty.call(item, k)) continue;
+            const v = item[k];
+            row[k] = v !== null && typeof v === 'object' ? safeClone(v, null, depth + 2) : v;
+          }
+          out[i] = row;
+        } else if (item instanceof Date) {
+          out[i] = new Date(item.getTime());
+        } else {
+          out[i] = safeClone(item, null, depth + 1);
+        }
+      }
+      return out;
+    }
+    if (value.constructor === Object) {
+      const out = {};
+      for (const k in value) {
+        if (!Object.prototype.hasOwnProperty.call(value, k)) continue;
+        const v = value[k];
+        if (v === null || typeof v !== 'object') {
+          out[k] = v;
+        } else if (v instanceof Date) {
+          out[k] = new Date(v.getTime());
+        } else {
+          out[k] = safeClone(v, null, depth + 1);
+        }
+      }
+      return out;
+    }
+    if (value instanceof Date) {
+      return new Date(value.getTime());
+    }
+    if (Buffer.isBuffer(value)) {
+      return Buffer.from(value);
+    }
   }
   if (!seen && typeof structuredClone === 'function') {
     try {
@@ -78,7 +125,7 @@ function safeClone(value, seen = null) {
  * @param {WeakSet} [seen] - Seen objects for circular reference detection
  * @returns {string} Serialized cache key
  */
-function stableCacheKey(input, seen = new WeakSet()) {
+function stableCacheKey(input, seen = null) {
   if (input === undefined) return '__undefined__';
   if (input === null) return '__null__';
 
@@ -91,7 +138,20 @@ function stableCacheKey(input, seen = new WeakSet()) {
   if (type === 'function') return `[Function: ${input.name || 'anonymous'}]`;
 
   if (type === 'object') {
-    if (seen.has(input)) {
+    // Fast-path empty plain object (most common input for cached list/summary services)
+    if (input.constructor === Object) {
+      let hasAny = false;
+      for (const k in input) {
+        if (Object.prototype.hasOwnProperty.call(input, k)) {
+          hasAny = true;
+          break;
+        }
+      }
+      if (!hasAny) return '{}';
+    }
+    if (seen === null) {
+      seen = new WeakSet();
+    } else if (seen.has(input)) {
       return '[Circular]';
     }
     seen.add(input);
@@ -232,6 +292,27 @@ function memoize(fn, options = {}) {
     }
     return normalizeTags(tagsOption);
   }
+
+  const MEMO_MISS = Symbol.for('webspresso.memoCacheMiss');
+
+  /**
+   * Synchronous local-cache peek for zero-overhead service fast-path hits.
+   * Returns MEMO_MISS when not cached locally or when using an async external provider.
+   */
+  memoized.peekSync = function peekSync(input, ctx) {
+    if (provider || inFlight.size > 0) {
+      return MEMO_MISS;
+    }
+    const key = getKey(input, ctx);
+    const hit = localCache.get(key);
+    if (hit !== undefined) {
+      return shouldClone ? safeClone(hit) : hit;
+    }
+    if (localCache.has(key)) {
+      return undefined;
+    }
+    return MEMO_MISS;
+  };
 
   async function memoized(input, ctx) {
     const key = getKey(input, ctx);
