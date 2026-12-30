@@ -568,4 +568,162 @@ describe('Performance fast-path branch coverage & regressions', () => {
       expect(r5.status).toBe(200);
     });
   });
+
+  describe('Wave 2-5 Structural Fast-Paths (sendHtml, lazy session, runWithContext, static, redirect, safeClone)', () => {
+    it('covers fastSendHtml (string, Buffer fallback, HEAD, ETag 304) and production serveStatic fast-path', async () => {
+      const fs = require('fs');
+      const path = require('path');
+      const os = require('os');
+      const request = require('supertest');
+      const { createApp } = require('../../../index.js');
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-wave5-'));
+      const pagesDir = path.join(tmpDir, 'pages');
+      const publicDir = path.join(tmpDir, 'public');
+      fs.mkdirSync(pagesDir, { recursive: true });
+      fs.mkdirSync(publicDir, { recursive: true });
+      fs.writeFileSync(path.join(pagesDir, 'index.njk'), '<h1>Home</h1>');
+      fs.writeFileSync(path.join(publicDir, 'hello.txt'), 'static-ok');
+
+      try {
+        const app = createApp({ pagesDir, publicDir, logging: false, isDev: false });
+        app.get('/buf-html', (req, res) => res.sendHtml(Buffer.from('<p>buf</p>')));
+        app.post('/post-static', (req, res) => res.json({ ok: true }));
+
+        // SSR GET + ETag 304 + HEAD
+        const r1 = await request(app).get('/');
+        expect(r1.status).toBe(200);
+        expect(r1.text).toContain('Home');
+        const etag = r1.headers.etag;
+        if (etag) {
+          const r304 = await request(app).get('/').set('If-None-Match', etag);
+          expect(r304.status).toBe(304);
+        }
+        const rHead = await request(app).head('/');
+        expect(rHead.status).toBe(200);
+
+        // Non-string sendHtml fallback
+        const rBuf = await request(app).get('/buf-html');
+        expect(rBuf.status).toBe(200);
+
+        // Static file hit, %-encoded static path, and POST bypass
+        const rStatic = await request(app).get('/hello.txt');
+        expect(rStatic.status).toBe(200);
+        expect(rStatic.text).toBe('static-ok');
+
+        const rEnc = await request(app).get('/hello%2Etxt');
+        expect(rEnc.status).toBe(200);
+
+        const rPost = await request(app).post('/post-static').send({});
+        expect(rPost.status).toBe(200);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('covers lazy express-session prototype getters/setters and runWithContext same-store fast-path', async () => {
+      const express = require('express');
+      const fs = require('fs');
+      const path = require('path');
+      const os = require('os');
+      const request = require('supertest');
+      const { createAuth, setupAuthMiddleware } = require('../../../core/auth');
+      const { runWithContext, getContext } = require('../../../core/context/request');
+
+      // runWithContext same-store bypass (both 2-arg and 4-arg)
+      const sharedCtx = { reqId: 'ctx-1' };
+      const nestedResult = runWithContext(sharedCtx, () => {
+        const direct2 = runWithContext(sharedCtx, () => getContext().reqId);
+        const direct4 = runWithContext(sharedCtx, (a, b) => `${getContext().reqId}:${a}:${b}`, 'x', 'y');
+        return `${direct2}|${direct4}`;
+      });
+      expect(nestedResult).toBe('ctx-1|ctx-1:x:y');
+
+      // Lazy session materialization via req.session, req.sessionID, req.sessionStore and setters
+      const auth = createAuth({
+        findUserById: async () => null,
+        findUserByCredentials: async () => null,
+        session: { secret: 'test-lazy-session-secret-1234567890', saveUninitialized: false },
+        jwt: { secret: 'test-lazy-jwt-secret-1234567890' },
+      });
+      const app = express();
+      setupAuthMiddleware(app, auth);
+
+      app.get('/anon', (req, res) => res.json({ lazy: Boolean(req._wsLazySession), user: req.user }));
+      app.get('/touch-sid', (req, res) => res.json({ hasSid: Boolean(req.sessionID), hasStore: Boolean(req.sessionStore) }));
+      app.get('/write-session', (req, res) => {
+        req.session.theme = 'dark';
+        res.json({ theme: req.session.theme });
+      });
+      app.get('/override-session', (req, res) => {
+        req.session = { custom: true };
+        req.sessionID = 'custom-sid';
+        req.sessionStore = { custom: true };
+        res.json({ custom: req.session.custom, sid: req.sessionID, store: req.sessionStore.custom });
+      });
+
+      const rAnon = await request(app).get('/anon');
+      expect(rAnon.body).toEqual({ lazy: true, user: null });
+
+      const rSid = await request(app).get('/touch-sid');
+      expect(rSid.body).toEqual({ hasSid: true, hasStore: true });
+
+      const rWrite = await request(app).get('/write-session');
+      expect(rWrite.body).toEqual({ theme: 'dark' });
+
+      const rOverride = await request(app).get('/override-session');
+      expect(rOverride.body).toEqual({ custom: true, sid: 'custom-sid', store: true });
+    });
+
+    it('covers redirectMiddleware O(1) rawUrl & Hono URL fast-paths and safeClone deep/exotic fallbacks', () => {
+      const { redirectPlugin } = require('../../../plugins/redirect');
+      const { safeClone } = require('../../../core/services/memoize');
+
+      // redirectPlugin string fast-path: exact match, trailing slash, query preserve, Hono full URL, miss
+      const plugin = redirectPlugin({
+        rules: [{ from: '/old', to: '/new', status: 301 }],
+        preserveQuery: true,
+      });
+      let mw = null;
+      plugin.register({ app: { use(fn) { mw = fn; } } });
+      expect(typeof mw).toBe('function');
+
+      const redirects = [];
+      const mkRes = () => ({ redirect(s, loc) { redirects.push({ s, loc }); } });
+      const next = vi.fn();
+
+      mw({ method: 'GET', url: '/old?a=1', originalUrl: '/old?a=1' }, mkRes(), next);
+      mw({ method: 'GET', url: '/old/', originalUrl: '/old/' }, mkRes(), next);
+      mw({ method: 'GET', url: 'http://localhost/old', path: '/old', originalUrl: '/old' }, mkRes(), next);
+      mw({ method: 'GET', url: '/miss', originalUrl: '/miss' }, mkRes(), next);
+      mw({ method: 'POST', url: '/old', originalUrl: '/old' }, mkRes(), next);
+
+      expect(redirects).toEqual([
+        { s: 301, loc: '/new?a=1' },
+        { s: 301, loc: '/new' },
+        { s: 301, loc: '/new' },
+      ]);
+      expect(next).toHaveBeenCalledTimes(2);
+
+      // safeClone: plain array-of-objects, Date, Buffer, deep > 8 levels, Map/Set
+      const buf = Buffer.from('abc');
+      const now = new Date('2026-01-01T00:00:00Z');
+      const shallow = safeClone({ rows: [{ id: 1, dt: now }, now, 42], buf, dt: now });
+      expect(shallow.rows[0].id).toBe(1);
+      expect(shallow.buf.toString()).toBe('abc');
+      expect(shallow.buf).not.toBe(buf);
+
+      // Deeply nested (>8 levels) falls back cleanly
+      let deep = { leaf: 1 };
+      for (let i = 0; i < 10; i++) deep = { child: deep };
+      const clonedDeep = safeClone(deep);
+      expect(clonedDeep).toEqual(deep);
+      expect(clonedDeep).not.toBe(deep);
+
+      // Map/Set fallback
+      const exotic = { map: new Map([['k', 1]]), set: new Set([1, 2]), re: /abc/gi };
+      const clonedExotic = safeClone(exotic);
+      expect(clonedExotic.map.get('k')).toBe(1);
+      expect(clonedExotic.set.has(2)).toBe(true);
+    });
+  });
 });
