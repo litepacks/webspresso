@@ -1132,6 +1132,43 @@ function createApp(options = {}) {
     app.response.streamText = streamTextHelper;
     app.response.streamJson = streamJsonHelper;
 
+    app.response.sendHtml = function fastSendHtml(html) {
+      if (typeof html !== 'string') {
+        return this.send(html);
+      }
+      if (!this.getHeader('Content-Type')) {
+        this.setHeader('Content-Type', 'text/html; charset=utf-8');
+      }
+      const req = this.req;
+      const reqMethod = req && req.method;
+      const len = Buffer.byteLength(html);
+      this.setHeader('Content-Length', len);
+      if (reqMethod === 'GET' || reqMethod === 'HEAD') {
+        const settings = this.app && this.app.settings;
+        const etagFn = settings && settings['etag fn'];
+        if (typeof etagFn === 'function' && !this.getHeader('ETag')) {
+          const etag = etagFn(html, 'utf8');
+          if (etag) {
+            this.setHeader('ETag', etag);
+            const inm = req.headers && req.headers['if-none-match'];
+            if (inm && (inm === etag || inm === '*' || inm.includes(etag))) {
+              const sc = this.statusCode;
+              if ((sc >= 200 && sc < 300) || sc === 304) {
+                this.statusCode = 304;
+                this.removeHeader('Content-Type');
+                this.removeHeader('Content-Length');
+                return this.end();
+              }
+            }
+          }
+        }
+      }
+      if (reqMethod === 'HEAD') {
+        return this.end();
+      }
+      return this.end(html);
+    };
+
     // Fast res.json(): read app.settings directly and write via res.end() to bypass Express's
     // res.send() overhead (3x app.get(), charset regex, fresh() parser) while preserving
     // ETag, 304 Not Modified, HEAD, and compression semantics.
@@ -1178,6 +1215,45 @@ function createApp(options = {}) {
         return origResJson.call(this, obj);
       };
     }
+
+    // Fast SSR HTML sender: bypasses Express res.send() overhead (app.get(), charset regex,
+    // fresh() parser) while preserving Content-Type, Content-Length, ETag, 304, HEAD, and compression.
+    app.response.sendHtml = function fastSendHtml(html) {
+      if (typeof html !== 'string') {
+        return this.send(html);
+      }
+      if (!this.getHeader('Content-Type')) {
+        this.setHeader('Content-Type', 'text/html; charset=utf-8');
+      }
+      const req = this.req;
+      const reqMethod = req && req.method;
+      const len = Buffer.byteLength(html);
+      this.setHeader('Content-Length', len);
+      if (reqMethod === 'GET' || reqMethod === 'HEAD') {
+        const settings = this.app && this.app.settings;
+        const etagFn = settings && settings['etag fn'];
+        if (typeof etagFn === 'function' && !this.getHeader('ETag')) {
+          const etag = etagFn(html, 'utf8');
+          if (etag) {
+            this.setHeader('ETag', etag);
+            const inm = req.headers && req.headers['if-none-match'];
+            if (inm && (inm === etag || inm === '*' || inm.includes(etag))) {
+              const sc = this.statusCode;
+              if ((sc >= 200 && sc < 300) || sc === 304) {
+                this.statusCode = 304;
+                this.removeHeader('Content-Type');
+                this.removeHeader('Content-Length');
+                return this.end();
+              }
+            }
+          }
+        }
+      }
+      if (reqMethod === 'HEAD') {
+        return this.end();
+      }
+      return this.end(html);
+    };
   }
 
   // Async handler wrapper helper for automatic promise rejection handling

@@ -2221,7 +2221,11 @@ function mountPages(app, options) {
         if (route.routePath === '/404' || route.file === '404.njk') {
           res.status(404);
         }
-        res.send(ctx.html);
+        if (typeof res.sendHtml === 'function') {
+          res.sendHtml(ctx.html);
+        } else {
+          res.send(ctx.html);
+        }
       } catch (err) {
         console.error(`SSR error ${route.routePath}:`, err);
         
