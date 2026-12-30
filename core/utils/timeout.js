@@ -277,7 +277,7 @@ function _sweepCoarseWheel() {
       COARSE_WHEEL_ENTRIES.delete(entry);
       entry.active = false;
       try {
-        entry.onTimeout();
+        entry.onTimeout(entry.arg);
       } catch (_) {}
     }
   }
@@ -287,13 +287,13 @@ function _sweepCoarseWheel() {
   }
 }
 
-function scheduleCoarseTimeout(delayMs, onTimeout) {
+function scheduleCoarseTimeout(delayMs, onTimeout, arg) {
   if (delayMs < 1000) {
-    const id = setTimeout(onTimeout, delayMs);
+    const id = arg !== undefined ? setTimeout(onTimeout, delayMs, arg) : setTimeout(onTimeout, delayMs);
     if (id && typeof id.unref === 'function') id.unref();
     return { nativeId: id, active: true };
   }
-  const entry = { deadline: Date.now() + delayMs, onTimeout, active: true, nativeId: null };
+  const entry = { deadline: Date.now() + delayMs, onTimeout, arg, active: true, nativeId: null };
   COARSE_WHEEL_ENTRIES.add(entry);
   if (!_coarseWheelTimer) {
     _coarseWheelTimer = setInterval(_sweepCoarseWheel, 250);
@@ -385,6 +385,81 @@ function clearTimeoutHandler() {
   }
 }
 
+function guardResponseAfterTimeout(req, res, fnName, returnRes) {
+  const orig = res[fnName];
+  if (typeof orig !== 'function') return;
+  res[fnName] = function guardedTimeoutResponse(...args) {
+    if (req.timedout && (res.headersSent || res.writableEnded || res.finished)) {
+      return returnRes ? res : false;
+    }
+    return orig.apply(this, args);
+  };
+}
+
+function onRequestTimeout(state) {
+  const { req, res, next, timeoutMs, respond } = state;
+  state.timer = null;
+  req.timedout = true;
+
+  const err = new Error(`Response timeout after ${timeoutMs}ms`);
+  err.timeout = timeoutMs;
+  err.status = 503;
+  err.statusCode = 503;
+  err.code = 'ETIMEDOUT';
+  state.timeoutErr = err;
+
+  if (state.controller) {
+    try {
+      state.controller.abort(err);
+    } catch (_) {}
+  }
+
+  try {
+    req.emit('timeout', timeoutMs);
+  } catch (_) {}
+
+  if (!res.headersSent && !res.writableEnded) {
+    if (respond) {
+      next(err);
+    }
+  }
+
+  // Guard late async route handlers from throwing ERR_HTTP_HEADERS_SENT after timeout response is sent
+  guardResponseAfterTimeout(req, res, 'setHeader', true);
+  guardResponseAfterTimeout(req, res, 'removeHeader', true);
+  guardResponseAfterTimeout(req, res, 'writeHead', true);
+  guardResponseAfterTimeout(req, res, 'status', true);
+  guardResponseAfterTimeout(req, res, 'send', true);
+  guardResponseAfterTimeout(req, res, 'json', true);
+  guardResponseAfterTimeout(req, res, 'end', true);
+  guardResponseAfterTimeout(req, res, 'write', false);
+}
+
+function onResFinish() {
+  if (typeof this.removeListener === 'function') {
+    this.removeListener('close', onResClose);
+  }
+  const state = this[TIMEOUT_STATE];
+  if (state && state.timer) {
+    cancelCoarseTimeout(state.timer);
+    state.timer = null;
+  }
+}
+
+function onResClose() {
+  const state = this[TIMEOUT_STATE];
+  if (!state) return;
+  if (state.timer) {
+    cancelCoarseTimeout(state.timer);
+    state.timer = null;
+  }
+  if (!this.writableEnded && !state.req.timedout && state.controller) {
+    try {
+      state.controller.abort(new Error('Client connection closed'));
+    } catch (_) {}
+  }
+}
+
   const timeoutMs = parseDurationMs(timeoutConfig, DEFAULT_TIMEOUTS.request);
   if (timeoutMs <= 0) {
     return function zeroTimeoutMiddleware(req, res, next) {
@@ -394,91 +469,37 @@ function clearTimeoutHandler() {
     };
   }
 
+  const respond = options.respond !== false;
+  let protoInstalled = false;
+  if (options.requestPrototype && typeof options.requestPrototype === 'object') {
+    options.requestPrototype.clearTimeout = clearTimeoutHandler;
+    if (HAS_ABORT_CONTROLLER) {
+      Object.defineProperty(options.requestPrototype, 'abortController', ABORT_CONTROLLER_DESCRIPTOR);
+      Object.defineProperty(options.requestPrototype, 'signal', SIGNAL_DESCRIPTOR);
+    }
+    protoInstalled = true;
+  }
+
   return function requestTimeoutMiddleware(req, res, next) {
     req.timedout = false;
 
-    const state = { controller: null, timeoutErr: null, timer: null };
+    const state = { controller: null, timeoutErr: null, timer: null, req, res, next, timeoutMs, respond };
     req[TIMEOUT_STATE] = state;
+    res[TIMEOUT_STATE] = state;
 
-    if (HAS_ABORT_CONTROLLER) {
-      Object.defineProperty(req, 'abortController', ABORT_CONTROLLER_DESCRIPTOR);
-      // Node 24 defines a getter-only IncomingMessage#signal, so shadow it with an own accessor.
-      Object.defineProperty(req, 'signal', SIGNAL_DESCRIPTOR);
+    if (!protoInstalled || req.clearTimeout !== clearTimeoutHandler) {
+      req.clearTimeout = clearTimeoutHandler;
+      if (HAS_ABORT_CONTROLLER) {
+        Object.defineProperty(req, 'abortController', ABORT_CONTROLLER_DESCRIPTOR);
+        // Node 24 defines a getter-only IncomingMessage#signal, so shadow it with an own accessor.
+        Object.defineProperty(req, 'signal', SIGNAL_DESCRIPTOR);
+      }
     }
 
-    state.timer = scheduleCoarseTimeout(timeoutMs, () => {
-      state.timer = null;
-      req.timedout = true;
+    state.timer = scheduleCoarseTimeout(timeoutMs, onRequestTimeout, state);
 
-      const err = new Error(`Response timeout after ${timeoutMs}ms`);
-      err.timeout = timeoutMs;
-      err.status = 503;
-      err.statusCode = 503;
-      err.code = 'ETIMEDOUT';
-      state.timeoutErr = err;
-
-      if (state.controller) {
-        try {
-          state.controller.abort(err);
-        } catch (_) {}
-      }
-
-      try {
-        req.emit('timeout', timeoutMs);
-      } catch (_) {}
-
-      if (!res.headersSent && !res.writableEnded) {
-        if (options.respond !== false) {
-          next(err);
-        }
-      }
-
-      // Guard late async route handlers from throwing ERR_HTTP_HEADERS_SENT after timeout response is sent
-      const guardAfterTimeout = (fnName, returnRes = true) => {
-        const orig = res[fnName];
-        if (typeof orig !== 'function') return;
-        res[fnName] = function guardedTimeoutResponse(...args) {
-          if (req.timedout && (res.headersSent || res.writableEnded || res.finished)) {
-            return returnRes ? res : false;
-          }
-          return orig.apply(this, args);
-        };
-      };
-      guardAfterTimeout('setHeader', true);
-      guardAfterTimeout('removeHeader', true);
-      guardAfterTimeout('writeHead', true);
-      guardAfterTimeout('status', true);
-      guardAfterTimeout('send', true);
-      guardAfterTimeout('json', true);
-      guardAfterTimeout('end', true);
-      guardAfterTimeout('write', false);
-    });
-
-    req.clearTimeout = clearTimeoutHandler;
-
-    const cleanup = () => {
-      if (state.timer) {
-        cancelCoarseTimeout(state.timer);
-        state.timer = null;
-      }
-    };
-
-    const onClose = () => {
-      cleanup();
-      if (!res.writableEnded && !req.timedout && state.controller) {
-        try {
-          state.controller.abort(new Error('Client connection closed'));
-        } catch (_) {}
-      }
-    };
-
-    res.once('finish', () => {
-      if (typeof res.removeListener === 'function') {
-        res.removeListener('close', onClose);
-      }
-      cleanup();
-    });
-    res.once('close', onClose);
+    res.once('finish', onResFinish);
+    res.once('close', onResClose);
 
     next();
   };

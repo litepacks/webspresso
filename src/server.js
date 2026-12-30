@@ -1814,7 +1814,7 @@ function createApp(options = {}) {
 
   // Request timeout middleware
   if (timeouts.request !== false) {
-    app.use(createTimeoutMiddleware(timeouts.request));
+    app.use(createTimeoutMiddleware(timeouts.request, { requestPrototype: app.request }));
   }
   
   // Trust proxy (fail-closed by default: do NOT trust X-Forwarded-* headers unless explicitly configured via options.trustProxy)
