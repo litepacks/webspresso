@@ -21,10 +21,17 @@ const requestContextStorage = new AsyncLocalStorage();
  * @returns {*} Return value of fn
  */
 function runWithContext(context, fn) {
-  if (arguments.length > 2) {
-    return requestContextStorage.run(context || {}, fn, arguments[2], arguments[3]);
+  const store = context || {};
+  if (requestContextStorage.getStore() === store) {
+    if (arguments.length > 2) {
+      return fn(arguments[2], arguments[3]);
+    }
+    return fn();
   }
-  return requestContextStorage.run(context || {}, fn);
+  if (arguments.length > 2) {
+    return requestContextStorage.run(store, fn, arguments[2], arguments[3]);
+  }
+  return requestContextStorage.run(store, fn);
 }
 
 /**
