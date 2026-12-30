@@ -1920,7 +1920,12 @@ function mountPages(app, options) {
       let lastPageConfigMtime = null;
       let lastPageMwSig = null;
       const staticRouteHooks = mountConfig?.hooks || EMPTY_OBJECT;
+      const staticHasAnyHooks = Boolean(
+        (globalHooks && Object.keys(globalHooks).length > 0) ||
+        (staticRouteHooks && Object.keys(staticRouteHooks).length > 0)
+      );
       const isWildcardRoute = route.routePath.includes('*');
+      const hasPageAssetsEnabled = Boolean(pageAssetsResolved && pageAssetsResolved.enabled);
 
       app.get(route.routePath, async (req, res, next) => {
         try {
@@ -1994,9 +1999,9 @@ function mountPages(app, options) {
         // Create context with plugin helpers merged
         const baseHelpers = createHelpers({ req, res, locale, t, defaultLocale });
         const pluginStaticHelpers = pluginManager ? pluginManager.getHelpers() : EMPTY_OBJECT;
+        const contentApi = pluginManager ? pluginManager.getPluginAPI('content') : null;
         let pluginDynamicHelpers = null;
         if (pluginManager) {
-          const contentApi = pluginManager.getPluginAPI('content');
           if (contentApi?.createRequestHelpers) {
             const buildHelpers = contentApi.createRequestHelpers();
             pluginDynamicHelpers = { content: buildHelpers(req) };
@@ -2010,8 +2015,12 @@ function mountPages(app, options) {
         }
         
         const njkTpl = loadNjkRouteTemplate(route.fullPath, isDev);
-        const metaTitle = t('meta.title');
-        const metaDesc = t('meta.description');
+        const hasMetaI18n = Boolean(
+          (t.translations && t.translations.meta) ||
+          (t.fallbackTranslations && t.fallbackTranslations.meta)
+        );
+        const metaTitle = hasMetaI18n ? t('meta.title') : 'meta.title';
+        const metaDesc = hasMetaI18n ? t('meta.description') : 'meta.description';
 
         const ctx = {
           req,
@@ -2028,7 +2037,7 @@ function mountPages(app, options) {
             }
             throw new Error(`Services not configured. Cannot call service '${name}'.`);
           },
-          data: { ...njkTpl.dataPatch },
+          data: njkTpl.dataPatch ? { ...njkTpl.dataPatch } : {},
           meta: {
             title: metaTitle !== 'meta.title' ? metaTitle : null,
             description: metaDesc !== 'meta.description' ? metaDesc : null,
@@ -2049,12 +2058,15 @@ function mountPages(app, options) {
         req.req = req;
         req.res = res;
         if (db && !req.db) req.db = db;
-        if (!req.service) req.service = ctx.service;
+        // Use `in` check so we don't eagerly trigger app.request's lazy `service` getter
+        if (!('service' in req)) req.service = ctx.service;
 
-        const hasAnyHooks = Boolean(
-          (globalHooks && Object.keys(globalHooks).length > 0) ||
-          (routeHooks && Object.keys(routeHooks).length > 0)
-        );
+        const hasAnyHooks = isDev
+          ? Boolean(
+              (globalHooks && Object.keys(globalHooks).length > 0) ||
+              (routeHooks && Object.keys(routeHooks).length > 0)
+            )
+          : staticHasAnyHooks;
         let hookPromise;
         if (hasAnyHooks) {
           hookPromise = runHooks(globalHooks, routeHooks, 'onRequest', ctx);
@@ -2090,11 +2102,8 @@ function mountPages(app, options) {
         }
         
         // Execute hooks: beforeLoad
-        if (pluginManager && db) {
-          const contentApi = pluginManager.getPluginAPI('content');
-          if (contentApi?.getContentService) {
-            ctx.content = contentApi.getContentService(db);
-          }
+        if (contentApi && db && contentApi.getContentService) {
+          ctx.content = contentApi.getContentService(db);
         }
         if (hasAnyHooks) {
           hookPromise = runHooks(globalHooks, routeHooks, 'beforeLoad', ctx);
@@ -2119,7 +2128,7 @@ function mountPages(app, options) {
         if (config?.load && typeof config.load === 'function') {
           const loadData = await config.load(req, ctx);
           if (loadData && typeof loadData === 'object' && !Array.isArray(loadData)) {
-            ctx.data = { ...ctx.data, ...loadData };
+            Object.assign(ctx.data, loadData);
           }
         }
         
@@ -2132,7 +2141,7 @@ function mountPages(app, options) {
         if (config?.meta && typeof config.meta === 'function') {
           const metaData = await config.meta(req, ctx);
           if (metaData && typeof metaData === 'object' && !Array.isArray(metaData)) {
-            ctx.meta = { ...ctx.meta, ...metaData };
+            Object.assign(ctx.meta, metaData);
           }
         }
         
@@ -2141,16 +2150,19 @@ function mountPages(app, options) {
           if (hookPromise) await hookPromise;
         }
         
-        const pageAssetBundle = applyPageAssetsToTemplateData(
-          pageAssetsResolved,
-          ctx.data,
-          {
-            file: route.file,
-            routePath: route.routePath,
-          },
-          ctx.fsy?.assetManager || getAssetManager()
-        );
-        ctx.data = pageAssetBundle.data;
+        let pageAssetBundle = null;
+        if (hasPageAssetsEnabled) {
+          pageAssetBundle = applyPageAssetsToTemplateData(
+            pageAssetsResolved,
+            ctx.data,
+            {
+              file: route.file,
+              routePath: route.routePath,
+            },
+            ctx.fsy?.assetManager || getAssetManager()
+          );
+          ctx.data = pageAssetBundle.data;
+        }
         const rawSsrUrl = req.url || '/';
         const ssrQIdx = rawSsrUrl.indexOf('?');
         const ssrPath = ssrQIdx === -1 ? rawSsrUrl : rawSsrUrl.slice(0, ssrQIdx);
@@ -2167,7 +2179,7 @@ function mountPages(app, options) {
             params: req.params
           }
         };
-        if (pageAssetBundle.pageAssets) {
+        if (pageAssetBundle && pageAssetBundle.pageAssets) {
           renderContext.pageAssets = true;
           renderContext.pageHead = pageAssetBundle.pageHead;
         }
