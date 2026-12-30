@@ -104,8 +104,10 @@ function createCompressionMiddleware(options = {}) {
       ? selectEncoding(initialAcceptEncoding, supportedEncodings)
       : null;
     if (!negotiatedEncoding || negotiatedEncoding === 'identity') {
-      res[ORIG_SET_HEADER_KEY] = _setHeader;
-      res.setHeader = identityGuardedSetHeader;
+      if (res.getHeader('Content-Encoding')) {
+        res[ORIG_SET_HEADER_KEY] = _setHeader;
+        res.setHeader = identityGuardedSetHeader;
+      }
       return next();
     }
 
