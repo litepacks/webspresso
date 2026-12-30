@@ -229,7 +229,8 @@ function createTransactionContext(
   scopeContext,
   ormCacheLayer = null,
   modelResolver = null,
-  lifecycleHooks = null
+  lifecycleHooks = null,
+  repoProvider = null
 ) {
   const { createRepository } = require('./repository');
   const { createQueryBuilder } = require('./query-builder');
@@ -264,6 +265,17 @@ function createTransactionContext(
      * @returns {import('./types').Repository}
      */
     getRepository(modelName, sContext) {
+      // Fast-path: reuse db's cached repository when running inside the active ambient
+      // transaction with default scope (getActiveKnex() resolves `trx` automatically).
+      if (
+        typeof modelName === 'string' &&
+        !sContext &&
+        !scopeContext &&
+        typeof repoProvider === 'function' &&
+        getAmbientTransaction(rootKnex) === trx
+      ) {
+        return repoProvider(modelName);
+      }
       if (!sContext && trxRepoCache && trxRepoCache.has(modelName)) {
         return trxRepoCache.get(modelName);
       }
@@ -419,12 +431,12 @@ function createTransactionContext(
  * @param {Function|null} [modelResolver] - Optional model resolver function
  * @returns {Promise<*>} Result of callback
  */
-async function runTransaction(knex, callback, scopeContext, ormCacheLayer = null, modelResolver = null) {
+async function runTransaction(knex, callback, scopeContext, ormCacheLayer = null, modelResolver = null, repoProvider = null) {
   const rootKnex = resolveRootKnex(knex);
   const ambientTrx = getAmbientTransaction(rootKnex);
   const runner = (ambientTrx && typeof ambientTrx.transaction === 'function') ? ambientTrx : knex;
   if (!runner || typeof runner.transaction !== 'function') {
-    const ctx = createTransactionContext(runner, scopeContext, ormCacheLayer, modelResolver);
+    const ctx = createTransactionContext(runner, scopeContext, ormCacheLayer, modelResolver, null, repoProvider);
     return callback(ctx);
   }
 
@@ -448,7 +460,7 @@ async function runTransaction(knex, callback, scopeContext, ormCacheLayer = null
             capturedAfterCommit = state.afterCommitCallbacks;
             capturedAfterRollback = state.afterRollbackCallbacks;
           }
-          const ctx = createTransactionContext(trx, scopeContext, ormCacheLayer, modelResolver, state);
+          const ctx = createTransactionContext(trx, scopeContext, ormCacheLayer, modelResolver, state, repoProvider);
           return await callback(ctx);
         }, { isolated: true, knex: rootKnex });
       } catch (err) {

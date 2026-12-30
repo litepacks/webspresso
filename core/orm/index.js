@@ -401,7 +401,7 @@ function createDatabase(config) {
    * @returns {Promise<*>} Result of callback
    */
   async function transaction(callback, scopeContext) {
-    return runTransaction(knexInstance, callback, scopeContext, ormCacheLayer, getModelInstance);
+    return runTransaction(knexInstance, callback, scopeContext, ormCacheLayer, getModelInstance, getRepository);
   }
 
   /**
