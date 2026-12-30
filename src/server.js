@@ -787,6 +787,7 @@ const MEMOIZED_QUERY_DESCRIPTOR = {
 
 function memoizeRequestQuery(req) {
   if (Object.prototype.hasOwnProperty.call(req, 'query')) return;
+  req._wsQueryMemoized = true;
   Object.defineProperty(req, 'query', MEMOIZED_QUERY_DESCRIPTOR);
 }
 
@@ -1258,9 +1259,10 @@ function createApp(options = {}) {
   for (const method of HTTP_METHODS) {
     const origMethod = app[method];
     if (typeof origMethod === 'function') {
+      const isGetMethod = method === 'get';
       app[method] = function(path) {
         if (arguments.length === 1) {
-          return method === 'get' ? this.settings[path] : origMethod.call(this, path);
+          return isGetMethod ? this.settings[path] : origMethod.call(this, path);
         }
         const handlers = new Array(arguments.length - 1);
         for (let i = 1; i < arguments.length; i++) {

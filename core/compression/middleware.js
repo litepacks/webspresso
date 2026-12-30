@@ -42,6 +42,21 @@ function resCompress(enable = true) {
   return this;
 }
 
+const ORIG_SET_HEADER_KEY = Symbol('wsOrigSetHeader');
+function identityGuardedSetHeader(field, val) {
+  if (
+    typeof field === 'string' &&
+    field.length === 14 &&
+    (field.charCodeAt(0) === 99 || field.charCodeAt(0) === 67) &&
+    field.toLowerCase() === 'content-length'
+  ) {
+    if (this.getHeader('Content-Encoding')) {
+      return this;
+    }
+  }
+  return this[ORIG_SET_HEADER_KEY].call(this, field, val);
+}
+
 /**
  * Default compressibility filter
  * @param {import('http').IncomingMessage} req
@@ -89,19 +104,8 @@ function createCompressionMiddleware(options = {}) {
       ? selectEncoding(initialAcceptEncoding, supportedEncodings)
       : null;
     if (!negotiatedEncoding || negotiatedEncoding === 'identity') {
-      res.setHeader = function(field, val) {
-        if (
-          typeof field === 'string' &&
-          field.length === 14 &&
-          (field.charCodeAt(0) === 99 || field.charCodeAt(0) === 67) &&
-          field.toLowerCase() === 'content-length'
-        ) {
-          if (res.getHeader('Content-Encoding')) {
-            return res;
-          }
-        }
-        return _setHeader.call(res, field, val);
-      };
+      res[ORIG_SET_HEADER_KEY] = _setHeader;
+      res.setHeader = identityGuardedSetHeader;
       return next();
     }
 
