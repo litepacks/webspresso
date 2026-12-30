@@ -30,6 +30,57 @@ const {
 const { runWithContext, requestContextStorage } = require('../context/request');
 
 const SERVICE_CALL_STACK_SYMBOL = Symbol.for('webspresso.service.call_stack');
+const EXECUTION_REGISTRY_KEY = Symbol('wsExecRegistry');
+const ATTEMPT_CONTROLLER_KEY = Symbol('wsAttemptController');
+
+const EXECUTION_SERVICE_DESCRIPTOR = {
+  configurable: true,
+  enumerable: true,
+  get() {
+    const self = this;
+    const registry = self[EXECUTION_REGISTRY_KEY];
+    const serviceCaller = (subName, subInput, subOpts) =>
+      executeService(registry, subName, subInput, (subOpts && subOpts.ctx) || self, subOpts);
+    serviceCaller._registry = registry;
+    serviceCaller.call = serviceCaller;
+    serviceCaller.execute = serviceCaller;
+    serviceCaller.invalidate = (subName, subInput, subCtx) =>
+      registry.invalidate(subName, subInput, subCtx || self);
+    serviceCaller.clearCache = (subName) => registry.clearCache(subName);
+    serviceCaller.invalidateByTag = (tag, serviceName) => registry.invalidateByTag(tag, serviceName);
+    serviceCaller.invalidateByTags = (tags, serviceName) => registry.invalidateByTags(tags, serviceName);
+    serviceCaller.invalidateTag = serviceCaller.invalidateByTag;
+    serviceCaller.invalidateTags = serviceCaller.invalidateByTags;
+    Object.defineProperty(self, 'service', {
+      value: serviceCaller,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+    return serviceCaller;
+  },
+  set(val) {
+    Object.defineProperty(this, 'service', {
+      value: val,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+  },
+};
+
+const ATTEMPT_SIGNAL_DESCRIPTOR = {
+  configurable: true,
+  enumerable: true,
+  get() {
+    let ctrl = this[ATTEMPT_CONTROLLER_KEY];
+    if (!ctrl) {
+      ctrl = new AbortController();
+      this[ATTEMPT_CONTROLLER_KEY] = ctrl;
+    }
+    return ctrl.signal;
+  },
+};
 
 const DEFAULT_REDACT_KEYS = new Set([
   'password',
@@ -260,40 +311,9 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
   }
 
   const executionContext = Object.create(baseCtx);
-  executionContext[SERVICE_CALL_STACK_SYMBOL] = [...activeStack, name];
-  Object.defineProperty(executionContext, 'service', {
-    configurable: true,
-    enumerable: true,
-    get() {
-      const serviceCaller = (subName, subInput, subOpts) =>
-        executeService(registry, subName, subInput, (subOpts && subOpts.ctx) || executionContext, subOpts);
-      serviceCaller._registry = registry;
-      serviceCaller.call = serviceCaller;
-      serviceCaller.execute = serviceCaller;
-      serviceCaller.invalidate = (subName, subInput, subCtx) =>
-        registry.invalidate(subName, subInput, subCtx || executionContext);
-      serviceCaller.clearCache = (subName) => registry.clearCache(subName);
-      serviceCaller.invalidateByTag = (tag, serviceName) => registry.invalidateByTag(tag, serviceName);
-      serviceCaller.invalidateByTags = (tags, serviceName) => registry.invalidateByTags(tags, serviceName);
-      serviceCaller.invalidateTag = serviceCaller.invalidateByTag;
-      serviceCaller.invalidateTags = serviceCaller.invalidateByTags;
-      Object.defineProperty(executionContext, 'service', {
-        value: serviceCaller,
-        writable: true,
-        configurable: true,
-        enumerable: true,
-      });
-      return serviceCaller;
-    },
-    set(val) {
-      Object.defineProperty(executionContext, 'service', {
-        value: val,
-        writable: true,
-        configurable: true,
-        enumerable: true,
-      });
-    },
-  });
+  executionContext[SERVICE_CALL_STACK_SYMBOL] = activeStack.length === 0 ? [name] : [...activeStack, name];
+  executionContext[EXECUTION_REGISTRY_KEY] = registry;
+  Object.defineProperty(executionContext, 'service', EXECUTION_SERVICE_DESCRIPTOR);
   executionContext.breaker = getDefaultBreaker;
   executionContext.retry = retry;
 
@@ -695,21 +715,12 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
         finalResult = await runWithContext(executionContext, serviceDef.handler, validatedInput, executionContext);
       } else {
         let timerId;
-        let lazyController = null;
         const attemptContext = executionContext.signal ? executionContext : Object.create(executionContext);
         if (!executionContext.signal && typeof AbortController !== 'undefined') {
-          Object.defineProperty(attemptContext, 'signal', {
-            configurable: true,
-            enumerable: true,
-            get() {
-              if (!lazyController) lazyController = new AbortController();
-              return lazyController.signal;
-            },
-          });
+          Object.defineProperty(attemptContext, 'signal', ATTEMPT_SIGNAL_DESCRIPTOR);
         }
         const handlerPromise = runWithContext(attemptContext, serviceDef.handler, validatedInput, attemptContext);
         if (handlerPromise && typeof handlerPromise.then === 'function') {
-          handlerPromise.catch(() => {});
           finalResult = await new Promise((resolve, reject) => {
             timerId = scheduleCoarseTimeout(timeoutMs, () => {
               timerId = null;
@@ -717,6 +728,7 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
               timeoutErr.code = 'SERVICE_TIMEOUT';
               timeoutErr.statusCode = 504;
               timeoutErr.service = name;
+              const lazyController = attemptContext[ATTEMPT_CONTROLLER_KEY];
               if (lazyController) {
                 try { lazyController.abort(timeoutErr); } catch (_) {}
               }

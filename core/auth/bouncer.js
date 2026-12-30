@@ -269,7 +269,9 @@ function createBouncerMiddleware(options = {}) {
 
   return function bouncerMiddleware(req, res, next) {
     req[BOUNCER_POLICY_MANAGER_KEY] = policyManager;
-    Object.defineProperty(req, 'bouncer', BOUNCER_DESCRIPTOR);
+    if (!('bouncer' in req)) {
+      Object.defineProperty(req, 'bouncer', BOUNCER_DESCRIPTOR);
+    }
     next();
   };
 }
