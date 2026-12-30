@@ -4,9 +4,12 @@
  */
 
 const { hashKey, serializeWheres, isSimpleScopeContext } = require('./fingerprint');
-const { resolveRelationModel, getRegistryVersion } = require('../model');
+const { resolveRelationModel, registryState } = require('../model');
 const { parseRelationTree, getRelationTreeCacheKey } = require('../eager-loader');
 const { hasAmbientTransaction, onTransactionCommit } = require('../transaction');
+
+const NOT_CACHEABLE_CLASS = Object.freeze({ cacheable: false, kind: 'collection' });
+const CACHEABLE_COLLECTION_CLASS = Object.freeze({ cacheable: true, kind: 'collection' });
 
 function formatScalarTag(v) {
   if (v === null) return 'n';
@@ -215,10 +218,27 @@ class OrmCacheLayer {
     if (Array.isArray(includes) && includes.length === 0) return { models: [], unresolved: false };
     if (!model) return { models: [], unresolved: true };
 
-    const relCacheKey = getRelationTreeCacheKey(includes);
+    let relCacheKey = null;
+    if (typeof includes === 'string') {
+      relCacheKey = includes;
+    } else if (Array.isArray(includes)) {
+      const len = includes.length;
+      if (len === 1 && typeof includes[0] === 'string') {
+        relCacheKey = includes[0];
+      } else if (len === 2 && typeof includes[0] === 'string' && typeof includes[1] === 'string') {
+        relCacheKey = `${includes[0]}\0${includes[1]}`;
+      } else if (len === 3 && typeof includes[0] === 'string' && typeof includes[1] === 'string' && typeof includes[2] === 'string') {
+        relCacheKey = `${includes[0]}\0${includes[1]}\0${includes[2]}`;
+      } else {
+        relCacheKey = getRelationTreeCacheKey(includes);
+      }
+    } else {
+      relCacheKey = getRelationTreeCacheKey(includes);
+    }
+
     let inspectKey = null;
     if (relCacheKey && model.name) {
-      const regVersion = getRegistryVersion();
+      const regVersion = registryState.version;
       if (this._includeInspectVersion !== regVersion) {
         this._includeInspectCache.clear();
         this._includeInspectVersion = regVersion;
@@ -501,16 +521,19 @@ class OrmCacheLayer {
   buildReadTags(model, strategy, kind, pkValue, includes = null) {
     const base = [`model:${model.name}`, `table:${model.table}`];
     if (includes && includes.length > 0) {
-      const related = this._resolveIncludedModels(model, includes);
-      for (const relModel of related) {
+      const related = this._inspectIncludes(model, includes).models;
+      for (let i = 0; i < related.length; i++) {
+        const relModel = related[i];
         base.push(`model:${relModel.name}`, `table:${relModel.table}`);
       }
     }
     if (strategy === 'auto') return base;
     if (kind === 'pk' && pkValue != null) {
-      return [...base, `pk:${model.name}:${pkValue}`];
+      base.push(`pk:${model.name}:${pkValue}`);
+      return base;
     }
-    return [...base, `q:${model.name}`];
+    base.push(`q:${model.name}`);
+    return base;
   }
 
   /**
@@ -520,31 +543,49 @@ class OrmCacheLayer {
    * @param {'first'|'list'|'count'|'paginate'} op
    */
   classifyQueryBuilder(model, state, op) {
-    const hasRaw = state.wheres.some((w) => w.raw) ||
-      (state.groupBys && state.groupBys.some((g) => g.raw)) ||
-      (state.havings && state.havings.some((h) => h.raw)) ||
-      (state.orderBys && state.orderBys.some((o) => o.raw)) ||
-      (state.withCounts && state.withCounts.length > 0) ||
-      (state.whereHas && state.whereHas.length > 0);
-    if (hasRaw) return { cacheable: false, kind: 'collection' };
+    if ((state.withCounts && state.withCounts.length > 0) || (state.whereHas && state.whereHas.length > 0)) {
+      return NOT_CACHEABLE_CLASS;
+    }
+    const wheres = state.wheres;
+    for (let i = 0; i < wheres.length; i++) {
+      if (wheres[i].raw) return NOT_CACHEABLE_CLASS;
+    }
+    const groupBys = state.groupBys;
+    if (groupBys && groupBys.length > 0) {
+      for (let i = 0; i < groupBys.length; i++) {
+        if (groupBys[i].raw) return NOT_CACHEABLE_CLASS;
+      }
+    }
+    const havings = state.havings;
+    if (havings && havings.length > 0) {
+      for (let i = 0; i < havings.length; i++) {
+        if (havings[i].raw) return NOT_CACHEABLE_CLASS;
+      }
+    }
+    const orderBys = state.orderBys;
+    if (orderBys && orderBys.length > 0) {
+      for (let i = 0; i < orderBys.length; i++) {
+        if (orderBys[i].raw) return NOT_CACHEABLE_CLASS;
+      }
+    }
 
-    if (state.withs.length > 0) return { cacheable: true, kind: 'collection' };
+    if (state.withs.length > 0) return CACHEABLE_COLLECTION_CLASS;
 
     if (op === 'count' || op === 'paginate' || op === 'list') {
-      return { cacheable: true, kind: 'collection' };
+      return CACHEABLE_COLLECTION_CLASS;
     }
 
     // first()
-    if (state.distinct || (state.groupBys && state.groupBys.length > 0)) {
-      return { cacheable: true, kind: 'collection' };
+    if (state.distinct || (groupBys && groupBys.length > 0)) {
+      return CACHEABLE_COLLECTION_CLASS;
     }
 
-    if (state.wheres.length !== 1) return { cacheable: true, kind: 'collection' };
+    if (wheres.length !== 1) return CACHEABLE_COLLECTION_CLASS;
 
-    const w = state.wheres[0];
-    if (w.raw || w.boolean === 'or') return { cacheable: true, kind: 'collection' };
+    const w = wheres[0];
+    if (w.raw || w.boolean === 'or') return CACHEABLE_COLLECTION_CLASS;
     if (w.column !== model.primaryKey || w.operator !== '=') {
-      return { cacheable: true, kind: 'collection' };
+      return CACHEABLE_COLLECTION_CLASS;
     }
 
     return { cacheable: true, kind: 'pk', pkValue: w.value };
