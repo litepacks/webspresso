@@ -69,7 +69,7 @@ const { mountDiscoveredRoutes } = require('./routing/mount-discovered-routes');
 const { discoverModuleDetails } = require('./modules/module-discovery');
 const { ShutdownManager, NodeHttpAdapter } = require('../core/shutdown');
 const { createCompressionMiddleware } = require('../core/compression');
-const { createEarlyHintsMiddleware } = require('../core/early-hints');
+const { createEarlyHintsMiddleware, earlyHintsHelper } = require('../core/early-hints');
 const {
   CircuitBreakerRegistry,
   circuitBreakerRegistry,
@@ -1131,6 +1131,7 @@ function createApp(options = {}) {
     app.response.sse = sseHelper;
     app.response.streamText = streamTextHelper;
     app.response.streamJson = streamJsonHelper;
+    app.response.earlyHints = earlyHintsHelper;
 
     app.response.sendHtml = function fastSendHtml(html) {
       if (typeof html !== 'string') {
@@ -1724,6 +1725,21 @@ function createApp(options = {}) {
     }
   }
 
+  // Cloud Metrics & Distributed Tracing (/metrics)
+  // Mounted before compressionMiddleware so x-trace-id / traceparent headers are written
+  // directly to native res.setHeader without going through compression's setHeader guard.
+  const { setupMetricsMiddleware } = require('../core/metrics');
+  const metricsOpt = options.metrics ?? options.server?.metrics;
+  const metricsManager = setupMetricsMiddleware(app, metricsOpt, {
+    db: options.db,
+    cache: appCache,
+    breakers: core.breakers,
+    shutdownManager,
+  });
+  if (metricsManager) {
+    app.metrics = metricsManager.registry;
+  }
+
   // HTTP Response Compression
   const compressionOpt = options.compression ?? options.server?.compression ?? false;
   if (compressionOpt) {
@@ -1733,9 +1749,17 @@ function createApp(options = {}) {
     }
   }
 
-  // HTTP 103 Early Hints
+  // HTTP 103 Early Hints (res.earlyHints is already installed on app.response prototype;
+  // only mount per-request middleware when default preload links are configured)
   const earlyHintsOpt = options.earlyHints ?? options.server?.earlyHints ?? false;
-  app.use(createEarlyHintsMiddleware(earlyHintsOpt));
+  if (
+    earlyHintsOpt &&
+    typeof earlyHintsOpt === 'object' &&
+    earlyHintsOpt.enabled !== false &&
+    earlyHintsOpt.links
+  ) {
+    app.use(createEarlyHintsMiddleware(earlyHintsOpt));
+  }
 
   // Structured Cloud Logging & Distributed Trace Context
   const { createLogger, createLogMiddleware, CloudLogger } = require('../core/logger');
@@ -1862,19 +1886,6 @@ function createApp(options = {}) {
     queue: queueManager || options.queue,
     shutdownManager,
   });
-
-  // Cloud Metrics & Distributed Tracing (/metrics)
-  const { setupMetricsMiddleware } = require('../core/metrics');
-  const metricsOpt = options.metrics ?? options.server?.metrics;
-  const metricsManager = setupMetricsMiddleware(app, metricsOpt, {
-    db: options.db,
-    cache: appCache,
-    breakers: core.breakers,
-    shutdownManager,
-  });
-  if (metricsManager) {
-    app.metrics = metricsManager.registry;
-  }
   
   // Authentication middleware (if auth manager provided)
   let authMiddleware = null;

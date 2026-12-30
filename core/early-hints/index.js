@@ -269,6 +269,17 @@ function sendEarlyHints(res, hints, callback) {
   }
 }
 
+const EARLY_HINTS_REQ_KEY = Symbol('webspresso.earlyHintsReq');
+
+function earlyHintsHelper(links, cb) {
+  const req = this[EARLY_HINTS_REQ_KEY] || this.req;
+  if (isHttp10OrOlder(req)) {
+    if (typeof cb === 'function') process.nextTick(cb);
+    return false;
+  }
+  return sendEarlyHints(this, links, cb);
+}
+
 /**
  * Creates an Express middleware for HTTP 103 Early Hints
  * Attaches `res.earlyHints(links, cb)` to every response and optionally sends default hints on GET/HEAD requests.
@@ -282,17 +293,6 @@ function createEarlyHintsMiddleware(options = {}) {
   const opts = typeof options === 'boolean' ? { enabled: options } : (options || {});
   const enabled = opts.enabled !== false;
   const defaultLinks = opts.links || null;
-
-const EARLY_HINTS_REQ_KEY = Symbol('webspresso.earlyHintsReq');
-
-function earlyHintsHelper(links, cb) {
-  const req = this[EARLY_HINTS_REQ_KEY] || this.req;
-  if (isHttp10OrOlder(req)) {
-    if (typeof cb === 'function') process.nextTick(cb);
-    return false;
-  }
-  return sendEarlyHints(this, links, cb);
-}
 
   return function earlyHintsMiddleware(req, res, next) {
     // Attach shared res.earlyHints helper (zero per-request closure allocation)
@@ -325,5 +325,6 @@ module.exports = {
   formatLink,
   formatLinkHeader,
   sendEarlyHints,
+  earlyHintsHelper,
   createEarlyHintsMiddleware,
 };
