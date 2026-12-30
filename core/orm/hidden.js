@@ -6,7 +6,7 @@
  * @module core/orm/hidden
  */
 
-const { resolveRelationModel, getRegistryVersion } = require('./model');
+const { resolveRelationModel, registryState } = require('./model');
 
 /**
  * Per-model serialization plan, built once per registry version: the shared toJSON
@@ -26,8 +26,12 @@ function invalidateHiddenPlans() {
 }
 
 function getPlan(model) {
-  const regVersion = getRegistryVersion();
-  let plan = model._hiddenPlan || plans.get(model);
+  const regVersion = registryState.version;
+  let plan = model._hiddenPlan;
+  if (plan && plan.registryVersion === regVersion && plan.manualVersion === manualPlanVersion) {
+    return plan;
+  }
+  plan = plans.get(model);
   if (plan && plan.registryVersion === regVersion && plan.manualVersion === manualPlanVersion) {
     return plan;
   }

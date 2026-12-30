@@ -93,15 +93,65 @@ function cloneForCache(value, depth = 0) {
     const out = new Array(len);
     for (let i = 0; i < len; i++) {
       const item = value[i];
-      out[i] = item !== null && typeof item === 'object' ? cloneForCache(item, depth + 1) : item;
+      if (item === null || typeof item !== 'object') {
+        out[i] = item;
+      } else if (item.constructor === Object) {
+        // Inline plain-object record clone to avoid recursive call per row in result arrays
+        const row = {};
+        for (const k in item) {
+          if (!Object.prototype.hasOwnProperty.call(item, k)) continue;
+          const v = item[k];
+          if (v === null || typeof v !== 'object') {
+            row[k] = v;
+          } else if (v.constructor === Object) {
+            // Inline 1-level nested plain relation object (e.g. author/category)
+            const sub = {};
+            for (const sk in v) {
+              if (!Object.prototype.hasOwnProperty.call(v, sk)) continue;
+              const sv = v[sk];
+              sub[sk] = sv !== null && typeof sv === 'object' ? cloneForCache(sv, depth + 3) : sv;
+            }
+            row[k] = sub;
+          } else if (v instanceof Date) {
+            row[k] = new Date(v.getTime());
+          } else {
+            row[k] = cloneForCache(v, depth + 2);
+          }
+        }
+        out[i] = row;
+      } else {
+        out[i] = cloneForCache(item, depth + 1);
+      }
+    }
+    return out;
+  }
+  if (value.constructor === Object) {
+    const out = {};
+    for (const k in value) {
+      if (!Object.prototype.hasOwnProperty.call(value, k)) continue;
+      const v = value[k];
+      if (v === null || typeof v !== 'object') {
+        out[k] = v;
+      } else if (v.constructor === Object) {
+        const sub = {};
+        for (const sk in v) {
+          if (!Object.prototype.hasOwnProperty.call(v, sk)) continue;
+          const sv = v[sk];
+          sub[sk] = sv !== null && typeof sv === 'object' ? cloneForCache(sv, depth + 2) : sv;
+        }
+        out[k] = sub;
+      } else if (v instanceof Date) {
+        out[k] = new Date(v.getTime());
+      } else {
+        out[k] = cloneForCache(v, depth + 1);
+      }
     }
     return out;
   }
   const proto = Object.getPrototypeOf(value);
-  if (proto === Object.prototype || proto === null) {
-    const out = proto === null ? Object.create(null) : {};
+  if (proto === null) {
+    const out = Object.create(null);
     for (const k in value) {
-      if (proto !== null && !Object.prototype.hasOwnProperty.call(value, k)) continue;
       const v = value[k];
       out[k] = v !== null && typeof v === 'object' ? cloneForCache(v, depth + 1) : v;
     }

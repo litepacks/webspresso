@@ -22,21 +22,21 @@ const modelRegistry = new Map();
  * Used by core/orm/hidden.js to invalidate cached relation-graph hidden plans.
  * @type {number}
  */
-let registryVersion = 0;
+const registryState = { version: 0 };
 
 /**
  * Get the current model registry version
  * @returns {number}
  */
 function getRegistryVersion() {
-  return registryVersion;
+  return registryState.version;
 }
 
 /**
  * Bump registry version and clear per-model cached hidden plans
  */
 function bumpRegistryVersion() {
-  registryVersion += 1;
+  registryState.version += 1;
   for (const model of modelRegistry.values()) {
     if (model && model._hiddenPlan) {
       model._hiddenPlan = null;
@@ -668,6 +668,7 @@ module.exports = {
   getRelationKeys,
   isCascadeEnabled,
   getRegistryVersion,
+  registryState,
   // Export registry for testing
   _registry: modelRegistry,
 };
