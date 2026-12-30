@@ -98,19 +98,63 @@ function createAuthMiddleware(authManager) {
     next();
   };
 
+  const rememberCookieName = config.rememberMe?.cookieName || 'remember_token';
+  const hasCreateRequestAuth = typeof authManager.createRequestAuth === 'function';
+  const AUTH_HELPER_DESC = hasCreateRequestAuth
+    ? {
+        configurable: true,
+        enumerable: true,
+        get() {
+          const authObj = authManager.createRequestAuth(this, this.res);
+          Object.defineProperty(this, 'auth', {
+            value: authObj,
+            writable: true,
+            configurable: true,
+            enumerable: true,
+          });
+          return authObj;
+        },
+        set(val) {
+          Object.defineProperty(this, 'auth', {
+            value: val,
+            writable: true,
+            configurable: true,
+            enumerable: true,
+          });
+        },
+      }
+    : null;
+
   /**
    * Authenticate middleware
    * Loads user from Bearer JWT header, session, or remember me token
-   * Should run on every request
+   * Synchronous fast-path for anonymous requests (zero Promise / zero createRequestAuth allocation)
    */
-  async function authenticate(req, res, next) {
-    try {
-      await authenticateRequest(req, res, authManager);
-      next();
-    } catch (error) {
-      console.error('Authentication middleware error:', error);
-      next();
+  function authenticate(req, res, next) {
+    const hdrs = req.headers;
+    const hasAuthHdr = Boolean(hdrs && (hdrs.authorization || hdrs.Authorization));
+    const hasSessionUser = Boolean(req.session && req.session.userId);
+    const hasRememberCookie = Boolean(
+      (req.signedCookies && req.signedCookies[rememberCookieName]) ||
+      (req.cookies && req.cookies[rememberCookieName])
+    );
+
+    if (!hasAuthHdr && !hasSessionUser && !hasRememberCookie) {
+      req.user = null;
+      if (AUTH_HELPER_DESC) {
+        if (!req.res) req.res = res;
+        Object.defineProperty(req, 'auth', AUTH_HELPER_DESC);
+      }
+      return next();
     }
+
+    return authenticateRequest(req, res, authManager).then(
+      () => next(),
+      (error) => {
+        console.error('Authentication middleware error:', error);
+        next();
+      }
+    );
   }
 
   /**
@@ -454,10 +498,28 @@ function createAuthMiddleware(authManager) {
 function setupAuthMiddleware(app, authManager) {
   const middleware = createAuthMiddleware(authManager);
   const { cookie, session, authenticate } = middleware;
+  const sessionSecret =
+    (typeof authManager.getSessionConfig === 'function'
+      ? authManager.getSessionConfig()?.secret
+      : null) ?? authManager.config?.session?.secret;
 
   // Fuse cookie + session + authenticate into a single Express middleware layer
-  // (eliminates 2 Express Layer.handle_request + next() hops per HTTP request)
+  // with a zero-closure synchronous fast-path when no Cookie header is present.
   app.use(function webspressoAuthPipeline(req, res, next) {
+    const hdrs = req.headers;
+    if (!hdrs || !hdrs.cookie) {
+      if (!req.cookies) req.cookies = {};
+      if (!req.signedCookies) req.signedCookies = {};
+      if (sessionSecret && !req.secret) req.secret = sessionSecret;
+      const auth = hdrs && (hdrs.authorization || hdrs.Authorization);
+      if (auth && (auth.startsWith('Bearer ') || auth.startsWith('bearer '))) {
+        return authenticate(req, res, next);
+      }
+      return session(req, res, (sessionErr) => {
+        if (sessionErr) return next(sessionErr);
+        authenticate(req, res, next);
+      });
+    }
     cookie(req, res, (cookieErr) => {
       if (cookieErr) return next(cookieErr);
       session(req, res, (sessionErr) => {
