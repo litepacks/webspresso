@@ -463,15 +463,22 @@ function clearTimeoutHandler() {
       }
     };
 
-    res.once('finish', cleanup);
-    res.once('close', () => {
+    const onClose = () => {
       cleanup();
       if (!res.writableEnded && !req.timedout && state.controller) {
         try {
           state.controller.abort(new Error('Client connection closed'));
         } catch (_) {}
       }
+    };
+
+    res.once('finish', () => {
+      if (typeof res.removeListener === 'function') {
+        res.removeListener('close', onClose);
+      }
+      cleanup();
     });
+    res.once('close', onClose);
 
     next();
   };

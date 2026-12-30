@@ -142,6 +142,22 @@ class Counter {
     }
   }
 
+  incPrekeyed(key, buildLabels, val = 1) {
+    const existing = this.values.get(key);
+    if (existing) {
+      existing.value += val;
+    } else if (this.values.size < this.maxSeries) {
+      this.values.set(key, { labels: buildLabels(), value: val });
+    } else {
+      const overflow = this.values.get(OVERFLOW_KEY);
+      if (overflow) {
+        overflow.value += val;
+      } else {
+        this.values.set(OVERFLOW_KEY, { labels: OVERFLOW_LABELS, value: val });
+      }
+    }
+  }
+
   get(labels = {}) {
     const item = this.values.get(labelsKey(labels));
     return item ? item.value : 0;
@@ -245,6 +261,22 @@ class Gauge {
     }
   }
 
+  incPrekeyed(key, buildLabels, val = 1) {
+    const existing = this.values.get(key);
+    if (existing) {
+      existing.value += val;
+    } else if (this.values.size < this.maxSeries) {
+      this.values.set(key, { labels: buildLabels(), value: val });
+    } else {
+      const overflow = this.values.get(OVERFLOW_KEY);
+      if (overflow) {
+        overflow.value += val;
+      } else {
+        this.values.set(OVERFLOW_KEY, { labels: OVERFLOW_LABELS, value: val });
+      }
+    }
+  }
+
   get(labels = {}) {
     const item = this.values.get(labelsKey(labels));
     return item ? item.value : 0;
@@ -330,6 +362,42 @@ class Histogram {
     for (let i = 0; i < this.buckets.length; i++) {
       if (val <= this.buckets[i]) {
         s.bucketCounts[i] += 1;
+      }
+    }
+  }
+
+  observePrekeyed(key, buildLabels, val) {
+    if (Number.isNaN(val)) return;
+    let s = this.series.get(key);
+    if (!s) {
+      if (this.series.size < this.maxSeries) {
+        s = {
+          labels: buildLabels(),
+          sum: 0,
+          count: 0,
+          bucketCounts: new Array(this.buckets.length).fill(0),
+        };
+        this.series.set(key, s);
+      } else {
+        s = this.series.get(OVERFLOW_KEY);
+        if (!s) {
+          s = {
+            labels: OVERFLOW_LABELS,
+            sum: 0,
+            count: 0,
+            bucketCounts: new Array(this.buckets.length).fill(0),
+          };
+          this.series.set(OVERFLOW_KEY, s);
+        }
+      }
+    }
+    s.sum += val;
+    s.count += 1;
+    const buckets = this.buckets;
+    const counts = s.bucketCounts;
+    for (let i = 0; i < buckets.length; i++) {
+      if (val <= buckets[i]) {
+        counts[i] += 1;
       }
     }
   }

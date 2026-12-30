@@ -164,7 +164,10 @@ function createMetricsManager(options = {}, context = {}) {
       }
     };
 
-    res.on('finish', () => {
+    res.once('finish', () => {
+      if (typeof res.removeListener === 'function') {
+        res.removeListener('close', decActive);
+      }
       try {
         const durationSec = (performance.now() - startMs) * 0.001;
         const method = req.method || 'GET';
@@ -178,14 +181,16 @@ function createMetricsManager(options = {}, context = {}) {
           route = '__unmatched__';
         }
 
-        requestsTotal.inc({ method, route, status });
-        requestDuration.observe({ method, route }, durationSec);
+        const durKey = `6:method=${method.length}:${method};5:route=${route.length}:${route}`;
+        const reqKey = `${durKey};6:status=${status.length}:${status}`;
+        requestsTotal.incPrekeyed(reqKey, () => ({ method, route, status }), 1);
+        requestDuration.observePrekeyed(durKey, () => ({ method, route }), durationSec);
       } finally {
         decActive();
       }
     });
 
-    res.on('close', decActive);
+    res.once('close', decActive);
 
     next();
   }
