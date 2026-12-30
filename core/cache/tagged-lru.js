@@ -197,7 +197,7 @@ class TaggedLruCache {
       lru._store.set(key, entry);
     }
     lru.hits++;
-    return lru.cloneOnRead ? safeClone(entry.value) : entry.value;
+    return lru.clone ? lru.peek(key) : entry.value;
   }
 
   /**

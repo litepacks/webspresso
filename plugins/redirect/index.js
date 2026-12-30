@@ -206,7 +206,7 @@ function redirectPlugin(options = {}) {
     if (!req) return next();
     const rawUrl = req.url;
     let rawPath;
-    if (typeof rawUrl === 'string' && rawUrl.length > 0) {
+    if (typeof rawUrl === 'string' && rawUrl.length > 0 && rawUrl.charCodeAt(0) === 47) {
       const qi = rawUrl.indexOf('?');
       rawPath = qi === -1 ? rawUrl : rawUrl.slice(0, qi);
     } else {

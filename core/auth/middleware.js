@@ -232,7 +232,9 @@ function createAuthMiddleware(authManager) {
     const hasSessionUser = Boolean(!req._wsLazySession && req.session && req.session.userId);
     const hasRememberCookie = Boolean(
       (req.signedCookies && req.signedCookies[rememberCookieName]) ||
-      (req.cookies && req.cookies[rememberCookieName])
+      (req.cookies && req.cookies[rememberCookieName]) ||
+      (hdrs && typeof hdrs.cookie === 'string' && hdrs.cookie.includes(rememberCookieName)) ||
+      (!hdrs && authManager.rememberTokens)
     );
 
     if (!hasAuthHdr && !hasSessionUser && !hasRememberCookie) {

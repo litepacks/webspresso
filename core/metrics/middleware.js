@@ -210,9 +210,14 @@ function createMetricsManager(options = {}, context = {}) {
 
     // Skip metrics tracking for /metrics endpoints without invoking Express's req.path URL parser;
     // dispatch GET/HEAD scrape requests directly to eliminate 2 per-request Express route layers.
-    const rawUrl = req.url || '';
-    const qPos = rawUrl.indexOf('?');
-    const reqPathname = qPos === -1 ? rawUrl : rawUrl.slice(0, qPos);
+    const rawUrl = req.url;
+    let reqPathname;
+    if (typeof rawUrl === 'string' && rawUrl.length > 0 && rawUrl.charCodeAt(0) === 47) {
+      const qPos = rawUrl.indexOf('?');
+      reqPathname = qPos === -1 ? rawUrl : rawUrl.slice(0, qPos);
+    } else {
+      reqPathname = req.path || '';
+    }
     if (reqPathname === config.path || (hasJsonAlias && reqPathname === metricsJsonPath)) {
       if (scrapeHandler && (req.method === 'GET' || req.method === 'HEAD')) {
         return scrapeHandler(req, res);

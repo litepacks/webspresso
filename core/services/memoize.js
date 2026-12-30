@@ -15,55 +15,73 @@ const parseTtlMs = parseDurationMs;
  * @param {WeakMap} [seen]
  * @returns {*} Cloned value
  */
-function safeClone(value, seen = null, depth = 0) {
+const DEEP_OR_CIRCULAR_SENTINEL = Symbol('wsDeepOrCircular');
+
+function fastClonePlain(value, depth) {
   if (value === null || typeof value !== 'object') {
     return value;
   }
-  // Fast V8 plain-JS clone for common service return shapes (plain objects, arrays, Dates)
-  if (!seen && depth < 16) {
-    if (Array.isArray(value)) {
-      const len = value.length;
-      const out = new Array(len);
-      for (let i = 0; i < len; i++) {
-        const item = value[i];
-        if (item === null || typeof item !== 'object') {
-          out[i] = item;
-        } else if (item.constructor === Object) {
-          const row = {};
-          for (const k in item) {
-            if (!Object.prototype.hasOwnProperty.call(item, k)) continue;
-            const v = item[k];
-            row[k] = v !== null && typeof v === 'object' ? safeClone(v, null, depth + 2) : v;
-          }
-          out[i] = row;
-        } else if (item instanceof Date) {
-          out[i] = new Date(item.getTime());
-        } else {
-          out[i] = safeClone(item, null, depth + 1);
+  if (depth >= 8) {
+    throw DEEP_OR_CIRCULAR_SENTINEL;
+  }
+  if (Array.isArray(value)) {
+    const len = value.length;
+    const out = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const item = value[i];
+      if (item === null || typeof item !== 'object') {
+        out[i] = item;
+      } else if (item.constructor === Object) {
+        const row = {};
+        for (const k in item) {
+          if (!Object.prototype.hasOwnProperty.call(item, k)) continue;
+          const v = item[k];
+          row[k] = v !== null && typeof v === 'object' ? fastClonePlain(v, depth + 2) : v;
         }
+        out[i] = row;
+      } else if (item instanceof Date) {
+        out[i] = new Date(item.getTime());
+      } else {
+        out[i] = fastClonePlain(item, depth + 1);
       }
-      return out;
     }
-    if (value.constructor === Object) {
-      const out = {};
-      for (const k in value) {
-        if (!Object.prototype.hasOwnProperty.call(value, k)) continue;
-        const v = value[k];
-        if (v === null || typeof v !== 'object') {
-          out[k] = v;
-        } else if (v instanceof Date) {
-          out[k] = new Date(v.getTime());
-        } else {
-          out[k] = safeClone(v, null, depth + 1);
-        }
+    return out;
+  }
+  if (value.constructor === Object) {
+    const out = {};
+    for (const k in value) {
+      if (!Object.prototype.hasOwnProperty.call(value, k)) continue;
+      const v = value[k];
+      if (v === null || typeof v !== 'object') {
+        out[k] = v;
+      } else if (v instanceof Date) {
+        out[k] = new Date(v.getTime());
+      } else {
+        out[k] = fastClonePlain(v, depth + 1);
       }
-      return out;
     }
-    if (value instanceof Date) {
-      return new Date(value.getTime());
-    }
-    if (Buffer.isBuffer(value)) {
-      return Buffer.from(value);
+    return out;
+  }
+  if (value instanceof Date) {
+    return new Date(value.getTime());
+  }
+  if (Buffer.isBuffer(value)) {
+    return Buffer.from(value);
+  }
+  throw DEEP_OR_CIRCULAR_SENTINEL;
+}
+
+function safeClone(value, seen = null) {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  // Fast V8 plain-JS clone for common acyclic service return shapes (plain objects, arrays, Dates).
+  // Falls back cleanly to WeakMap-tracked deep clone on circular or deep/exotic graphs.
+  if (!seen) {
+    try {
+      return fastClonePlain(value, 0);
+    } catch (e) {
+      if (e !== DEEP_OR_CIRCULAR_SENTINEL) throw e;
     }
   }
   if (!seen && typeof structuredClone === 'function') {

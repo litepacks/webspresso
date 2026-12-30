@@ -253,19 +253,30 @@ function setupHealthMiddleware(app, options = {}, context = {}) {
   }
 
   if (healthRoutes.size > 0) {
-    app.use(function healthEndpointsMiddleware(req, res, next) {
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
+    if (typeof app.use === 'function') {
+      app.use(function healthEndpointsMiddleware(req, res, next) {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          return next();
+        }
+        const rawUrl = req.url;
+        let pathname;
+        if (typeof rawUrl === 'string' && rawUrl.length > 0 && rawUrl.charCodeAt(0) === 47) {
+          const qIdx = rawUrl.indexOf('?');
+          pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+        } else {
+          pathname = req.path || '/';
+        }
+        const handler = healthRoutes.get(pathname);
+        if (handler) {
+          return handler(req, res, next);
+        }
         return next();
+      });
+    } else if (typeof app.get === 'function') {
+      for (const [routePath, handler] of healthRoutes.entries()) {
+        app.get(routePath, handler);
       }
-      const rawUrl = req.url || '/';
-      const qIdx = rawUrl.indexOf('?');
-      const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
-      const handler = healthRoutes.get(pathname);
-      if (handler) {
-        return handler(req, res, next);
-      }
-      return next();
-    });
+    }
   }
 
   // Decorate app for programmatic inspection
