@@ -1142,6 +1142,17 @@ function createApp(options = {}) {
           if (!this.getHeader('Content-Type')) {
             this.setHeader('Content-Type', 'application/json; charset=utf-8');
           }
+          // For mutation responses (POST/PUT/PATCH/DELETE) or when ETag is disabled,
+          // write directly via res.end() to bypass Express res.send() ETag/fresh/app.get overhead.
+          const reqMethod = this.req && this.req.method;
+          if (
+            body !== undefined &&
+            (settings['etag fn'] === false || (reqMethod && reqMethod !== 'GET' && reqMethod !== 'HEAD'))
+          ) {
+            const len = Buffer.byteLength(body);
+            this.setHeader('Content-Length', len);
+            return this.end(body);
+          }
           return this.send(body);
         }
         return origResJson.call(this, obj);

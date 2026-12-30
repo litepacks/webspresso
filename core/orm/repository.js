@@ -484,7 +484,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    */
   async function findOne(conditions, options = {}) {
     const { with: withs = options.include || [], select } = options;
-    const shouldEmit = (
+    const shouldEmit = ModelEvents.listeners.size > 0 && (
       ModelEvents.hasListeners(model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(model.name, Hooks.AFTER_FIND)
     );
@@ -570,7 +570,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    */
   async function findAll(options = {}) {
     const { with: withs = options.include || [], select } = options;
-    const shouldEmit = (
+    const shouldEmit = ModelEvents.listeners.size > 0 && (
       ModelEvents.hasListeners(model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(model.name, Hooks.AFTER_FIND)
     );
@@ -629,12 +629,13 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    * @returns {Promise<Object>}
    */
   async function create(data) {
-    const hasBeforeVal = ModelEvents.hasListeners(model.name, Hooks.BEFORE_VALIDATION);
-    const hasAfterVal = ModelEvents.hasListeners(model.name, Hooks.AFTER_VALIDATION);
-    const hasBeforeSave = ModelEvents.hasListeners(model.name, Hooks.BEFORE_SAVE);
-    const hasBeforeCreate = ModelEvents.hasListeners(model.name, Hooks.BEFORE_CREATE);
-    const hasAfterCreate = ModelEvents.hasListeners(model.name, Hooks.AFTER_CREATE);
-    const hasAfterSave = ModelEvents.hasListeners(model.name, Hooks.AFTER_SAVE);
+    const hasAnyListener = ModelEvents.listeners.size > 0;
+    const hasBeforeVal = hasAnyListener && ModelEvents.hasListeners(model.name, Hooks.BEFORE_VALIDATION);
+    const hasAfterVal = hasAnyListener && ModelEvents.hasListeners(model.name, Hooks.AFTER_VALIDATION);
+    const hasBeforeSave = hasAnyListener && ModelEvents.hasListeners(model.name, Hooks.BEFORE_SAVE);
+    const hasBeforeCreate = hasAnyListener && ModelEvents.hasListeners(model.name, Hooks.BEFORE_CREATE);
+    const hasAfterCreate = hasAnyListener && ModelEvents.hasListeners(model.name, Hooks.AFTER_CREATE);
+    const hasAfterSave = hasAnyListener && ModelEvents.hasListeners(model.name, Hooks.AFTER_SAVE);
     const anyHook = hasBeforeVal || hasAfterVal || hasBeforeSave || hasBeforeCreate || hasAfterCreate || hasAfterSave;
 
     const ctx = anyHook ? createEventContext(model.name, 'create', getHookTrx()) : null;
