@@ -2022,33 +2022,42 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
   }
 
   // Records returned to callers serialize without the model's hidden columns (see ./hidden).
-  // Fast-path: when model._hiddenPlan confirms zero hidden columns in graph, skip async wrapper & microtask.
-  const withHidden = (fn) => function hiddenAwareWrapper() {
-    if (model._hiddenPlan && model._hiddenPlan.hasHiddenInGraph === false) {
-      return fn.apply(this, arguments);
-    }
-    return fn.apply(this, arguments).then((res) => applyHiddenSerialization(model, res));
-  };
+  // Fast-path: when model declares neither hidden columns nor relations, skip wrapping all 16
+  // methods altogether (zero closure allocations & zero wrapper frame overhead).
+  const hasHiddenOrRelations =
+    (Array.isArray(model.hidden) && model.hidden.length > 0) ||
+    (model.relations != null && Object.keys(model.relations).length > 0);
+
+  const withHidden = hasHiddenOrRelations
+    ? (fn) => function hiddenAwareWrapper() {
+        if (model._hiddenPlan && model._hiddenPlan.hasHiddenInGraph === false) {
+          return fn.apply(this, arguments);
+        }
+        return fn.apply(this, arguments).then((res) => applyHiddenSerialization(model, res));
+      }
+    : null;
+
+  const wrap = withHidden || ((fn) => fn);
 
   return {
-    findById: withHidden(findById),
-    findOne: withHidden(findOne),
-    findAll: withHidden(findAll),
-    find: withHidden(find),
-    create: withHidden(create),
-    createMany: withHidden(createMany),
-    createBatch: withHidden(createBatch),
-    upsert: withHidden(upsert),
-    upsertBatch: withHidden(upsertBatch),
-    update: withHidden(update),
+    findById: wrap(findById),
+    findOne: wrap(findOne),
+    findAll: wrap(findAll),
+    find: wrap(find),
+    create: wrap(create),
+    createMany: wrap(createMany),
+    createBatch: wrap(createBatch),
+    upsert: wrap(upsert),
+    upsertBatch: wrap(upsertBatch),
+    update: wrap(update),
     updateWhere,
-    increment: withHidden(increment),
-    decrement: withHidden(decrement),
-    findOrCreate: withHidden(findOrCreate),
-    updateOrCreate: withHidden(updateOrCreate),
+    increment: wrap(increment),
+    decrement: wrap(decrement),
+    findOrCreate: wrap(findOrCreate),
+    updateOrCreate: wrap(updateOrCreate),
     delete: del,
     forceDelete,
-    restore: withHidden(restore),
+    restore: wrap(restore),
     query,
     search,
     raw,

@@ -251,6 +251,8 @@ function createTransactionContext(
     return model;
   };
 
+  let trxRepoCache = null;
+
   const trxContext = {
     trx,
     knex: trx,
@@ -262,9 +264,17 @@ function createTransactionContext(
      * @returns {import('./types').Repository}
      */
     getRepository(modelName, sContext) {
+      if (!sContext && trxRepoCache && trxRepoCache.has(modelName)) {
+        return trxRepoCache.get(modelName);
+      }
       const model = resolveModel(modelName);
       const ctx = sContext || context;
-      return createRepository(model, trx, ctx, ormCacheLayer);
+      const repo = createRepository(model, trx, ctx, ormCacheLayer);
+      if (!sContext) {
+        if (!trxRepoCache) trxRepoCache = new Map();
+        trxRepoCache.set(modelName, repo);
+      }
+      return repo;
     },
 
     /**

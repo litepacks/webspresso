@@ -45,9 +45,17 @@ function getPlan(model) {
     descriptor = {
       value: function toJSON() {
         const out = {};
-        for (const key in this) {
-          if (key !== singleHidden && Object.prototype.hasOwnProperty.call(this, key)) {
-            out[key] = this[key];
+        if (Object.getPrototypeOf(this) === Object.prototype) {
+          for (const key in this) {
+            if (key !== singleHidden) {
+              out[key] = this[key];
+            }
+          }
+        } else {
+          for (const key in this) {
+            if (key !== singleHidden && Object.prototype.hasOwnProperty.call(this, key)) {
+              out[key] = this[key];
+            }
           }
         }
         return out;
@@ -61,9 +69,17 @@ function getPlan(model) {
     descriptor = {
       value: function toJSON() {
         const out = {};
-        for (const key in this) {
-          if (!hiddenSet.has(key) && Object.prototype.hasOwnProperty.call(this, key)) {
-            out[key] = this[key];
+        if (Object.getPrototypeOf(this) === Object.prototype) {
+          for (const key in this) {
+            if (!hiddenSet.has(key)) {
+              out[key] = this[key];
+            }
+          }
+        } else {
+          for (const key in this) {
+            if (!hiddenSet.has(key) && Object.prototype.hasOwnProperty.call(this, key)) {
+              out[key] = this[key];
+            }
           }
         }
         return out;
