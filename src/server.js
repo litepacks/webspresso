@@ -977,6 +977,7 @@ function createApp(options = {}) {
   const { createSseStream } = require('../core/sse/stream');
   const { streamText, streamJson } = require('../core/stream/text-stream');
   const { runWithContext, getContext } = require('../core/context/request');
+
   app.use((req, res, next) => {
     // 1. Request draining check during graceful shutdown (allow health/readiness probes through)
     // Check `isShuttingDown` first so normal requests avoid calling Express's `req.path` URL getter.
@@ -1014,17 +1015,23 @@ function createApp(options = {}) {
     memoizeRequestQuery(req);
 
     // 3. Request DB, Services, Queue, Events, and Context
-    if (options.db) {
-      req.db = options.db;
+    // Inherited from app.request / app.response prototypes on normal requests;
+    // only copy as own properties if Express swapped req/res prototypes (e.g. mounted sub-app).
+    if (req.app !== app) {
+      if (options.db) req.db = options.db;
+      if (queueManager) req.queue = queueManager;
+      req.events = eventDispatcher;
+      req.cache = appCache;
+      req.breakers = appBreakers;
+      req.retry = retry;
+      req.timeouts = timeouts;
+      req.breaker = requestBreaker;
+      Object.defineProperty(req, 'service', REQUEST_SERVICE_DESCRIPTOR);
+      res.renderStream = renderStreamHelper;
+      res.sse = sseHelper;
+      res.streamText = streamTextHelper;
+      res.streamJson = streamJsonHelper;
     }
-    if (queueManager) {
-      req.queue = queueManager;
-    }
-    req.events = eventDispatcher;
-    req.cache = appCache;
-    req.breakers = appBreakers;
-    req.retry = retry;
-    req.timeouts = timeouts;
     const prevContext = req.context;
     const reqCtx = core.createContext(null);
     reqCtx.req = req;
@@ -1036,14 +1043,6 @@ function createApp(options = {}) {
       Object.assign(reqCtx, prevContext);
     }
     req.context = reqCtx;
-    // Shared helper functions (no per-request closures). Assigned as own properties rather than
-    // on app.request/app.response so they survive Express sub-app prototype swaps.
-    req.breaker = requestBreaker;
-    Object.defineProperty(req, 'service', REQUEST_SERVICE_DESCRIPTOR);
-    res.renderStream = renderStreamHelper;
-    res.sse = sseHelper;
-    res.streamText = streamTextHelper;
-    res.streamJson = streamJsonHelper;
 
     runWithContext(req.context, next);
   });
@@ -1112,6 +1111,42 @@ function createApp(options = {}) {
   function streamJsonHelper(sourceOrCallback, maybeOptions) {
     const { req, res } = resolveStreamReqRes(this);
     return streamJson(req, res, sourceOrCallback, maybeOptions);
+  }
+
+  // Install shared request/response helpers and app-scoped singletons once on app.request / app.response
+  // prototypes (avoids 13 own-property assignments + defineProperty per HTTP request).
+  if (app.request) {
+    if (options.db) app.request.db = options.db;
+    if (queueManager) app.request.queue = queueManager;
+    app.request.events = eventDispatcher;
+    app.request.cache = appCache;
+    app.request.breakers = appBreakers;
+    app.request.retry = retry;
+    app.request.timeouts = timeouts;
+    app.request.breaker = requestBreaker;
+    Object.defineProperty(app.request, 'service', REQUEST_SERVICE_DESCRIPTOR);
+  }
+  if (app.response) {
+    app.response.renderStream = renderStreamHelper;
+    app.response.sse = sseHelper;
+    app.response.streamText = streamTextHelper;
+    app.response.streamJson = streamJsonHelper;
+
+    // Fast res.json(): read app.settings directly to avoid 3x app.get() wrapper calls per JSON response
+    const origResJson = app.response.json;
+    if (typeof origResJson === 'function') {
+      app.response.json = function fastResJson(obj) {
+        const settings = this.app && this.app.settings;
+        if (settings && !settings['json replacer'] && !settings['json spaces'] && !settings['json escape']) {
+          const body = JSON.stringify(obj);
+          if (!this.getHeader('Content-Type')) {
+            this.setHeader('Content-Type', 'application/json; charset=utf-8');
+          }
+          return this.send(body);
+        }
+        return origResJson.call(this, obj);
+      };
+    }
   }
 
   // Async handler wrapper helper for automatic promise rejection handling
