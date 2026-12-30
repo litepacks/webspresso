@@ -725,5 +725,81 @@ describe('Performance fast-path branch coverage & regressions', () => {
       expect(clonedExotic.map.get('k')).toBe(1);
       expect(clonedExotic.set.has(2)).toBe(true);
     });
+
+    it('covers core/orm/errors.js driver normalization & semantic error classes + hidden.js multi-hidden & custom-proto toJSON', () => {
+      const {
+        OrmError,
+        UniqueConstraintError,
+        ForeignKeyError,
+        NotNullError,
+        OptimisticLockError,
+        normalizeDbError,
+      } = require('../../../core/orm/errors');
+      const { applyHiddenSerialization } = require('../../../core/orm/hidden');
+
+      // Direct semantic error constructors
+      const ormErr = new OrmError('db fail', { model: 'User' });
+      expect(ormErr.name).toBe('OrmError');
+      expect(ormErr.model).toBe('User');
+      expect(new OrmError('plain').code).toBe('ORM_ERROR');
+
+      const optErr = new OptimisticLockError(undefined, { model: 'Post', recordId: 5, expectedVersion: 2 });
+      expect(optErr.recordId).toBe(5);
+      expect(optErr.expectedVersion).toBe(2);
+      expect(new OptimisticLockError().recordId).toBeNull();
+
+      // Already-normalized or null errors pass through
+      expect(normalizeDbError(null)).toBeNull();
+      expect(normalizeDbError(ormErr)).toBe(ormErr);
+      const generic = new Error('network down');
+      expect(normalizeDbError(generic)).toBe(generic);
+
+      // Unique constraint across Postgres, SQLite, MySQL, and detail extraction
+      expect(normalizeDbError({ code: '23505', detail: 'Key (email)=(a@b.com) already exists.', constraint: 'users_email_uq' }, 'User')).toBeInstanceOf(UniqueConstraintError);
+      expect(normalizeDbError({ code: 'SQLITE_CONSTRAINT_UNIQUE', message: 'UNIQUE constraint failed: users.slug' }, 'Post').column).toBe('slug');
+      expect(normalizeDbError({ code: 'SQLITE_CONSTRAINT_PRIMARYKEY', message: 'pk' })).toBeInstanceOf(UniqueConstraintError);
+      expect(normalizeDbError({ code: 'ER_DUP_ENTRY', message: 'Duplicate entry', column: 'code' })).toBeInstanceOf(UniqueConstraintError);
+      expect(normalizeDbError({ errno: 1062, message: 'dup' })).toBeInstanceOf(UniqueConstraintError);
+      expect(normalizeDbError({ code: 'SQLITE_CONSTRAINT', message: 'UNIQUE constraint failed: email' })).toBeInstanceOf(UniqueConstraintError);
+      expect(normalizeDbError({ message: 'duplicate key value violates unique constraint' })).toBeInstanceOf(UniqueConstraintError);
+      expect(normalizeDbError({ code: '23505', detail: 'Key (bad no eq) text Key (id)=(1)' }).column).toBe('id');
+      expect(normalizeDbError({ code: '23505', detail: 'Key (unclosed' }).column).toBeNull();
+
+      // Foreign key constraint across Postgres, SQLite, MySQL
+      expect(normalizeDbError({ code: '23503', detail: 'Key (author_id)=(99) is not present' }, 'Post')).toBeInstanceOf(ForeignKeyError);
+      expect(normalizeDbError({ code: 'SQLITE_CONSTRAINT_FOREIGNKEY', message: 'FOREIGN KEY constraint failed' })).toBeInstanceOf(ForeignKeyError);
+      expect(normalizeDbError({ code: 'ER_NO_REFERENCED_ROW', message: 'fk' })).toBeInstanceOf(ForeignKeyError);
+      expect(normalizeDbError({ code: 'ER_NO_REFERENCED_ROW_2', message: 'fk' })).toBeInstanceOf(ForeignKeyError);
+      expect(normalizeDbError({ code: 'ER_ROW_IS_REFERENCED', message: 'fk' })).toBeInstanceOf(ForeignKeyError);
+      expect(normalizeDbError({ code: 'ER_ROW_IS_REFERENCED_2', message: 'fk' })).toBeInstanceOf(ForeignKeyError);
+      expect(normalizeDbError({ errno: 1451, message: 'fk' })).toBeInstanceOf(ForeignKeyError);
+      expect(normalizeDbError({ errno: 1452, message: 'fk' })).toBeInstanceOf(ForeignKeyError);
+      expect(normalizeDbError({ code: 'SQLITE_CONSTRAINT', message: 'FOREIGN KEY constraint failed: posts.cat_id' }, 'Post').column).toBe('cat_id');
+      expect(normalizeDbError({ message: 'violates foreign key constraint' })).toBeInstanceOf(ForeignKeyError);
+
+      // NOT NULL constraint across Postgres, SQLite, MySQL
+      expect(normalizeDbError({ code: '23502', column: 'title' }, 'Post')).toBeInstanceOf(NotNullError);
+      expect(normalizeDbError({ code: 'SQLITE_CONSTRAINT_NOTNULL', message: 'NOT NULL constraint failed: posts.title' })).toBeInstanceOf(NotNullError);
+      expect(normalizeDbError({ code: 'ER_BAD_NULL_ERROR', message: 'cannot be null' })).toBeInstanceOf(NotNullError);
+      expect(normalizeDbError({ errno: 1048, message: 'null' })).toBeInstanceOf(NotNullError);
+      expect(normalizeDbError({ code: 'SQLITE_CONSTRAINT', message: 'NOT NULL constraint failed: name' })).toBeInstanceOf(NotNullError);
+      expect(normalizeDbError({ message: 'violates not-null constraint' })).toBeInstanceOf(NotNullError);
+
+      // hidden.js single-hidden and multi-hidden on both plain and custom-prototype records
+      const singleModel = { name: 'SingleHide', hidden: ['secret'], relations: {} };
+      const multiModel = { name: 'MultiHide', hidden: ['secret', 'token'], relations: {} };
+      const customProto = { inherited: 'skip-me' };
+      const rSingleCustom = Object.assign(Object.create(customProto), { id: 1, secret: 'x' });
+      const rMultiPlain = { id: 2, secret: 'x', token: 'y', ok: true };
+      const rMultiCustom = Object.assign(Object.create(customProto), { id: 3, secret: 'x', token: 'y', ok: true });
+
+      applyHiddenSerialization(singleModel, rSingleCustom);
+      applyHiddenSerialization(multiModel, rMultiPlain);
+      applyHiddenSerialization(multiModel, rMultiCustom);
+
+      expect(JSON.parse(JSON.stringify(rSingleCustom))).toEqual({ id: 1 });
+      expect(JSON.parse(JSON.stringify(rMultiPlain))).toEqual({ id: 2, ok: true });
+      expect(JSON.parse(JSON.stringify(rMultiCustom))).toEqual({ id: 3, ok: true });
+    });
   });
 });
