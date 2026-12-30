@@ -979,6 +979,8 @@ function createApp(options = {}) {
   const { runWithContext, getContext } = require('../core/context/request');
 
   let protoQueryMemoized = false;
+  let staticHelmetHeaders = null;
+  let staticHelmetRemovePoweredBy = false;
 
   app.use((req, res, next) => {
     // 1. Request draining check during graceful shutdown (allow health/readiness probes through)
@@ -1011,6 +1013,16 @@ function createApp(options = {}) {
       : crypto.randomUUID();
     req.id = reqId;
     res.setHeader('X-Request-Id', reqId);
+
+    // 2a. Fused static Helmet security headers (eliminates a separate Express middleware layer)
+    if (staticHelmetHeaders) {
+      for (let i = 0; i < staticHelmetHeaders.length; i++) {
+        res.setHeader(staticHelmetHeaders[i][0], staticHelmetHeaders[i][1]);
+      }
+      if (staticHelmetRemovePoweredBy) {
+        res.removeHeader('X-Powered-By');
+      }
+    }
 
     // 2b. Express 5 re-parses the query string (qs.parse) on every `req.query` read.
     // On normal requests this is inherited from app.request prototype (zero per-request defineProperty).
@@ -1736,15 +1748,8 @@ function createApp(options = {}) {
         if (removePoweredBy) {
           app.disable('x-powered-by');
         }
-        app.use((req, res, next) => {
-          for (let i = 0; i < headerEntries.length; i++) {
-            res.setHeader(headerEntries[i][0], headerEntries[i][1]);
-          }
-          if (removePoweredBy) {
-            res.removeHeader('X-Powered-By');
-          }
-          next();
-        });
+        staticHelmetHeaders = headerEntries;
+        staticHelmetRemovePoweredBy = removePoweredBy;
       } else {
         app.use(helmetMw);
       }

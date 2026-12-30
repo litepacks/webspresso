@@ -112,7 +112,9 @@ function createMetricsManager(options = {}, context = {}) {
   }
 
   const metricsJsonPath = `${config.path}.json`;
+  const hasJsonAlias = !config.path.endsWith('.json');
   const METRICS_STATE = Symbol('wsMetricsState');
+  let scrapeHandler = null;
 
   function onMetricsClose() {
     const state = this[METRICS_STATE];
@@ -206,11 +208,15 @@ function createMetricsManager(options = {}, context = {}) {
       }
     }
 
-    // Skip metrics tracking for /metrics endpoints without invoking Express's req.path URL parser
+    // Skip metrics tracking for /metrics endpoints without invoking Express's req.path URL parser;
+    // dispatch GET/HEAD scrape requests directly to eliminate 2 per-request Express route layers.
     const rawUrl = req.url || '';
     const qPos = rawUrl.indexOf('?');
     const reqPathname = qPos === -1 ? rawUrl : rawUrl.slice(0, qPos);
-    if (reqPathname === config.path || reqPathname === metricsJsonPath) {
+    if (reqPathname === config.path || (hasJsonAlias && reqPathname === metricsJsonPath)) {
+      if (scrapeHandler && (req.method === 'GET' || req.method === 'HEAD')) {
+        return scrapeHandler(req, res);
+      }
       return next();
     }
 
@@ -268,6 +274,9 @@ function createMetricsManager(options = {}, context = {}) {
     requestDuration,
     activeRequests,
     destroy,
+    _setScrapeHandler(fn) {
+      scrapeHandler = fn;
+    },
   };
 }
 
@@ -334,10 +343,8 @@ function setupMetricsMiddleware(app, options, context = {}) {
     return res.status(200).send(manager.getPrometheusMetrics());
   };
 
-  app.get(config.path, metricsHandler);
-  if (!config.path.endsWith('.json')) {
-    app.get(`${config.path}.json`, metricsHandler);
-  }
+  // Dispatch /metrics and /metrics.json directly inside requestMiddleware to avoid 2 Express route layers
+  manager._setScrapeHandler(metricsHandler);
 
   const shutdownManager = context.shutdownManager || app.shutdownManager;
   if (shutdownManager && typeof shutdownManager.onShutdown === 'function') {

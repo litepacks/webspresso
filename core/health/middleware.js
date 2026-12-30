@@ -206,9 +206,13 @@ function setupHealthMiddleware(app, options = {}, context = {}) {
     }
   }
 
-  // 1. Mount Liveness Endpoint (/healthz) — skip if combinedPath claims the same route (e.g. string shorthand)
+  // Register all health endpoints into a single O(1) Map-dispatched middleware
+  // instead of 3 separate Express route regex layers checked on every request.
+  const healthRoutes = new Map();
+
+  // 1. Liveness Endpoint (/healthz) — skip if combinedPath claims the same route (e.g. string shorthand)
   if (config.path && config.path !== config.combinedPath) {
-    app.get(config.path, async (req, res) => {
+    healthRoutes.set(config.path, async (req, res) => {
       try {
         applyHealthHeaders(res);
         const liveness = await healthManager.getLiveness();
@@ -220,9 +224,9 @@ function setupHealthMiddleware(app, options = {}, context = {}) {
     });
   }
 
-  // 2. Mount Readiness Endpoint (/readyz)
+  // 2. Readiness Endpoint (/readyz)
   if (config.readyPath && config.readyPath !== config.path && config.readyPath !== config.combinedPath) {
-    app.get(config.readyPath, async (req, res) => {
+    healthRoutes.set(config.readyPath, async (req, res) => {
       try {
         applyHealthHeaders(res);
         const readiness = await healthManager.getReadiness();
@@ -234,9 +238,9 @@ function setupHealthMiddleware(app, options = {}, context = {}) {
     });
   }
 
-  // 3. Mount Combined Diagnostic Endpoint (/health or string shorthand path)
+  // 3. Combined Diagnostic Endpoint (/health or string shorthand path)
   if (config.combinedPath) {
-    app.get(config.combinedPath, async (req, res) => {
+    healthRoutes.set(config.combinedPath, async (req, res) => {
       try {
         applyHealthHeaders(res);
         const status = await healthManager.getStatus();
@@ -245,6 +249,22 @@ function setupHealthMiddleware(app, options = {}, context = {}) {
       } catch (err) {
         return res.status(503).json(publicBody({ status: 'error', error: err.message }));
       }
+    });
+  }
+
+  if (healthRoutes.size > 0) {
+    app.use(function healthEndpointsMiddleware(req, res, next) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        return next();
+      }
+      const rawUrl = req.url || '/';
+      const qIdx = rawUrl.indexOf('?');
+      const pathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx);
+      const handler = healthRoutes.get(pathname);
+      if (handler) {
+        return handler(req, res, next);
+      }
+      return next();
     });
   }
 
