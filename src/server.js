@@ -1295,7 +1295,8 @@ function createApp(options = {}) {
         for (let i = 1; i < arguments.length; i++) {
           handlers[i - 1] = arguments[i];
         }
-        const wrappedHandlers = handlers.flat().map((h) => wrapAsync(h));
+        const flatHandlers = handlers.flat();
+        const wrappedHandlers = flatHandlers.map((h) => wrapAsync(h));
         const registeredEntries = [];
 
         const normPath = (typeof path === 'string' && path.length > 1 && path.endsWith('/'))
@@ -1323,12 +1324,12 @@ function createApp(options = {}) {
             }
             const existing = methodMap.get(normPath);
             if (existing) {
-              existing.handlers.push(...wrappedHandlers);
+              existing.handlers.push(...flatHandlers);
               registeredEntries.push(existing);
             } else {
               const entry = {
                 path: normPath,
-                handlers: [...wrappedHandlers],
+                handlers: [...flatHandlers],
                 routeInfo,
               };
               methodMap.set(normPath, entry);
@@ -1362,14 +1363,14 @@ function createApp(options = {}) {
               const key = `${m} ${path}`;
               const existing = dynamicRouteMap.get(key);
               if (existing) {
-                existing.handlers.push(...wrappedHandlers);
+                existing.handlers.push(...flatHandlers);
                 registeredEntries.push(existing);
               } else {
                 const entry = {
                   method: m,
                   path,
                   compiled,
-                  handlers: [...wrappedHandlers],
+                  handlers: [...flatHandlers],
                   routeInfo,
                 };
                 dynamicRouteMap.set(key, entry);

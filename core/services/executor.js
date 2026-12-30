@@ -27,7 +27,7 @@ const {
   circuitBreakerRegistry,
   retry,
 } = require('../resilience');
-const { runWithContext, getContext } = require('../context/request');
+const { runWithContext, requestContextStorage } = require('../context/request');
 
 const SERVICE_CALL_STACK_SYMBOL = Symbol.for('webspresso.service.call_stack');
 
@@ -205,7 +205,7 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
     throw new WebspressoError('Service name must be a non-empty string');
   }
 
-  let serviceDef = registry.get(name);
+  let serviceDef = (registry.services && registry.services.get(name)) || registry.get(name);
   if (!serviceDef && typeof registry.getAsync === 'function') {
     serviceDef = await registry.getAsync(name);
   }
@@ -239,7 +239,7 @@ async function executeService(registry, name, input = {}, ctx = {}, options = {}
   }
 
   // Configure execution context, preserving active outer ALS context fields underneath explicit ctx
-  const outerCtx = getContext();
+  const outerCtx = requestContextStorage.getStore() || null;
   let baseCtx = inputCtx;
   if (outerCtx && outerCtx !== inputCtx && !Object.prototype.isPrototypeOf.call(outerCtx, inputCtx)) {
     baseCtx = Object.create(outerCtx);
