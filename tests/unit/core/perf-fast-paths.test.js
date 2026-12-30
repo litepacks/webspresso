@@ -801,5 +801,79 @@ describe('Performance fast-path branch coverage & regressions', () => {
       expect(JSON.parse(JSON.stringify(rMultiPlain))).toEqual({ id: 2, ok: true });
       expect(JSON.parse(JSON.stringify(rMultiCustom))).toEqual({ id: 3, ok: true });
     });
+
+    it('covers core/studio/inspector.js dialect detection, listTables, and getTableSchema branches', async () => {
+      const { getDialect, listTables, getTableSchema } = require('../../../core/studio/inspector');
+
+      expect(getDialect({ client: { dialect: 'pg' } })).toBe('postgres');
+      expect(getDialect({ client: { dialect: 'mysql2' } })).toBe('mysql');
+      expect(getDialect({ client: { config: { client: 'd1' } } })).toBe('sqlite');
+      expect(getDialect({ client: {} })).toBe('sqlite');
+
+      // Postgres listTables & getTableSchema
+      const pgKnex = {
+        client: { dialect: 'postgres' },
+        raw: vi.fn(async (sql) => {
+          if (sql.includes('information_schema.tables')) {
+            return { rows: [{ name: 'users', count: '12' }, { table_name: 'posts', count: 0 }] };
+          }
+          if (sql.includes('information_schema.columns')) {
+            return { rows: [{ column_name: 'id', data_type: 'INTEGER', is_nullable: 'NO', column_default: null }] };
+          }
+          return { rows: [{ column_name: 'id' }] };
+        }),
+      };
+      expect(await listTables(pgKnex)).toEqual([
+        { name: 'users', count: 12 },
+        { name: 'posts', count: 0 },
+      ]);
+      expect(await getTableSchema(pgKnex, 'users')).toEqual([
+        { name: 'id', type: 'integer', nullable: false, defaultValue: null, isPrimaryKey: true },
+      ]);
+
+      // MySQL listTables (primary + fallback SHOW TABLES + per-table count fallback) & columnInfo
+      const mysqlKnex = Object.assign(
+        (tbl) => ({
+          count: async () => [{ c: 3 }],
+          columnInfo: async () => ({ id: { type: 'int', nullable: false, defaultValue: null }, name: { nullable: true } }),
+        }),
+        {
+          client: { dialect: 'mysql' },
+          raw: vi.fn(async (sql) => {
+            if (sql.includes('information_schema')) return [[{ name: 'orders', count: 7 }]];
+            return [[]];
+          }),
+        }
+      );
+      expect(await listTables(mysqlKnex)).toEqual([{ name: 'orders', count: 7 }]);
+      expect(await getTableSchema(mysqlKnex, 'orders')).toHaveLength(2);
+
+      // MySQL fallback when information_schema throws & UNION ALL throws -> per-table count
+      const mysqlFallbackKnex = Object.assign(
+        (tbl) => ({
+          count: async () => {
+            if (tbl === 'broken') throw new Error('bad view');
+            return [{ count: 4 }];
+          },
+        }),
+        {
+          client: { dialect: 'mariadb' },
+          raw: vi.fn(async (sql) => {
+            if (sql.includes('information_schema')) throw new Error('denied');
+            if (sql === 'SHOW TABLES') return [[{ Tables_in_db: 'items' }, { Tables_in_db: 'broken' }]];
+            throw new Error('union failed');
+          }),
+        }
+      );
+      expect(await listTables(mysqlFallbackKnex)).toEqual([
+        { name: 'items', count: 4 },
+        { name: 'broken', count: 0 },
+      ]);
+
+      // SQLite empty table list & invalid table name
+      const emptySqlite = { client: { dialect: 'sqlite3' }, raw: vi.fn(async () => []) };
+      expect(await listTables(emptySqlite)).toEqual([]);
+      await expect(getTableSchema(emptySqlite, 'bad-name!')).rejects.toThrow('Invalid table name');
+    });
   });
 });
