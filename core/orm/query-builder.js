@@ -1107,7 +1107,7 @@ class QueryBuilder {
    * @returns {Promise<Object|null>}
    */
   async first() {
-    const shouldEmit = ModelEvents.listeners.size > 0 && (
+    const shouldEmit = ModelEvents.hasFindListeners && (
       ModelEvents.hasListeners(this.model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(this.model.name, Hooks.AFTER_FIND)
     );
@@ -1186,7 +1186,7 @@ class QueryBuilder {
    * @returns {Promise<Object[]>}
    */
   async list() {
-    const shouldEmit = ModelEvents.listeners.size > 0 && (
+    const shouldEmit = ModelEvents.hasFindListeners && (
       ModelEvents.hasListeners(this.model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(this.model.name, Hooks.AFTER_FIND)
     );
@@ -1384,7 +1384,7 @@ class QueryBuilder {
     perPage = validated.perPage;
     page = Math.max(1, parseInt(page, 10) || 1);
 
-    const shouldEmit = ModelEvents.listeners.size > 0 && (
+    const shouldEmit = ModelEvents.hasFindListeners && (
       ModelEvents.hasListeners(this.model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(this.model.name, Hooks.AFTER_FIND)
     );

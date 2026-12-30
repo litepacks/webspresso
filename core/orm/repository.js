@@ -412,7 +412,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    */
   async function findById(id, options = {}, emitEvents = true) {
     const { with: withs = options.include || [], select } = options;
-    const shouldEmit = emitEvents && ModelEvents.listeners.size > 0 && (
+    const shouldEmit = emitEvents && ModelEvents.hasFindListeners && (
       ModelEvents.hasListeners(model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(model.name, Hooks.AFTER_FIND)
     );
@@ -484,7 +484,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    */
   async function findOne(conditions, options = {}) {
     const { with: withs = options.include || [], select } = options;
-    const shouldEmit = ModelEvents.listeners.size > 0 && (
+    const shouldEmit = ModelEvents.hasFindListeners && (
       ModelEvents.hasListeners(model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(model.name, Hooks.AFTER_FIND)
     );
@@ -570,7 +570,7 @@ function createRepository(model, knex, initialContext, cacheLayer = null) {
    */
   async function findAll(options = {}) {
     const { with: withs = options.include || [], select } = options;
-    const shouldEmit = ModelEvents.listeners.size > 0 && (
+    const shouldEmit = ModelEvents.hasFindListeners && (
       ModelEvents.hasListeners(model.name, Hooks.BEFORE_FIND) ||
       ModelEvents.hasListeners(model.name, Hooks.AFTER_FIND)
     );

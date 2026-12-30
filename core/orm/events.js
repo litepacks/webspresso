@@ -54,6 +54,7 @@ class ModelEventsClass {
     /** @type {Set<string>} Active hook suffixes for O(1) hasListeners() fast-path */
     this._activeHooks = new Set();
     this._hasGlobalHookWildcard = false;
+    this.hasFindListeners = false;
     this.maxListeners = DEFAULT_MAX_LISTENERS;
   }
 
@@ -71,6 +72,10 @@ class ModelEventsClass {
         }
       }
     }
+    this.hasFindListeners =
+      this._hasGlobalHookWildcard ||
+      this._activeHooks.has(Hooks.BEFORE_FIND) ||
+      this._activeHooks.has(Hooks.AFTER_FIND);
   }
 
   /**
@@ -117,8 +122,12 @@ class ModelEventsClass {
       const suffix = event.slice(dotIdx + 1);
       if (suffix === '*') {
         this._hasGlobalHookWildcard = true;
+        this.hasFindListeners = true;
       } else {
         this._activeHooks.add(suffix);
+        if (suffix === Hooks.BEFORE_FIND || suffix === Hooks.AFTER_FIND) {
+          this.hasFindListeners = true;
+        }
       }
     }
 
@@ -205,6 +214,7 @@ class ModelEventsClass {
       this.listeners.clear();
       this._activeHooks.clear();
       this._hasGlobalHookWildcard = false;
+      this.hasFindListeners = false;
     }
     this._resolvedCache.clear();
   }
