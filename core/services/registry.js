@@ -13,6 +13,7 @@ const { ConfigurationError, WebspressoError } = require('../errors');
 const { discoverServices } = require('./discovery');
 const { executeService } = require('./executor');
 const { memoize } = require('./memoize');
+const MEMO_CACHE_MISS = Symbol.for('webspresso.memoCacheMiss');
 const {
   loadModuleSync,
   loadModuleAsync,
@@ -132,6 +133,30 @@ class ServiceRegistry {
       handler = memoizeFn;
     }
 
+    const before = Array.isArray(definition.before)
+      ? definition.before
+      : (typeof definition.before === 'function' ? [definition.before] : []);
+    const after = Array.isArray(definition.after)
+      ? definition.after
+      : (typeof definition.after === 'function' ? [definition.after] : []);
+    const onError = Array.isArray(definition.onError)
+      ? definition.onError
+      : (typeof definition.onError === 'function' ? [definition.onError] : []);
+    const middleware = Array.isArray(definition.middleware)
+      ? definition.middleware
+      : (typeof definition.middleware === 'function' ? [definition.middleware] : (Array.isArray(definition.middlewares) ? definition.middlewares : []));
+
+    const _isPureLocalMemo = Boolean(
+      memoizeFn &&
+      typeof memoizeFn.peekSync === 'function' &&
+      !definition.auth &&
+      !definition.schema &&
+      definition.transaction !== true &&
+      before.length === 0 &&
+      after.length === 0 &&
+      middleware.length === 0
+    );
+
     return {
       name,
       filePath: filePath || definition.filePath || null,
@@ -139,6 +164,7 @@ class ServiceRegistry {
       handler,
       rawHandler: definition.handler,
       memoize: memoizeFn,
+      _isPureLocalMemo,
       metadata: definition.metadata || {},
       description: definition.description || definition.metadata?.description || '',
       auth: definition.auth,
@@ -147,18 +173,10 @@ class ServiceRegistry {
       transaction: definition.transaction,
       circuitBreaker: definition.circuitBreaker,
       retry: definition.retry,
-      before: Array.isArray(definition.before)
-        ? definition.before
-        : (typeof definition.before === 'function' ? [definition.before] : []),
-      after: Array.isArray(definition.after)
-        ? definition.after
-        : (typeof definition.after === 'function' ? [definition.after] : []),
-      onError: Array.isArray(definition.onError)
-        ? definition.onError
-        : (typeof definition.onError === 'function' ? [definition.onError] : []),
-      middleware: Array.isArray(definition.middleware)
-        ? definition.middleware
-        : (typeof definition.middleware === 'function' ? [definition.middleware] : (Array.isArray(definition.middlewares) ? definition.middlewares : [])),
+      before,
+      after,
+      onError,
+      middleware,
     };
   }
 
@@ -637,6 +655,39 @@ class ServiceRegistry {
    * @returns {Promise<*>}
    */
   call(name, input = {}, ctx = {}, options = {}) {
+    const def = this.services.get(name);
+    if (
+      def &&
+      def._isPureLocalMemo &&
+      !options.auth &&
+      options.transaction !== true &&
+      this.middlewares.length === 0 &&
+      this.beforeHooks.length === 0 &&
+      this.afterHooks.length === 0
+    ) {
+      const dispatcher = this.events || (ctx && ctx.events) || null;
+      let hasEvents = false;
+      if (dispatcher) {
+        if (typeof dispatcher._listenerVersion === 'number' && typeof dispatcher.hasListeners === 'function') {
+          if (dispatcher._serviceHooksVer !== dispatcher._listenerVersion) {
+            dispatcher._serviceHooksVer = dispatcher._listenerVersion;
+            dispatcher._hasServiceHooks =
+              dispatcher.hasListeners('service:before') || dispatcher.hasListeners('service:after');
+          }
+          hasEvents = dispatcher._hasServiceHooks;
+        } else {
+          hasEvents = typeof dispatcher.hasListeners === 'function'
+            ? (dispatcher.hasListeners('service:before') || dispatcher.hasListeners('service:after'))
+            : typeof dispatcher.emit === 'function';
+        }
+      }
+      if (!hasEvents) {
+        const hit = def.memoize.peekSync(input, ctx);
+        if (hit !== MEMO_CACHE_MISS) {
+          return Promise.resolve(hit);
+        }
+      }
+    }
     return executeService(this, name, input, ctx, options);
   }
 
