@@ -4,14 +4,29 @@ Webspresso is committed to providing a secure, lightweight Express SSR framework
 
 ---
 
-## 1. Supported Versions
+## 1. Supported Versions, SemVer & LTS Policy
 
-We provide security updates and patches for the following versions of Webspresso:
+Webspresso provides security updates, bug fixes, and predictable upgrade paths under the following lifecycle policy:
 
-| Version | Supported          | Security Maintenance |
-| ------- | ------------------ | -------------------- |
-| 0.0.x   | :white_check_mark: | Active (Current)     |
-| < 0.0.80| :x:                | End of Life (EOL)    |
+| Version Line | Status | Bug Fixes | Security Fixes | Node.js Support |
+| :--- | :--- | :--- | :--- | :--- |
+| **`1.x` (LTS)** | Planned (`v1.0.0`) | 12 months (Active) | 24 months (Active + Maintenance) | Node.js 20, 22, 24 LTS |
+| **`0.0.x` (`>= 0.0.80`)** | Active (Pre-1.0) | Current latest patch | Current latest patch | Node.js >= 20 |
+| **`< 0.0.80`** | End of Life (EOL) | :x: | :x: | — |
+
+### Semantic Versioning (`SemVer 2.0.0`) Contract
+
+Starting with **`v1.0.0`**, Webspresso strictly follows [Semantic Versioning 2.0.0](https://semver.org/):
+
+- **MAJOR (`X.0.0`)**: Breaking changes to public APIs (`webspresso`, `webspresso/client`, `webspresso/core/orm`, `webspresso/errors`), removal of previously deprecated APIs, or dropping an End-of-Life Node.js major version. Every major release ships with a dedicated migration guide.
+- **MINOR (`1.X.0`)**: Backward-compatible new features, official plugins, CLI commands, and soft deprecations.
+- **PATCH (`1.0.X`)**: Backward-compatible bug fixes, security patches, and performance improvements.
+
+### Deprecation & Upgrade Guarantees
+
+- **Minimum Deprecation Window**: No stable public API will be removed without at least **one full minor release cycle and 90 calendar days** of deprecation notice in `CHANGELOG.md` and documentation.
+- **Internal Modules**: Files outside `package.json` `exports` (e.g., private helpers under `src/`) are considered internal implementation details and may change between minor releases.
+- **Security Backports**: Critical and High severity vulnerabilities are backported to all active and maintenance LTS lines.
 
 ---
 

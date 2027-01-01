@@ -1,11 +1,11 @@
 ---
 title: Webspresso Documentation
-description: Official documentation for the Webspresso Node.js SSR framework — routing, ORM, services, plugins, and admin panel.
+description: Official documentation for Webspresso — the AI-native, batteries-included full-stack Node.js framework with file-based SSR & APIs, zdb ORM, dual auth, Admin Panel SPA, HTML-first client behavior, and 1-line MCP.
 ---
 
 # Webspresso Documentation
 
-Welcome to the official Webspresso documentation. Webspresso is a lightweight full-stack Express SSR framework featuring file-based routing, Nunjucks templating, an intuitive Knex-based ORM with ambient transactions, a modular plugin ecosystem, and a customizable Mithril.js SPA Admin Panel.
+Welcome to the official Webspresso documentation. Webspresso is an AI-native, batteries-included full-stack Node.js framework combining file-based routing, streaming Nunjucks SSR, a Knex-based `zdb` ORM with ambient transactions, dual authentication, HTML-first client behavior (`core/client`), a customizable Mithril.js SPA Admin Panel, and a built-in MCP `2026-07-28` server (`defineApi({ mcp: true })`).
 
 ---
 
@@ -46,11 +46,15 @@ Task-focused guides for solving specific engineering problems:
 - **[Forms & Flash Messages](guides/forms-and-flash.md)** — ModelForm builder (`fsy.field`, `fsy.formFor`), flash messages, and `withOldInput()` across redirects.
 - **[Developer Tools & Workflows](guides/developer-tools.md)** — Webspresso DB Studio visual browser, interactive REPL console, and static site export (SSG).
 - **API Endpoints** — HTTP method files (`.get.js`, `.post.js`), `req.input` validation, and JSON responses (see [File-Based Routing](guides/routing.md)).
+- **[Client Behavior & SSR Fragments](guides/client-behavior.md)** — Co-located `defineController`, `defineFragment`, `apiResult` invalidation, typed forms, and React Query-style auto-revalidation.
 - **[Admin Panel SPA](guides/admin-panel.md)** — Registering admin modules, custom Mithril.js components (`component.js`), field renderers, and widgets.
 - **[Plugin Ecosystem](reference/plugins.md)** — Official plugins, lifecycle hooks (`register`, `onRoutesReady`), and inter-plugin APIs.
-- **Realtime Layer** — WebSocket, SSE, and Socket.IO adapters, subscriptions, and Redis Pub/Sub.
-- **File Uploads** — Multipart upload handling, storage providers, and file validation.
-- **Email System** — MJML template compilation, Nodemailer transport, and delivery tracking.
+- **[Background Job Queue](guides/queue.md)** — In-memory, Knex DB, Redis, SQS, and Pub/Sub job workers with retries and draining.
+- **[Email System](guides/email.md)** — MJML template compilation, Nodemailer transport, and delivery tracking.
+- **[File Manager](guides/file-manager.md)** — Media library, image/code editor, batch ZIP operations, and storage quotas.
+- **[Data Exchange (CSV & Excel)](guides/data-exchange.md)** — Streaming CSV/XLSX import/export and column mapping.
+- **[Webhooks Dispatcher](guides/webhooks.md)** — Outgoing HMAC-SHA256 signed webhooks with wildcard events and exponential retries.
+- **[Security Shield & WAF](guides/security.md)** — Native WAF, security headers, IP firewall & auto-ban, honeypots, and brute-force defense.
 - **[Polar.sh Billing](guides/polar-billing.md)** — Subscription checkout, customer portal, webhooks, tier sync, and migration via `polarPlugin`.
 - **[Polar Production Checklist](guides/polar-production-checklist.md)** — Pre-launch env, webhook, rate limit, external tier hooks, and CSP checklist.
 
@@ -61,6 +65,7 @@ Task-focused guides for solving specific engineering problems:
 Deep dives into the mental models, runtime pipeline, and architectural decisions:
 
 - **[System Architecture](concepts/architecture.md)** — Layered architecture, component boundaries, and design principles.
+- **[Package Boundaries RFC (`@webspressojs/*`)](concepts/package-boundaries-rfc.md)** — Core subpath exports vs. official `@webspressojs/*` plugin packages and migration strategy.
 - **[Request Lifecycle](concepts/request-lifecycle.md)** — End-to-end flow from incoming HTTP socket to template render and response stream.
 - **[Service Execution Pipeline](concepts/service-execution-pipeline.md)** — Sanitization, Zod compilation, auth guards, transaction propagation, caching, and execution.
 - **[Ambient Transaction Propagation](concepts/transaction-propagation.md)** — How `AsyncLocalStorage` binds Knex transactions across nested services and repositories.
@@ -88,13 +93,11 @@ Unbiased, complete specification of public APIs verified against TypeScript decl
 
 ## 🧪 Examples & Starter Kits
 
-Runnable, tested example projects demonstrating real-world patterns:
+Runnable, tested example projects in `examples/` demonstrating real-world patterns:
 
-- **`examples/basic-ssr`** — Minimal Nunjucks SSR + SQLite setup.
-- **`examples/fullstack-app`** — Feature-complete blog (SSR loaders, JSON API, services, ORM relations, JWT, jobs, events, metrics). All framework benchmarks run against it.
-- **`examples/rest-and-services`** — REST API endpoints, Zod schema validation, and services layer.
-- **`examples/auth-session-jwt`** — Dual authentication setup with session cookies and stateless JWTs.
-- **`examples/admin-custom-pages`** — Admin Panel SPA with custom Mithril.js components and dashboard widgets.
+- **`examples/basic-ssr`** — Minimal file-based Nunjucks SSR + SQLite setup.
+- **`examples/client-behavior`** — HTML-first interactive client controllers (`defineController`), SSR fragments (`defineFragment`), forms, and automatic invalidation.
+- **`examples/fullstack-app`** — Feature-complete blog (SSR loaders, JSON API, services, ORM relations, dual auth/JWT, background jobs, events, caching, metrics). All framework benchmarks run against it.
 
 ---
 

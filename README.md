@@ -5,7 +5,17 @@
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg?style=flat-square)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](LICENSE)
 
-A batteries-included, full-stack Node.js framework combining Next.js/Nuxt-style file-based routing, server-rendered Nunjucks streaming, a Knex-based ORM with ambient transactions, built-in native dual authentication, background queues, and a customizable Mithril.js SPA Admin Panel.
+**The AI-native, batteries-included full-stack monolith for Node.js.**
+
+Built for both **human shipping** and **agentic execution** — combining file-based routing & streaming SSR, a Knex-based `zdb` ORM with ambient transactions, dual auth & an instant Mithril.js Admin Panel SPA, HTML-first Client Behavior (`core/client`), and a built-in MCP `2026-07-28` server (`defineApi({ mcp: true })`). Supports both CommonJS and native ESM.
+
+### 5 Core Pillars
+
+1. **File-Based SSR & Typed APIs** — `pages/*.njk` + companion `load()` + method-suffixed `pages/api/*.post.js` with Zod validation and chunked streaming.
+2. **`zdb` ORM & Ambient Transactions** — Single-source-of-truth models (`defineModel`), repositories, eager loading, soft deletes, and automatic `AsyncLocalStorage` ACID transactions.
+3. **Dual Auth & Instant Admin SPA** — Session cookies + HS256 JWT rotation + customizable `/_admin` CRUD dashboard out of the box.
+4. **HTML-First Client Behavior** — Co-located `pages/*.client.ts` controllers (`defineController`), SSR fragments (`defineFragment`), and automatic tag invalidation — without SPA build sprawl.
+5. **1-Line MCP (`2026-07-28`)** — Add `mcp: true` to any `defineApi()` endpoint to expose it to Claude, Cursor, and Antigravity with automatic Zod-to-JSON-Schema.
 
 ---
 
@@ -225,19 +235,44 @@ npx webspresso add:tailwind        # Configure TailwindCSS integration
 
 ---
 
+## 📊 Benchmarks Snapshot
+
+Every PR is benchmarked against `examples/fullstack-app` (ORM + services + auth + SSR + JSON API) in CI (`npm run bench`). Representative baseline numbers from [`benchmarks/ci-baseline.json`](benchmarks/ci-baseline.json) (Linux CI runner, Node 20):
+
+| Layer / Endpoint | Mean Latency | Throughput |
+| :--- | ---: | ---: |
+| `Post.findById` (query cache hit) | `0.07 ms` | `~13,800 ops/s` |
+| `stats.overview` (memoized service) | `0.10 ms` | `~9,790 ops/s` |
+| `Post.query().where().paginate()` | `0.20 ms` | `~5,015 ops/s` |
+| `GET /readyz` (DB + queue readiness probe) | `3.60 ms` | `~278 req/s` |
+| `GET /api/categories` (memoized JSON API) | `6.28 ms` | `~159 req/s` |
+| `GET /posts/:slug` (full SSR + author/category/comments) | `11.90 ms` | `~84 req/s` |
+
+Run locally with `npm run bench` or `npm run bench:ci:local`.
+
+---
+
 ## 📚 Documentation
 
-Detailed topic guides are available in the repository:
+Start from the **[Documentation Hub](docs/README.md)** or jump directly to a guide:
 
 - **[Installation & First App](docs/getting-started/installation.md)** — Node.js requirements, setup, and first steps.
-- **[File-Based Routing & API Routes](.agents/ROUTING.md)** — Routing conventions, parameters, and cascading layouts.
+- **[File-Based Routing & API Routes](docs/guides/routing.md)** — Routing conventions, parameters, and cascading layouts.
 - **[Client Behavior & SSR Fragments](docs/guides/client-behavior.md)** — `defineController`, `defineFragment`, forms, and auto-revalidation.
-- **[SSR Streaming & Chunked Transfer](.agents/STREAMING.md)** — Out-of-order slots, `_loading.njk` skeletons, and TTFB optimization.
-- **[Database & ORM Guide](.agents/ORM.md)** — Repositories, relations, soft deletes, and ambient transactions.
-- **[Dual Authentication System](.agents/AUTH.md)** — Sessions, JWT rotation, magic links, and device management.
-- **[Plugin Ecosystem Reference](.agents/PLUGINS.md)** — Polar billing, webhooks, analytics, realtime, and more.
-- **[Admin Panel Customization](.agents/ADMIN.md)** — Extending the Mithril.js SPA admin panel.
+- **[Database & ORM Guide](docs/guides/database-and-orm.md)** — Repositories, relations, soft deletes, and ambient transactions.
+- **[Dual Authentication System](docs/guides/authentication.md)** — Sessions, JWT rotation, magic links, and device management.
+- **[Admin Panel Customization](docs/guides/admin-panel.md)** — Extending the Mithril.js SPA admin panel.
+- **[Plugin Ecosystem Reference](docs/reference/plugins.md)** — MCP, Polar billing, webhooks, security, realtime, and more.
 - **[Full TypeScript Reference](index.d.ts)** — Canonical framework types and signatures.
+
+---
+
+## 🤝 Community & Governance
+
+- **[Roadmap to v1.0](ROADMAP.md)** — Package boundaries, DX milestones, and v1.0 release criteria.
+- **[Contributing Guide](CONTRIBUTING.md)** — Local setup, testing discipline, and PR checklist.
+- **[Security Policy](SECURITY.md)** — Vulnerability reporting and supported versions.
+- **[Issues & Discussions](https://github.com/litepacks/webspresso/issues)** — Bug reports, RFCs, and feature requests.
 
 ---
 

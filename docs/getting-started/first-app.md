@@ -1,200 +1,181 @@
 ---
-title: First Application
-description: Scaffold a Webspresso project, create pages and API routes, and start the dev server.
+title: First Application (15-Minute Tutorial)
+description: Build a full-stack Webspresso app in 15 minutes — file-based SSR, zdb ORM, instant Admin Panel SPA, HTML-first client behavior, and 1-line MCP.
 ---
 
-# Creating Your First Application
+# Your First Webspresso App in 15 Minutes
 
-> **Goal:** Build a complete Webspresso application with a server-rendered page, an API endpoint, and a service within 5 minutes.
+> **Goal:** Go from an empty folder to a full-stack Node.js application with a SQLite database (`zdb` ORM), an instant `/_admin` dashboard, a typed JSON API exposed as an MCP tool for AI agents, and HTML-first interactive UI — in under 15 minutes.
 
 ---
 
-## 1. Project Initialization
+## Step 1 — Scaffold Your Project (2 min)
 
-Create a new Webspresso project in a clean directory:
+Webspresso ships with opinionated starter kits and first-class TypeScript + ESM support (`--ts`):
 
 ```bash
-npx webspresso new quickstart-app --install
-cd quickstart-app
+# Option A: Full-stack SaaS starter (ORM + Admin SPA + 1-Line MCP + Polar-ready)
+npx webspresso new my-saas --kit saas --ts --install
+cd my-saas
+
+# Option B: HTML-First Interactive starter (SSR + core/client + Fragments)
+npx webspresso new my-app --kit interactive --ts --install
+cd my-app
 ```
 
-The scaffolding creates a minimal, ready-to-run application structure with Tailwind CSS support preconfigured.
-
----
-
-## 2. Server Entry Point (`server.js`)
-
-Open `server.js`. This is where `createApp()` configures Express, Nunjucks, routing, and optional plugins:
-
-```javascript
-const path = require('path');
-require('./config/load-env');
-const { createApp } = require('webspresso');
-
-const { app } = createApp({
-  pagesDir: path.join(__dirname, 'pages'),
-  viewsDir: path.join(__dirname, 'views'),
-  publicDir: path.join(__dirname, 'public'),
-  server: {
-    shutdown: { enabled: true, timeout: 10000 },
-    compression: true,
-  },
-});
-
-const PORT = process.env.PORT || 7331;
-app.listen(PORT, () => {
-  console.log(`Server listening at http://localhost:${PORT}`);
-});
-```
-
----
-
-## 3. Creating Your First SSR Page
-
-Webspresso uses **file-based routing**. Any `.njk` file placed in the `pages/` directory automatically maps to a URL route.
-
-Create `pages/index.njk`:
-
-```html
-{% extends "views/layout.njk" %}
-
-{% block content %}
-<main class="max-w-4xl mx-auto py-12 px-4">
-  <div class="bg-white dark:bg-slate-800 shadow rounded-lg p-8">
-    <h1 class="text-3xl font-bold text-slate-900 dark:text-white mb-4">
-      {{ message }}
-    </h1>
-    <p class="text-slate-600 dark:text-slate-300 mb-6">
-      Welcome to your new Webspresso application!
-    </p>
-    <div class="p-4 bg-slate-50 dark:bg-slate-700 rounded border border-slate-200 dark:border-slate-600">
-      <span class="font-semibold">Server Time:</span> {{ timestamp }}
-    </div>
-  </div>
-</main>
-{% endblock %}
-```
-
-### Adding Server-Side Data (`definePage()` or `load()`)
-
-To fetch data on the server before rendering the template or to build pure JavaScript pages, export with `definePage()`:
-
-Create or edit `pages/index.js` (or companion loader for `pages/index.njk`):
-
-```javascript
-const { definePage } = require('webspresso');
-
-module.exports = definePage({
-  async load({ req, res, ctx }) {
-    return {
-      message: 'Hello from Webspresso!',
-      timestamp: new Date().toISOString(),
-    };
-  },
-});
-```
-
----
-
-## 4. Creating a JSON API Endpoint
-
-API routes are defined under `pages/api/` (or `src/api/`) using HTTP method suffixes in the filename wrapped with `defineApi()`.
-
-Create `pages/api/health.get.js`:
-
-```javascript
-const { defineApi } = require('webspresso');
-
-module.exports = defineApi({
-  handler: async (req, res) => {
-    return {
-      status: 'ok',
-      uptime: process.uptime(),
-      timestamp: Date.now(),
-    };
-  },
-});
-```
-
-This automatically mounts `GET /api/health` with automatic JSON serialization.
-
-### Adding Zod Schema Validation
-
-To validate request query parameters, body, or params, export a `schema` with `defineApi()`:
-
-Create `pages/api/greet.post.js`:
-
-```javascript
-const { defineApi, z } = require('webspresso');
-
-module.exports = defineApi({
-  schema: {
-    body: z.object({
-      name: z.string().min(2),
-      email: z.string().email().optional(),
-    }),
-  },
-
-  handler: async (req, res) => {
-    // req.input.body is strictly validated by Zod
-    const { name, email } = req.input.body;
-    return {
-      greeting: `Hello, ${name}!`,
-      sentTo: email || 'not provided',
-    };
-  },
-});
-```
-
----
-
-## 5. Creating a Reusable Service
-
-Webspresso provides a file-based Services layer for business logic.
-
-Create `services/user/greet.js`:
-
-```javascript
-const { defineService } = require('webspresso');
-
-module.exports = defineService({
-  schema({ z }) {
-    return {
-      name: 'string',
-    };
-  },
-
-  async handler(input, ctx) {
-    return {
-      message: `Welcome, ${input.name}!`,
-    };
-  },
-});
-```
-
-Call this service from any route or SSR loader via `ctx.service()` or `req.service()`:
-
-```javascript
-const result = await req.service('user.greet', { name: 'Alice' });
-```
-
----
-
-## 6. Running the Development Server
-
-Start the application with live reloading:
+Copy `.env.example` to `.env` and start the development server:
 
 ```bash
+cp .env.example .env
 npm run dev
 ```
 
-- Open **`http://localhost:7331`** in your browser to see your SSR page.
-- Test the API: **`curl http://localhost:7331/api/health`**.
+Open **`http://localhost:7331`** in your browser. `webspresso dev` automatically runs:
+- File watching (`server.ts` / `server.js`, `pages/`, `models/`, `services/`, `config/`)
+- Browser SSE live-reload for `.njk` templates and CSS
+- Live `typegen` regeneration for `.webspresso/types.d.ts` and `.webspresso/api.d.ts`
+
+---
+
+## Step 2 — Define a `zdb` Model (3 min)
+
+In Webspresso, models are your **single source of truth** for database columns, validation, repositories, and Admin Panel UI.
+
+Inspect or edit `models/Note.ts`:
+
+```typescript
+import { defineModel, zdb } from 'webspresso';
+
+export const Note = defineModel({
+  name: 'Note',
+  table: 'notes',
+  timestamps: true, // createdAt & updatedAt
+  softDelete: true, // deletedAt + safe soft-delete scopes
+  schema: {
+    id: zdb.id(),
+    title: zdb.string(200),
+    content: zdb.text(),
+    userId: zdb.integer().optional(),
+  },
+  relations: {
+    user: { type: 'belongsTo', model: 'User', foreignKey: 'userId' },
+  },
+});
+```
+
+Generate and run your SQLite migration:
+
+```bash
+npx webspresso db:makemigrations
+npx webspresso db:migrate
+```
+
+---
+
+## Step 3 — Explore the Instant Admin Panel SPA (2 min)
+
+Visit **`http://localhost:7331/_admin`**.
+
+Because `config/app.ts` registers `adminPanelPlugin({ db, lazy: true })`, every `defineModel()` schema automatically gets:
+- Searchable, paginated CRUD tables
+- Typed create/edit forms generated from `zdb` columns
+- Soft-delete trash & restore
+- Zero cold-start cost (`lazy: true` mounts `/_admin` on first access)
+
+---
+
+## Step 4 — Build a Typed API + 1-Line MCP Tool (3 min)
+
+All API endpoints live under `pages/api/` with HTTP method suffixes (`.get.ts`, `.post.ts`, `.delete.ts`).
+
+Open `pages/api/notes.post.ts`:
+
+```typescript
+import { defineApi } from 'webspresso';
+
+export default defineApi({
+  // Expose this route automatically as an MCP 2026-07-28 tool!
+  mcp: {
+    name: 'notes_create',
+    description: 'Create a new note in the workspace',
+  },
+  schema: ({ z }) => ({
+    body: z.object({
+      title: z.string().min(1, 'Title is required').max(200),
+      content: z.string().min(1, 'Content is required'),
+    }),
+  }),
+  async handler(req, res) {
+    // req.input.body is validated by Zod; req.db uses the Repository pattern
+    const note = await req.db.getRepository('Note').create(req.input.body);
+    return res.status(201).json({ data: note });
+  },
+});
+```
+
+Test it via `curl`:
+
+```bash
+curl -X POST http://localhost:7331/api/notes \
+  -H "Content-Type: application/json" \
+  -d '{"title":"Hello Webspresso","content":"Built in 15 minutes"}'
+```
+
+And because `mcpPlugin({ path: '/_mcp' })` is mounted, Claude, Cursor, or Antigravity can immediately discover and invoke `notes_create` over Streamable HTTP (`http://localhost:7331/_mcp`) or Stdio (`npx webspresso mcp`).
+
+---
+
+## Step 5 — Add an SSR Page & HTML-First Client Behavior (3 min)
+
+Create a companion loader `pages/notes.ts` alongside `pages/notes.njk`:
+
+```typescript
+// pages/notes.ts
+export async function load({ db }: { db: any }) {
+  const notes = await db.getRepository('Note').find();
+  return { notes };
+}
+```
+
+```html
+<!-- pages/notes.njk -->
+{% extends "layout.njk" %}
+
+{% block content %}
+<div class="max-w-3xl mx-auto py-8 px-4" data-w-controller="notes">
+  <h1 class="text-2xl font-bold mb-4">Workspace Notes</h1>
+  <ul class="space-y-2">
+    {% for note in notes %}
+      <li class="p-4 bg-white rounded border shadow-sm">
+        <div class="font-semibold">{{ note.title }}</div>
+        <p class="text-sm text-gray-600 mt-1">{{ note.content }}</p>
+      </li>
+    {% else %}
+      <li class="text-gray-500">No notes yet.</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endblock %}
+```
+
+Want zero-SPA-boilerplate interactivity? Co-locate `pages/notes.client.ts` using `defineController` and return `apiResult(note, { invalidate: ['notes'] })` from your API route — Webspresso automatically refreshes matching `defineFragment` regions on the page. See the [Client Behavior Guide](../guides/client-behavior.md).
+
+---
+
+## Step 6 — Meet the Dev Error Inspector (2 min)
+
+Try throwing `new Error('Testing dev overlay')` inside any page loader in development mode and reload the browser. Webspresso renders its built-in **Dev Error Inspector** with:
+- Highlighted source code frames (app frames separated from vendor/node frames)
+- Redacted Request headers, query params, and body inspector
+- One-click **Copy for AI** button generating a clean Markdown diagnostic prompt
+
+In production (`NODE_ENV=production`), stack traces and internal error messages are automatically masked.
 
 ---
 
 ## Next Steps
 
-- Review the **[Project Structure](project-structure.md)** guide.
-- Read **[File-Based Routing](../guides/routing.md)** to learn about dynamic parameters and middleware.
-- Learn about **[Database & ORM](../guides/database-and-orm.md)** to connect SQLite or PostgreSQL.
+- **[Project Structure](project-structure.md)** — Understand `pages/`, `models/`, `services/`, `jobs/`, and `config/`.
+- **[Database & ORM Guide](../guides/database-and-orm.md)** — Relations, eager loading, scopes, and ambient ACID transactions.
+- **[Client Behavior & SSR Fragments](../guides/client-behavior.md)** — Interactive controllers, typed forms, and auto-revalidation.
+- **[Deployment Guide](deployment.md)** — Production builds (`webspresso build`), `deploy:check`, and graceful shutdown.
