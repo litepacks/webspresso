@@ -49,6 +49,6 @@ Webspresso is an **AI-native, batteries-included full-stack monolith for Node.js
   - `src/file-router.js`: `2,493 → 1,411 LOC` (−43.4%) across `src/file-router/{route-utils,i18n}.js`
   - `core/orm/repository.js`: `2,082 → 1,468 LOC` (−29.5%) across `core/orm/{repository-helpers,repository-cascade}.js`
 - [x] **ORM Type Inference Hardening (Wave 1)**: Upgraded `Repository<T, TCreate>`, unified `ScopedDatabaseView` (`db.query(Model)`, `db.forTenant().query(Model)`), typed `SchemaDiffChange` / `MigrationManager`, and added `renderDevErrorHtml` declaration (verified via `tests/ts-smoke/smoke.ts`).
-- [ ] **Modernized Admin & Template Adapters**: Compiled, tested Admin Panel package with declarative relation managers & action modals; pluggable template engine adapter path beyond Nunjucks 3.
+- [x] **Modernized Admin & Template Adapters**: Decomposed `plugins/admin-panel/api.js` (`1,742 → 986 LOC`, −43.4%) into `handlers/{auth,inlines-and-relations,bulk-and-actions}.js`, added declarative `relationManagers` & validated `action.modal` schemas, and introduced pluggable `TemplateEngineAdapter` (`createCustomTemplateAdapter` / `createNunjucksAdapter` / `createApp({ templateEngine })`).
 - [x] **Plugin Ecosystem Generator**: `webspresso make:plugin <name> [--ts] [--with-test]` generator (`bin/commands/make-plugin.js`).
 - [ ] **Plugin Directory & Showcase**: Curated plugin directory and "Built with Webspresso" showcase.

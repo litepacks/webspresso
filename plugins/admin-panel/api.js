@@ -6,10 +6,12 @@
 
 const { getAllModels, getModel } = require('../../core/orm/model');
 const { sanitizeForOutput } = require('../../core/orm/utils');
-const { checkAdminExists, setupAdmin, login, logout, requireAuth } = require('./auth');
 const { isRichTextEmpty } = require('./lib/is-rich-text-empty');
 const { sanitizeRichHtml } = require('./lib/sanitize-rich-html');
 const { LoginRateLimiter } = require('./lib/login-rate-limiter');
+const { createAuthHandlers } = require('./handlers/auth');
+const { createInlineAndRelationHandlers, normalizeRelationManagers } = require('./handlers/inlines-and-relations');
+const { createBulkAndActionHandlers, normalizeActionModal } = require('./handlers/bulk-and-actions');
 
 /**
  * Create API route handlers
@@ -80,219 +82,20 @@ function createApiHandlers(options) {
     AdminUserRepo = db.getRepository(AdminUser.name);
   }
 
-  /**
-   * Check if admin user exists
-   */
-    async function checkHandler(req, res) {
-    try {
-      if (!AdminUserRepo) {
-        return res.json({ exists: false });
-      }
-      const exists = await checkAdminExists(AdminUserRepo);
-      res.json({ exists });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
-  }
-
-  /**
-   * Setup first admin user
-   */
-  async function setupHandler(req, res) {
-    try {
-      if (!AdminUserRepo || !hashPassword) {
-        return res.status(500).json({ error: 'Admin user system not initialized' });
-      }
-
-      const { email, password, name } = req.body;
-
-      if (!email || !password || !name) {
-        return res.status(400).json({ error: 'Email, password, and name are required' });
-      }
-
-      const admin = await setupAdmin(AdminUserRepo, { email, password, name }, hashPassword);
-      
-      // Regenerate session ID to prevent session fixation while preserving any public site session keys
-      if (req.session && typeof req.session.regenerate === 'function') {
-        const preserved = {};
-        for (const key of Object.keys(req.session)) {
-          if (key !== 'cookie' && key !== 'adminUser') {
-            preserved[key] = req.session[key];
-          }
-        }
-        await new Promise((resolve, reject) => {
-          req.session.regenerate((err) => {
-            if (err) return reject(err);
-            Object.assign(req.session, preserved);
-            req.session.adminUser = admin;
-            resolve();
-          });
-        });
-      } else if (req.session) {
-        req.session.adminUser = admin;
-      }
-      
-      res.json({ success: true, user: admin });
-    } catch (error) {
-      res.status(400).json({ error: error.message });
-    }
-  }
-
-  /**
-   * Login handler
-   */
-  async function loginHandler(req, res) {
-    try {
-      const blockStatus = rateLimiter.isBlocked(req);
-      if (blockStatus.blocked) {
-        if (typeof res.setHeader === 'function') {
-          res.setHeader('Retry-After', String(blockStatus.retryAfter));
-        }
-        return res.status(429).json({
-          error: blockStatus.message,
-          retryAfter: blockStatus.retryAfter,
-        });
-      }
-
-      if (!AdminUserRepo || !comparePassword) {
-        return res.status(500).json({ error: 'Admin user system not initialized' });
-      }
-
-      const { email, password } = req.body || {};
-
-      if (!email || !password) {
-        return res.status(400).json({ error: 'Email and password are required' });
-      }
-
-      const user = await login(AdminUserRepo, email, password, comparePassword);
-
-      if (!user) {
-        rateLimiter.recordFailure(req);
-        return res.status(401).json({ error: 'Invalid credentials' });
-      }
-
-      rateLimiter.recordSuccess(req);
-
-      // Regenerate session ID to prevent session fixation while preserving any public site session keys
-      if (req.session && typeof req.session.regenerate === 'function') {
-        const preserved = {};
-        for (const key of Object.keys(req.session)) {
-          if (key !== 'cookie' && key !== 'adminUser') {
-            preserved[key] = req.session[key];
-          }
-        }
-        await new Promise((resolve, reject) => {
-          req.session.regenerate((err) => {
-            if (err) return reject(err);
-            Object.assign(req.session, preserved);
-            req.session.adminUser = user;
-            resolve();
-          });
-        });
-      } else {
-        req.session.adminUser = user;
-      }
-
-      res.json({ success: true, user });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
-  }
-
-  /**
-   * Logout handler
-   */
-  async function logoutHandler(req, res) {
-    try {
-      await logout(req, res);
-      res.json({ success: true });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
-  }
-
-  /**
-   * Get current user
-   */
-  function meHandler(req, res) {
-    if (req.session && req.session.adminUser) {
-      res.json({ user: req.session.adminUser });
-    } else {
-      res.status(401).json({ error: 'Not authenticated' });
-    }
-  }
-
-  /**
-   * Update current user profile
-   */
-  async function updateProfileHandler(req, res) {
-    try {
-      if (!req.session || !req.session.adminUser) {
-        return res.status(401).json({ error: 'Not authenticated' });
-      }
-
-      const userId = req.session.adminUser.id;
-      const { name, email, currentPassword, newPassword } = req.body || {};
-
-      if (!AdminUserRepo) {
-        return res.status(500).json({ error: 'Admin user system not initialized' });
-      }
-
-      const user = await AdminUserRepo.findById(userId);
-      if (!user) {
-        return res.status(404).json({ error: 'User not found' });
-      }
-
-      const updateData = {};
-
-      if (name && typeof name === 'string' && name.trim()) {
-        updateData.name = name.trim();
-      }
-
-      if (email && typeof email === 'string' && email.trim() && email.trim() !== user.email) {
-        const existing = await AdminUserRepo.query().where('email', email.trim()).whereNot('id', userId).first();
-        if (existing) {
-          return res.status(400).json({ error: 'Email is already in use by another user' });
-        }
-        updateData.email = email.trim();
-      }
-
-      if (newPassword) {
-        if (!currentPassword) {
-          return res.status(400).json({ error: 'Current password is required to set a new password' });
-        }
-        if (!comparePassword) {
-          return res.status(500).json({ error: 'Password comparison helper not available' });
-        }
-        const isValid = await comparePassword(currentPassword, user.password);
-        if (!isValid) {
-          return res.status(400).json({ error: 'Current password is incorrect' });
-        }
-        if (typeof newPassword !== 'string' || newPassword.length < 6) {
-          return res.status(400).json({ error: 'New password must be at least 6 characters long' });
-        }
-        updateData.password = await hashPassword(newPassword, 10);
-      }
-
-      if (Object.keys(updateData).length > 0) {
-        await AdminUserRepo.update(userId, updateData);
-      }
-
-      const updatedUser = await AdminUserRepo.findById(userId);
-      const sanitized = sanitizeForOutput(updatedUser, getModelFromDb('AdminUser') || { hidden: ['password'] });
-      if (sanitized) delete sanitized.password;
-
-      req.session.adminUser = {
-        ...req.session.adminUser,
-        name: updatedUser.name,
-        email: updatedUser.email,
-      };
-
-      res.json({ success: true, user: sanitized });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
-  }
+  const {
+    checkHandler,
+    setupHandler,
+    loginHandler,
+    logoutHandler,
+    meHandler,
+    updateProfileHandler,
+  } = createAuthHandlers({
+    AdminUserRepo,
+    hashPassword,
+    comparePassword,
+    rateLimiter,
+    getModelFromDb,
+  });
 
   /**
    * Get all models (admin enabled)
@@ -325,6 +128,7 @@ function createApiHandlers(options) {
             displayField: model.admin.displayField || null,
             defaultSort: model.admin.defaultSort || null,
             inlines: model.admin.inlines || null,
+        relationManagers: normalizeRelationManagers(model),
             listEditable: model.admin.listEditable || null,
             dateHierarchy: model.admin.dateHierarchy || null,
             listFilter: model.admin.listFilter || null,
@@ -438,6 +242,7 @@ function isColumnSortable(name, meta, model) {
               confirm: a.confirm === true,
               confirmMessage: a.confirmMessage || null,
               showWhen: typeof a.showWhen === 'object' && a.showWhen !== null ? a.showWhen : null,
+              modal: normalizeActionModal(a.modal),
             });
           }
           return acc;
@@ -454,6 +259,7 @@ function isColumnSortable(name, meta, model) {
               color: a.color || 'gray',
               confirm: a.confirm !== false,
               confirmMessage: a.confirmMessage || null,
+              modal: normalizeActionModal(a.modal),
             });
           }
           return acc;
@@ -1058,155 +864,6 @@ function isColumnSortable(name, meta, model) {
   }
 
   /**
-   * Get relation data (with search, pagination, projection, and selected item inclusion)
-   */
-  async function relationHandler(req, res) {
-    try {
-      const { model: modelName, relation: relationName } = req.params;
-      const model = getModelFromDb(modelName);
-
-      if (!model || !model.admin || model.admin.enabled !== true) {
-        return res.status(404).json({ error: 'Model not found or not enabled' });
-      }
-
-      const relation = model.relations[relationName];
-      if (!relation) {
-        return res.status(404).json({ error: 'Relation not found' });
-      }
-
-      const rawRelatedModel = typeof relation.model === 'function' ? relation.model() : relation.model;
-      const relatedModel = typeof rawRelatedModel === 'string' ? getModelFromDb(rawRelatedModel) : rawRelatedModel;
-      if (!relatedModel) {
-        return res.status(404).json({ error: 'Related model not found' });
-      }
-      const relatedRepo = db.getRepository(relatedModel.name);
-
-      const relationConfig = model.admin?.relations?.[relationName] || {};
-      let displayField = relationConfig.displayField || relatedModel.admin?.displayField || null;
-      const primaryKey = relatedModel.primaryKey || 'id';
-      const searchFields = relationConfig.searchFields || relatedModel.admin?.searchFields || null;
-
-      if (!displayField && relatedModel.columns) {
-        const candidate = ['name', 'title', 'label', 'username', 'email', 'slug'].find(c => relatedModel.columns.has(c));
-        if (candidate) {
-          displayField = candidate;
-        }
-      }
-
-      const search = (req.query.search || req.query.q || '').trim();
-      const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-      const defaultLimit = typeof relationConfig.limit === 'number' && relationConfig.limit > 0 ? relationConfig.limit : 50;
-      const limit = Math.min(200, Math.max(1, parseInt(req.query.limit || req.query.perPage, 10) || defaultLimit));
-      const isAll = req.query.all === 'true' || req.query.all === true;
-      const selectedId = req.query.selected || req.query.includeId || null;
-
-      let selectColumns = null;
-      if (displayField && relatedModel.columns) {
-        const cols = new Set([primaryKey]);
-        if (relatedModel.columns.has(displayField)) {
-          cols.add(displayField);
-        }
-        if (Array.isArray(searchFields)) {
-          for (const sf of searchFields) {
-            if (relatedModel.columns.has(sf)) cols.add(sf);
-          }
-        }
-        selectColumns = Array.from(cols);
-      }
-
-      let query = relatedRepo.query();
-      let countQuery = relatedRepo.query();
-
-      // Apply search filter if provided
-      if (search && relatedModel.columns) {
-        const searchTerm = `%${search}%`;
-        let targetSearchCols = [];
-        if (Array.isArray(searchFields) && searchFields.length > 0) {
-          targetSearchCols = searchFields.filter(col => relatedModel.columns.has(col));
-        } else if (displayField && relatedModel.columns.has(displayField)) {
-          targetSearchCols = [displayField];
-        } else {
-          targetSearchCols = Array.from(relatedModel.columns.entries())
-            .filter(([_, meta]) => meta.type === 'string' || meta.type === 'text')
-            .map(([name]) => name);
-        }
-
-        if (targetSearchCols.length > 0) {
-          const filterFn = function() {
-            for (let i = 0; i < targetSearchCols.length; i++) {
-              if (i === 0) {
-                this.where(targetSearchCols[i], 'like', searchTerm);
-              } else {
-                this.orWhere(targetSearchCols[i], 'like', searchTerm);
-              }
-            }
-          };
-          query = query.where(filterFn);
-          countQuery = countQuery.where(filterFn);
-        }
-      }
-
-      // Count total matches
-      const total = await countQuery.count();
-
-      // Ordering
-      if (displayField && relatedModel.columns?.has(displayField)) {
-        query = query.orderBy(displayField, 'asc');
-      } else {
-        query = query.orderBy(primaryKey, 'desc');
-      }
-
-      // Pagination
-      if (isAll) {
-        query = query.limit(1000);
-      } else {
-        const offset = (page - 1) * limit;
-        query = query.offset(offset).limit(limit);
-      }
-
-      if (selectColumns && selectColumns.length > 0) {
-        query = query.select(selectColumns);
-      }
-
-      let records = await query.list();
-
-      // If selectedId was requested and is not present in the current paginated list, include it
-      if (selectedId !== null && selectedId !== undefined && selectedId !== '') {
-        const hasSelected = records.some(r => String(r[primaryKey]) === String(selectedId));
-        if (!hasSelected) {
-          try {
-            const findOpts = selectColumns && selectColumns.length > 0 ? { select: selectColumns } : {};
-            const selectedRecord = await relatedRepo.findById(selectedId, findOpts);
-            if (selectedRecord) {
-              records = [selectedRecord, ...records];
-            }
-          } catch (_) {
-            // Ignore if invalid ID format
-          }
-        }
-      }
-
-      const totalPages = isAll ? 1 : Math.ceil(total / limit);
-      const hasMore = isAll ? false : (page * limit < total);
-
-      res.json({
-        data: sanitizeForOutput(records, relatedModel),
-        displayField,
-        primaryKey,
-        pagination: {
-          page,
-          limit: isAll ? total : limit,
-          total,
-          totalPages,
-          hasMore,
-        },
-      });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
-  }
-
-  /**
    * Execute custom query
    */
   async function queryHandler(req, res) {
@@ -1268,441 +925,28 @@ function isColumnSortable(name, meta, model) {
   }
 
 
+  const {
+    relationHandler,
+    inlineListHandler,
+    inlineCreateHandler,
+    inlineUpdateHandler,
+    inlineDeleteHandler,
+  } = createInlineAndRelationHandlers({ db, getModelFromDb });
+
+  const {
+    quickEditHandler,
+    batchEditHandler,
+    dateHierarchyHandler,
+    filterFacetsHandler,
+    modelActionHandler,
+  } = createBulkAndActionHandlers({
+    db,
+    registry,
+    getModelFromDb,
+    hasColumn,
+    mutateRichTextFieldsInBody,
+  });
 
-  function resolveDeclaredInline(modelName, inlineModelName) {
-    const model = getModelFromDb(modelName);
-    const inlineModel = getModelFromDb(inlineModelName);
-    if (!model || !inlineModel || model.admin?.enabled !== true) {
-      return null;
-    }
-    const inlineDef = (model.admin?.inlines || []).find((i) => i.model === inlineModelName);
-    if (!inlineDef) {
-      return null;
-    }
-    const fk = inlineDef.foreignKey || `${model.name.toLowerCase()}_id`;
-    return { model, inlineModel, inlineDef, fk };
-  }
-
-  /**
-   * List inline records for a specific parent record (Django Inlines-inspired)
-   */
-  async function inlineListHandler(req, res) {
-    try {
-      const { model: modelName, id, inlineModel: inlineModelName } = req.params;
-      const resolved = resolveDeclaredInline(modelName, inlineModelName);
-
-      if (!resolved) {
-        return res.status(404).json({ error: 'Model or inline model not found' });
-      }
-
-      const { inlineModel, fk } = resolved;
-      const repo = db.getRepository(inlineModel.name);
-      const records = await repo.query().where(fk, id).find();
-
-      res.json({ data: sanitizeForOutput(records, inlineModel) });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
-  }
-
-  /**
-   * Create inline record for a specific parent record (Django Inlines-inspired)
-   */
-  async function inlineCreateHandler(req, res) {
-    try {
-      const { model: modelName, id, inlineModel: inlineModelName } = req.params;
-      const resolved = resolveDeclaredInline(modelName, inlineModelName);
-
-      if (!resolved) {
-        return res.status(404).json({ error: 'Model or inline model not found' });
-      }
-
-      const { model, inlineModel, fk } = resolved;
-      if (model.admin?.readOnly || model.admin?.permissions?.edit === false || inlineModel.admin?.readOnly || inlineModel.admin?.permissions?.create === false) {
-        return res.status(403).json({ error: 'Inline creation is not permitted' });
-      }
-
-      const repo = db.getRepository(inlineModel.name);
-      const payload = { ...(req.body || {}), [fk]: id };
-      for (const h of inlineModel.hidden || []) delete payload[h];
-      const record = await repo.create(payload);
-
-      res.status(201).json({ data: sanitizeForOutput(record, inlineModel) });
-    } catch (error) {
-      res.status(400).json({ error: error.message });
-    }
-  }
-
-  /**
-   * Update inline record
-   */
-  async function inlineUpdateHandler(req, res) {
-    try {
-      const { model: modelName, id, inlineModel: inlineModelName, inlineId } = req.params;
-      const resolved = resolveDeclaredInline(modelName, inlineModelName);
-
-      if (!resolved) {
-        return res.status(404).json({ error: 'Inline model not found' });
-      }
-
-      const { model, inlineModel, fk } = resolved;
-      if (model.admin?.readOnly || model.admin?.permissions?.edit === false || inlineModel.admin?.readOnly || inlineModel.admin?.permissions?.edit === false) {
-        return res.status(403).json({ error: 'Inline update is not permitted' });
-      }
-
-      const repo = db.getRepository(inlineModel.name);
-      if (typeof repo.findById === 'function') {
-        const existing = await repo.findById(inlineId);
-        if (!existing || String(existing[fk]) !== String(id)) {
-          return res.status(404).json({ error: 'Inline record not found' });
-        }
-      }
-
-      const payload = { ...(req.body || {}) };
-      delete payload[fk];
-      for (const h of inlineModel.hidden || []) delete payload[h];
-      const record = await repo.update(inlineId, payload);
-
-      if (!record) {
-        return res.status(404).json({ error: 'Inline record not found' });
-      }
-
-      res.json({ data: sanitizeForOutput(record, inlineModel) });
-    } catch (error) {
-      res.status(400).json({ error: error.message });
-    }
-  }
-
-  /**
-   * Delete inline record
-   */
-  async function inlineDeleteHandler(req, res) {
-    try {
-      const { model: modelName, id, inlineModel: inlineModelName, inlineId } = req.params;
-      const resolved = resolveDeclaredInline(modelName, inlineModelName);
-
-      if (!resolved) {
-        return res.status(404).json({ error: 'Inline model not found' });
-      }
-
-      const { model, inlineModel, fk } = resolved;
-      if (model.admin?.readOnly || model.admin?.permissions?.edit === false || inlineModel.admin?.readOnly || inlineModel.admin?.permissions?.delete === false) {
-        return res.status(403).json({ error: 'Inline deletion is not permitted' });
-      }
-
-      const repo = db.getRepository(inlineModel.name);
-      if (typeof repo.findById === 'function') {
-        const existing = await repo.findById(inlineId);
-        if (!existing || String(existing[fk]) !== String(id)) {
-          return res.status(404).json({ error: 'Inline record not found' });
-        }
-      }
-
-      await repo.delete(inlineId);
-
-      res.json({ success: true });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
-  }
-
-  /**
-   * Quick-edit a single record inline without full form submission (Django list_editable-inspired)
-   */
-  async function quickEditHandler(req, res) {
-    try {
-      const { model: modelName, id } = req.params;
-      const model = getModelFromDb(modelName);
-
-      if (!model || !model.admin || model.admin.enabled !== true) {
-        return res.status(404).json({ error: 'Model not found or not enabled' });
-      }
-      if (model.admin.readOnly === true || model.admin.permissions?.edit === false) {
-        return res.status(403).json({ error: `Editing is disabled for model "${model.name}"` });
-      }
-
-      const allowedCols = Array.isArray(model.admin.listEditable) ? model.admin.listEditable : null;
-      const hiddenCols = new Set(Array.isArray(model.hidden) ? model.hidden : []);
-      const updates = {};
-      for (const [k, v] of Object.entries(req.body || {})) {
-        if (hiddenCols.has(k)) {
-          return res.status(403).json({ error: `Column "${k}" is hidden and cannot be quick-edited` });
-        }
-        if (allowedCols && !allowedCols.includes(k)) {
-          return res.status(400).json({ error: `Column "${k}" is not list-editable on model "${model.name}"` });
-        }
-        if (hasColumn(model, k)) {
-          updates[k] = v;
-        }
-      }
-
-      if (Object.keys(updates).length === 0) {
-        return res.status(400).json({ error: 'No valid editable fields provided' });
-      }
-
-      mutateRichTextFieldsInBody(updates, model);
-
-      if (registry && typeof registry.runHooks === 'function') {
-        await registry.runHooks('beforeUpdate', { model: model.name, id, data: updates, req, user: req.session?.adminUser, db });
-      }
-
-      const repo = db.getRepository(model.name);
-      const record = await repo.update(id, updates);
-      if (!record) {
-        return res.status(404).json({ error: 'Record not found' });
-      }
-
-      if (registry && typeof registry.runHooks === 'function') {
-        await registry.runHooks('afterUpdate', { model: model.name, id, data: updates, record, req, user: req.session?.adminUser, db });
-      }
-
-      res.json({ success: true, data: sanitizeForOutput(record, model) });
-    } catch (error) {
-      const fields = extractValidationErrors(error);
-      const statusCode = error.statusCode || error.status || 400;
-      res.status(statusCode).json({ error: error.message, ...(fields ? { fields } : {}) });
-    }
-  }
-
-  /**
-   * Batch edit multiple records inline (Django list_editable bulk save)
-   */
-  async function batchEditHandler(req, res) {
-    try {
-      const { model: modelName } = req.params;
-      const model = getModelFromDb(modelName);
-
-      if (!model || !model.admin || model.admin.enabled !== true) {
-        return res.status(404).json({ error: 'Model not found or not enabled' });
-      }
-      if (model.admin.readOnly === true || model.admin.permissions?.edit === false) {
-        return res.status(403).json({ error: `Editing is disabled for model "${model.name}"` });
-      }
-
-      const updates = req.body.updates;
-      if (!Array.isArray(updates) || updates.length === 0) {
-        return res.status(400).json({ error: 'Array of updates is required' });
-      }
-
-      const allowedCols = Array.isArray(model.admin.listEditable) ? model.admin.listEditable : null;
-      const hiddenCols = new Set(Array.isArray(model.hidden) ? model.hidden : []);
-      const repo = db.getRepository(model.name);
-      const results = [];
-
-      for (const item of updates) {
-        const { id, changes } = item;
-        if (!id || !changes || typeof changes !== 'object') continue;
-
-        const cleanChanges = {};
-        for (const [k, v] of Object.entries(changes)) {
-          if (hiddenCols.has(k)) continue;
-          if (allowedCols && !allowedCols.includes(k)) continue;
-          if (hasColumn(model, k)) {
-            cleanChanges[k] = v;
-          }
-        }
-
-        if (Object.keys(cleanChanges).length > 0) {
-          mutateRichTextFieldsInBody(cleanChanges, model);
-          if (registry && typeof registry.runHooks === 'function') {
-            await registry.runHooks('beforeUpdate', { model: model.name, id, data: cleanChanges, req, user: req.session?.adminUser, db });
-          }
-          const updated = await repo.update(id, cleanChanges);
-          if (updated) {
-            if (registry && typeof registry.runHooks === 'function') {
-              await registry.runHooks('afterUpdate', { model: model.name, id, data: cleanChanges, record: updated, req, user: req.session?.adminUser, db });
-            }
-            results.push(sanitizeForOutput(updated, model));
-          }
-        }
-      }
-
-      res.json({ success: true, count: results.length, records: results });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
-  }
-
-  /**
-   * Date hierarchy drilldown aggregation (Django date_hierarchy-inspired)
-   */
-  async function dateHierarchyHandler(req, res) {
-    try {
-      const { model: modelName } = req.params;
-      const model = getModelFromDb(modelName);
-
-      if (!model || !model.admin || model.admin.enabled !== true) {
-        return res.status(404).json({ error: 'Model not found or not enabled' });
-      }
-
-      const dateField = req.query.field || model.admin.dateHierarchy || 'created_at';
-      if (!hasColumn(model, dateField)) {
-        return res.status(400).json({ error: `Date field "${dateField}" does not exist on model "${model.name}"` });
-      }
-
-      const year = req.query.year ? parseInt(req.query.year) : null;
-      const month = req.query.month ? parseInt(req.query.month) : null;
-
-      const repo = db.getRepository(model.name);
-      let query = repo.query().whereNotNull(dateField);
-
-      // If drilldown to days
-      if (year && month) {
-        const prefix = `${year}-${String(month).padStart(2, '0')}`;
-        query = query.where(dateField, 'like', `${prefix}%`);
-        const rows = await query.select(dateField).find();
-
-        const counts = {};
-        for (const r of rows) {
-          const val = String(r[dateField]);
-          const dayMatch = val.match(/^\d{4}-\d{2}-(\d{2})/);
-          if (dayMatch) {
-            const d = parseInt(dayMatch[1]);
-            counts[d] = (counts[d] || 0) + 1;
-          }
-        }
-
-        const days = Object.entries(counts)
-          .map(([d, count]) => ({ day: parseInt(d), count }))
-          .sort((a, b) => a.day - b.day);
-
-        return res.json({ level: 'days', year, month, items: days });
-      }
-
-      // If drilldown to months
-      if (year) {
-        query = query.where(dateField, 'like', `${year}%`);
-        const rows = await query.select(dateField).find();
-
-        const counts = {};
-        for (const r of rows) {
-          const val = String(r[dateField]);
-          const match = val.match(/^\d{4}-(\d{2})/);
-          if (match) {
-            const m = parseInt(match[1]);
-            counts[m] = (counts[m] || 0) + 1;
-          }
-        }
-
-        const months = Object.entries(counts)
-          .map(([m, count]) => ({ month: parseInt(m), count }))
-          .sort((a, b) => a.month - b.month);
-
-        return res.json({ level: 'months', year, items: months });
-      }
-
-      // Top level: drilldown by year
-      const rows = await query.select(dateField).find();
-      const counts = {};
-      for (const r of rows) {
-        const val = String(r[dateField]);
-        const match = val.match(/^(\d{4})/);
-        if (match) {
-          const y = parseInt(match[1]);
-          counts[y] = (counts[y] || 0) + 1;
-        }
-      }
-
-      const years = Object.entries(counts)
-        .map(([y, count]) => ({ year: parseInt(y), count }))
-        .sort((a, b) => b.year - a.year);
-
-      return res.json({ level: 'years', field: dateField, items: years });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
-  }
-
-  /**
-   * Filter facets aggregation for list_filter columns (Django list_filter-inspired)
-   */
-  async function filterFacetsHandler(req, res) {
-    try {
-      const { model: modelName } = req.params;
-      const model = getModelFromDb(modelName);
-
-      if (!model || !model.admin || model.admin.enabled !== true) {
-        return res.status(404).json({ error: 'Model not found or not enabled' });
-      }
-
-      const requestedFields = req.query.fields
-        ? req.query.fields.split(',').map(s => s.trim())
-        : (model.admin.listFilter || model.admin.filterable || []);
-
-      const hiddenSet = new Set(model.hidden || []);
-      const repo = db.getRepository(model.name);
-      const facets = {};
-
-      for (const field of requestedFields) {
-        if (!hasColumn(model, field) || hiddenSet.has(field)) continue;
-        const rows = await repo.query().whereNotNull(field).select(field).find();
-        const counts = {};
-        for (const r of rows) {
-          const val = r[field];
-          const key = val === null || val === undefined ? '' : String(val);
-          counts[key] = (counts[key] || 0) + 1;
-        }
-        facets[field] = Object.entries(counts).map(([value, count]) => ({
-          value,
-          count,
-        })).sort((a, b) => b.count - a.count);
-      }
-
-      res.json({ facets });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
-  }
-
-  /**
-   * Execute model action or bulk action (Django Actions-inspired)
-   */
-  async function modelActionHandler(req, res) {
-    try {
-      const { model: modelName, actionId } = req.params;
-      const model = getModelFromDb(modelName);
-
-      if (!model || !model.admin || model.admin.enabled !== true) {
-        return res.status(404).json({ error: 'Model not found or not enabled' });
-      }
-
-      const { ids } = req.body;
-      if (!Array.isArray(ids) || ids.length === 0) {
-        return res.status(400).json({ error: 'Array of record ids is required' });
-      }
-
-      const modelActions = Array.isArray(model.admin.actions) ? model.admin.actions : [];
-      const modelBulkActions = Array.isArray(model.admin.bulkActions) ? model.admin.bulkActions : [];
-      const action = modelActions.find(a => a.id === actionId) || modelBulkActions.find(a => a.id === actionId);
-
-      const repo = db.getRepository(model.name);
-
-      if (action && typeof action.handler === 'function') {
-        const result = await action.handler({
-          ids,
-          model,
-          repo,
-          db,
-          req,
-          user: req.session?.adminUser,
-        });
-        return res.json({ success: true, ...(typeof result === 'object' ? result : { result }) });
-      }
-
-      if (registry && typeof registry.getBulkAction === 'function') {
-        const bulkAction = registry.getBulkAction(actionId);
-        if (bulkAction && typeof bulkAction.handler === 'function') {
-          const records = await repo.query().whereIn(model.primaryKey || 'id', ids).find();
-          const result = await bulkAction.handler(records, model.name, { db, req, user: req.session?.adminUser });
-          return res.json({ success: true, ...(typeof result === 'object' ? result : { result }) });
-        }
-      }
-
-      return res.status(404).json({ error: `Action "${actionId}" not found for model "${model.name}"` });
-    } catch (error) {
-      res.status(500).json({ error: error.message });
-    }
-  }
 
   return {
     checkHandler,
