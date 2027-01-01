@@ -1,0 +1,49 @@
+{
+  "name": "@webspressojs/polar",
+  "version": "0.1.0",
+  "description": "Official Polar.sh subscription billing plugin for Webspresso — checkout, customer portal, HMAC webhooks, CSP helpers, and tier sync.",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "require": "./index.js",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.mjs",
+    "index.d.ts",
+    "README.md"
+  ],
+  "keywords": [
+    "webspresso",
+    "webspresso-plugin",
+    "polar",
+    "billing",
+    "subscriptions",
+    "webhooks",
+    "saas"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/litepacks/webspresso.git",
+    "directory": "packages/polar"
+  },
+  "homepage": "https://github.com/litepacks/webspresso/tree/current/packages/polar#readme",
+  "bugs": {
+    "url": "https://github.com/litepacks/webspresso/issues"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "peerDependencies": {
+    "webspresso": ">=0.0.120 || ^1.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

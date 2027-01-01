@@ -171,6 +171,9 @@
     "type": "git",
     "url": "https://github.com/litepacks/webspresso.git"
   },
+  "workspaces": [
+    "packages/*"
+  ],
   "files": [
     "index.js",
     "index.esm.mjs",
