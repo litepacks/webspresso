@@ -1622,6 +1622,9 @@ function createDatastarAdapter(options = {}) {
         n === 'data-w-model' ||
         n === 'data-w-class' ||
         n.startsWith('data-w-class:') ||
+        n === 'data-w-active' ||
+        n === 'data-w-active-class' ||
+        n === 'data-w-inactive-class' ||
         n === 'data-w-loading' ||
         n === 'data-w-loading-hide' ||
         n === 'data-w-loading-delay' ||
@@ -1764,6 +1767,33 @@ function createDatastarAdapter(options = {}) {
               elDisposers.push(stop);
             }
           }
+        }
+      }
+
+      // 2a-ii. data-w-active + data-w-active-class / data-w-inactive-class (CSP-safe active group binding)
+      if (el.hasAttribute('data-w-active')) {
+        const activeExpr = (el.getAttribute('data-w-active') || '').trim();
+        const activeClasses = (el.getAttribute('data-w-active-class') || '')
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean);
+        const inactiveClasses = (el.getAttribute('data-w-inactive-class') || '')
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean);
+
+        if (activeExpr && (activeClasses.length > 0 || inactiveClasses.length > 0)) {
+          const stop = engine.effect(() => {
+            if (!isConnected() || el.isConnected === false) return;
+            const isActive = Boolean(evaluateStateExpression(state, activeExpr));
+            for (let k = 0; k < activeClasses.length; k++) {
+              setOwnedClassToken(el, activeClasses[k], isActive);
+            }
+            for (let k = 0; k < inactiveClasses.length; k++) {
+              setOwnedClassToken(el, inactiveClasses[k], !isActive);
+            }
+          });
+          elDisposers.push(stop);
         }
       }
 
@@ -2018,13 +2048,20 @@ function createDatastarAdapter(options = {}) {
           if (/^on/i.test(lowerAttr) || lowerAttr === 'srcdoc') {
             continue;
           }
+          const isAriaAttr = lowerAttr.startsWith('aria-');
           const stopAttr = engine.effect(() => {
             if (!isConnected() || el.isConnected === false) return;
             const val = evaluateStateExpression(state, expr);
-            if (val === null || val === undefined || val === false) {
+            if (val === null || val === undefined) {
               el.removeAttribute(attrName);
-            } else if (val === true) {
-              el.setAttribute(attrName, '');
+            } else if (typeof val === 'boolean') {
+              if (isAriaAttr) {
+                el.setAttribute(attrName, val ? 'true' : 'false');
+              } else if (val) {
+                el.setAttribute(attrName, '');
+              } else {
+                el.removeAttribute(attrName);
+              }
             } else {
               const strVal = String(val);
               if (URL_ATTRS.has(lowerAttr)) {

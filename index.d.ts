@@ -6826,6 +6826,8 @@ export class ClientRequestError<TData = unknown> extends Error {
   readonly isNetwork: boolean;
   readonly isHttp: boolean;
   readonly isTimedOut: boolean;
+  readonly retryable: boolean;
+  readonly details: unknown;
   readonly isDropped: boolean;
   readonly isSuperseded: boolean;
   readonly dispatched: boolean;
@@ -6869,6 +6871,8 @@ export interface ClientRequestCallOptions<
   query?: TQuery;
   params?: TParams;
   headers?: Record<string, string>;
+  idempotencyKey?: string;
+  timeoutMs?: number;
   signal?: AbortSignal;
   key?: string;
   concurrency?: ClientConcurrencyPolicy;
@@ -7761,11 +7765,41 @@ export function parseFormElement(formEl: HTMLFormElement, options?: Record<strin
   formData: FormData | null;
   isMultipart: boolean;
 };
+export interface ClientApiCsrfConfig {
+  cookie?: string | (() => string | null | undefined);
+  header?: string;
+  methods?: string[];
+}
+
+export interface ClientApiRequestContext {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body?: unknown;
+  credentials?: RequestCredentials;
+  options?: ClientRequestCallOptions;
+}
+
+export interface ClientApiConfig {
+  fetch?: typeof fetch;
+  baseUrl?: string;
+  timeoutMs?: number;
+  timeout?: number;
+  csrf?: false | ClientApiCsrfConfig;
+  headers?:
+    | Record<string, string>
+    | ((req: { method: string; url: string; body?: unknown; options?: ClientRequestCallOptions }) =>
+        Record<string, string> | Promise<Record<string, string>>);
+  beforeRequest?: (req: ClientApiRequestContext) => ClientApiRequestContext | void | Promise<ClientApiRequestContext | void>;
+  onError?: (err: ClientRequestError, req: ClientApiRequestContext) => void;
+}
+
 export interface ClientRuntimeOptions<TServices extends Record<string, any> = AppClientServices> {
   root?: Document | Element;
   document?: Document | Element;
   fetch?: typeof fetch;
   baseUrl?: string;
+  api?: ClientApiConfig;
   fragmentEndpoint?: string;
   datastar?: Record<string, unknown>;
   debug?: boolean | Record<string, unknown>;

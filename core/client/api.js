@@ -61,13 +61,111 @@ const RESERVED_OPTION_KEYS = new Set([
   'concurrency',
   'credentials',
   'csrfToken',
+  'idempotencyKey',
   'parseResponse',
   'onRefreshError',
   'timeout',
+  'timeoutMs',
   'retry',
   'retryMutations',
   'raw',
+  'onUploadProgress',
 ]);
+
+const MUTATION_ENVELOPE_KEYS = new Set([...RESERVED_OPTION_KEYS, 'body']);
+
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val) &&
+    Object.prototype.toString.call(val) === '[object Object]';
+}
+
+function readCookieByName(cookieName, doc) {
+  const targetDoc = doc || (typeof document !== 'undefined' ? document : null);
+  if (!targetDoc || typeof targetDoc.cookie !== 'string' || !targetDoc.cookie || !cookieName) {
+    return null;
+  }
+  const cookies = targetDoc.cookie.split(';');
+  for (const raw of cookies) {
+    const eqIdx = raw.indexOf('=');
+    if (eqIdx === -1) continue;
+    const name = raw.slice(0, eqIdx).trim();
+    if (name === cookieName) {
+      const val = raw.slice(eqIdx + 1).trim();
+      try {
+        return decodeURIComponent(val);
+      } catch (_e) {
+        return val;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Check whether `requestUrl` is same-origin relative to the current browser origin (or baseUrl).
+ * Cross-origin URLs MUST NEVER receive CSRF tokens.
+ * @param {string} requestUrl
+ * @param {string} [baseUrl='']
+ * @returns {boolean}
+ */
+function isSameOriginUrl(requestUrl, baseUrl = '') {
+  if (typeof requestUrl !== 'string' || !requestUrl) return true;
+  const trimmed = requestUrl.trim();
+  // Protocol-relative URL (//evil.com/...) is cross-origin unless origins match
+  const isProtocolRelative = trimmed.startsWith('//');
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+  if (!isProtocolRelative && !hasScheme) {
+    return true;
+  }
+  const currentOrigin =
+    typeof window !== 'undefined' && window.location && typeof window.location.origin === 'string' && window.location.origin !== 'null'
+      ? window.location.origin
+      : null;
+  try {
+    if (currentOrigin) {
+      return new URL(trimmed, currentOrigin).origin === currentOrigin;
+    }
+    if (baseUrl && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(baseUrl)) {
+      return new URL(trimmed).origin === new URL(baseUrl).origin;
+    }
+  } catch (_e) {
+    return false;
+  }
+  return false;
+}
+
+function hasHeaderCaseInsensitive(headers, name) {
+  const lower = String(name || '').toLowerCase();
+  for (const k of Object.keys(headers)) {
+    if (k.toLowerCase() === lower) return true;
+  }
+  return false;
+}
+
+function looksLikeHtml(str) {
+  if (typeof str !== 'string') return false;
+  const trimmed = str.trimStart().slice(0, 64).toLowerCase();
+  return trimmed.startsWith('<!doctype') || trimmed.startsWith('<html') || trimmed.startsWith('<head') || trimmed.startsWith('<body');
+}
+
+function normalizeMutationArgs(bodyOrEnvelope, explicitOptions) {
+  if (explicitOptions && typeof explicitOptions === 'object') {
+    return { body: bodyOrEnvelope, options: explicitOptions };
+  }
+  if (
+    isPlainObject(bodyOrEnvelope) &&
+    Object.prototype.hasOwnProperty.call(bodyOrEnvelope, 'body')
+  ) {
+    const keys = Object.keys(bodyOrEnvelope);
+    // Treat as ergonomic `{ body, idempotencyKey, timeoutMs, ... }` envelope only when
+    // there is at least one other reserved option key and ALL keys are reserved option keys.
+    if (keys.length > 1 && keys.every((k) => MUTATION_ENVELOPE_KEYS.has(k))) {
+      const { body, ...restOptions } = bodyOrEnvelope;
+      return { body, options: restOptions };
+    }
+  }
+  return { body: bodyOrEnvelope, options: {} };
+}
 
 /**
  * Structured Client Request Error
@@ -107,6 +205,7 @@ class ClientRequestError extends Error {
     this.issues = isArray(details.issues) ? details.issues : [];
     this.formError = details.formError || null;
     this.data = details.data !== undefined ? details.data : null;
+    this.details = details.details !== undefined ? details.details : (this.issues.length > 0 ? this.issues : this.data);
     this.isCanceled = this.kind === 'canceled';
     this.isValidation = this.kind === 'validation';
     this.isNetwork = this.kind === 'network';
@@ -116,6 +215,13 @@ class ClientRequestError extends Error {
       Boolean(details.isTimedOut) ||
       this.code === 'REQUEST_TIMED_OUT' ||
       this.status === 408;
+    this.retryable =
+      details.retryable !== undefined
+        ? Boolean(details.retryable)
+        : this.isNetwork ||
+          this.isTimedOut ||
+          this.status === 429 ||
+          (this.status !== null && this.status >= 500 && this.status < 600);
     this.isDropped = Boolean(details.isDropped);
     this.isSuperseded = Boolean(details.isSuperseded);
     this.dispatched =
@@ -792,6 +898,23 @@ function createApiClient(config = {}) {
   const debug = config.debug || null;
   const onInvalidate = isFn(config.onInvalidate) ? config.onInvalidate : null;
   const onRefreshError = isFn(config.onRefreshError) ? config.onRefreshError : null;
+  const defaultTimeoutMs = isNumber(config.timeoutMs)
+    ? config.timeoutMs
+    : isNumber(config.timeout)
+      ? config.timeout
+      : null;
+  const csrfConfig = config.csrf === false
+    ? null
+    : (config.csrf && typeof config.csrf === 'object' ? config.csrf : {});
+  const csrfHeaderName = (csrfConfig && typeof csrfConfig.header === 'string' && csrfConfig.header.trim())
+    ? csrfConfig.header.trim()
+    : 'X-CSRF-Token';
+  const csrfMethods = csrfConfig && isArray(csrfConfig.methods)
+    ? new Set(csrfConfig.methods.map((m) => String(m).toUpperCase()))
+    : MUTATION_METHODS;
+  const defaultHeadersConfig = config.headers || null;
+  const beforeRequestHook = isFn(config.beforeRequest) ? config.beforeRequest : null;
+  const onErrorHook = isFn(config.onError) ? config.onError : null;
 
   // Concurrency state maps per request key
   const latestMap = new Map(); // key -> { seq: number, controller: AbortController, requestId: string }
@@ -822,9 +945,16 @@ function createApiClient(config = {}) {
     const upperMethod = String(method || 'GET').toUpperCase();
     const policy = resolvePolicy(options.policy || options.concurrency);
     const callerSignal = options.signal || (getTaskSignal ? getTaskSignal() : null);
-    const effectiveOptions = callerSignal && callerSignal !== options.signal
-      ? { ...options, signal: callerSignal }
-      : options;
+    const resolvedTimeout = isNumber(options.timeoutMs)
+      ? options.timeoutMs
+      : isNumber(options.timeout)
+        ? options.timeout
+        : defaultTimeoutMs;
+    const effectiveOptions = {
+      ...options,
+      ...(callerSignal ? { signal: callerSignal } : {}),
+      ...(isNumber(resolvedTimeout) && resolvedTimeout > 0 ? { timeout: resolvedTimeout } : {}),
+    };
     const requestUrl = buildRequestUrl(
       baseUrl ? `${baseUrl}${urlTemplate}` : urlTemplate,
       options.params,
@@ -1060,11 +1190,41 @@ function createApiClient(config = {}) {
       });
     }
 
-    const headers = {
+    const baseHeaders = {
       Accept: options.raw ? '*/*' : 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
+    };
+
+    // Merge client-level static or dynamic (sync/async) headers
+    if (isFn(defaultHeadersConfig)) {
+      const dynHeaders = await defaultHeadersConfig({
+        method: upperMethod,
+        url: requestUrl,
+        body,
+        options,
+      });
+      if (dynHeaders && typeof dynHeaders === 'object') {
+        for (const [k, v] of Object.entries(dynHeaders)) {
+          if (v !== undefined && v !== null) baseHeaders[k] = String(v);
+        }
+      }
+    } else if (defaultHeadersConfig && typeof defaultHeadersConfig === 'object') {
+      for (const [k, v] of Object.entries(defaultHeadersConfig)) {
+        if (v !== undefined && v !== null) baseHeaders[k] = String(v);
+      }
+    }
+
+    const headers = {
+      ...baseHeaders,
       ...(options.headers || {}),
     };
+
+    // Per-call Idempotency-Key support
+    if (options.idempotencyKey !== undefined && options.idempotencyKey !== null && options.idempotencyKey !== '') {
+      if (!hasHeaderCaseInsensitive(headers, 'Idempotency-Key')) {
+        headers['Idempotency-Key'] = String(options.idempotencyKey);
+      }
+    }
 
     if (!headers['X-Webspresso-Locale'] && !headers['x-webspresso-locale']) {
       const activeLocale = resolveActiveLocale(config.getLocale);
@@ -1073,40 +1233,72 @@ function createApiClient(config = {}) {
       }
     }
 
-    // Attach CSRF token on state-changing requests
-    if (MUTATION_METHODS.has(upperMethod)) {
-      const csrfToken =
-        options.csrfToken ||
-        (isFn(config.getCsrfToken) ? config.getCsrfToken() : discoverCsrfToken());
-      if (csrfToken && !headers['X-CSRF-Token'] && !headers['x-csrf-token']) {
-        headers['X-CSRF-Token'] = csrfToken;
+    // Attach CSRF token on configured write methods ONLY for same-origin requests
+    if (csrfConfig && csrfMethods.has(upperMethod) && isSameOriginUrl(requestUrl, baseUrl)) {
+      let csrfToken = options.csrfToken || null;
+      if (!csrfToken) {
+        if (isFn(csrfConfig.cookie)) {
+          csrfToken = csrfConfig.cookie();
+        } else if (typeof csrfConfig.cookie === 'string' && csrfConfig.cookie.trim()) {
+          csrfToken = readCookieByName(csrfConfig.cookie.trim());
+        } else if (isFn(config.getCsrfToken)) {
+          csrfToken = config.getCsrfToken();
+        } else {
+          csrfToken = discoverCsrfToken();
+        }
+      }
+      if (csrfToken && !hasHeaderCaseInsensitive(headers, csrfHeaderName)) {
+        headers[csrfHeaderName] = String(csrfToken);
+      }
+    }
+
+    // Optional beforeRequest interceptor (sync or async)
+    let effectiveUrl = requestUrl;
+    let effectiveBody = body;
+    let effectiveHeaders = headers;
+    let effectiveCredentials = options.credentials || 'same-origin';
+    if (beforeRequestHook) {
+      const reqCtx = {
+        method: upperMethod,
+        url: effectiveUrl,
+        headers: effectiveHeaders,
+        body: effectiveBody,
+        credentials: effectiveCredentials,
+        options,
+      };
+      const modified = await beforeRequestHook(reqCtx);
+      if (modified && typeof modified === 'object') {
+        if (typeof modified.url === 'string') effectiveUrl = modified.url;
+        if (modified.headers && typeof modified.headers === 'object') effectiveHeaders = modified.headers;
+        if ('body' in modified) effectiveBody = modified.body;
+        if (typeof modified.credentials === 'string') effectiveCredentials = modified.credentials;
       }
     }
 
     const serializedBody =
       upperMethod === 'GET' || upperMethod === 'HEAD'
         ? undefined
-        : serializeRequestBody(body, headers);
+        : serializeRequestBody(effectiveBody, effectiveHeaders);
 
     try {
       let response;
       try {
         if (isFn(options.onUploadProgress) && typeof XMLHttpRequest !== 'undefined') {
           response = await executeXhrUpload({
-            url: requestUrl,
+            url: effectiveUrl,
             method: upperMethod,
-            headers,
+            headers: effectiveHeaders,
             body: serializedBody,
-            credentials: options.credentials || 'same-origin',
+            credentials: effectiveCredentials,
             signal: abortController.signal,
             onUploadProgress: options.onUploadProgress,
           });
         } else {
-          response = await fetchImpl(requestUrl, {
+          response = await fetchImpl(effectiveUrl, {
             method: upperMethod,
-            headers,
+            headers: effectiveHeaders,
             body: serializedBody,
-            credentials: options.credentials || 'same-origin',
+            credentials: effectiveCredentials,
             signal: abortController.signal,
           });
         }
@@ -1352,11 +1544,18 @@ function createApiClient(config = {}) {
           (status === 400 && (issues.length > 0 || Object.keys(fieldErrors).length > 0));
 
         const errorKind = isValidationStatus ? 'validation' : 'http';
+        const rawBlockMsg = typeof errBlock.message === 'string' && !looksLikeHtml(errBlock.message) ? errBlock.message : null;
+        const rawPayloadMsg = typeof errPayload.message === 'string' && !looksLikeHtml(errPayload.message) ? errPayload.message : null;
+        const isUnexpectedHtml = contentType.includes('text/html') || looksLikeHtml(parsedBody);
         const message =
-          formError ||
-          (typeof errBlock.message === 'string' && errBlock.message) ||
-          (typeof errPayload.message === 'string' && errPayload.message) ||
-          `HTTP ${status} (${upperMethod} ${requestUrl})`;
+          status >= 500
+            ? (rawBlockMsg || rawPayloadMsg || 'Server error. Please try again.')
+            : isUnexpectedHtml
+              ? `Unexpected server response (HTTP ${status}).`
+              : formError ||
+                rawBlockMsg ||
+                rawPayloadMsg ||
+                `HTTP ${status} (${upperMethod} ${effectiveUrl})`;
 
         if (debug) {
           debug.trackRequestEnd(requestId, {
@@ -1366,19 +1565,20 @@ function createApiClient(config = {}) {
           });
         }
 
-        throw new ClientRequestError(message, {
+        const httpErr = new ClientRequestError(message, {
           kind: errorKind,
           status,
           code: errCode || defaultCodeForKind(errorKind, status),
           method: upperMethod,
-          url: requestUrl,
+          url: effectiveUrl,
           key: requestKey,
           fieldErrors,
           fieldErrorList,
           issues,
           formError,
-          data: parsedBody,
+          data: isUnexpectedHtml ? null : parsedBody,
         });
+        throw httpErr;
       }
 
       // 2xx Success: unwrap data and check for fragment invalidations
@@ -1440,6 +1640,21 @@ function createApiClient(config = {}) {
       }
 
       return data;
+    } catch (caughtErr) {
+      if (onErrorHook && caughtErr instanceof ClientRequestError && !caughtErr.isCanceled) {
+        try {
+          onErrorHook(caughtErr, {
+            method: upperMethod,
+            url: effectiveUrl,
+            headers: effectiveHeaders,
+            body: effectiveBody,
+            options,
+          });
+        } catch (_hookErr) {
+          // Never mask the original request error
+        }
+      }
+      throw caughtErr;
     } finally {
       if (timeoutTimer) {
         clearTimeout(timeoutTimer);
@@ -1470,15 +1685,18 @@ function createApiClient(config = {}) {
       return executeRequest('GET', url, undefined, opts);
     },
 
-    post(url, body, options = {}) {
+    post(url, bodyOrEnvelope, explicitOptions) {
+      const { body, options } = normalizeMutationArgs(bodyOrEnvelope, explicitOptions);
       return executeRequest('POST', url, body, options);
     },
 
-    put(url, body, options = {}) {
+    put(url, bodyOrEnvelope, explicitOptions) {
+      const { body, options } = normalizeMutationArgs(bodyOrEnvelope, explicitOptions);
       return executeRequest('PUT', url, body, options);
     },
 
-    patch(url, body, options = {}) {
+    patch(url, bodyOrEnvelope, explicitOptions) {
+      const { body, options } = normalizeMutationArgs(bodyOrEnvelope, explicitOptions);
       return executeRequest('PATCH', url, body, options);
     },
 

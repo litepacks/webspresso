@@ -120,7 +120,8 @@ class AssetManager {
     this.pagesDir = options.pagesDir || 'pages';
     this.manifestPath = options.manifestPath || null;
     this.manifest = null;
-    this.version = options.version || null;
+    this.isDev = Boolean(options.isDev);
+    this.version = options.version !== undefined ? options.version : (process.env.ASSETS_VERSION || null);
     this.prefix = options.prefix || '';
     
     // Per-instance fast-path caches
@@ -220,8 +221,8 @@ class AssetManager {
     // Remove leading slash for manifest lookup
     const lookupPath = assetPath.replace(/^\//, '');
     
-    // Check manifest first
-    if (this.manifest) {
+    // Check manifest first (skipped in dev mode for query-fingerprinted static files so edits apply immediately)
+    if (this.manifest && !this.isDev) {
       // 1. Direct match with lookupPath or assetPath
       let entry = this.manifest[lookupPath] || this.manifest[assetPath];
 
@@ -281,7 +282,7 @@ class AssetManager {
     let finalPath = assetPath.startsWith('/') ? assetPath : '/' + assetPath;
     finalPath = this.prefix + finalPath;
     
-    if (this.version) {
+    if (this.version && !this.isDev) {
       const separator = finalPath.includes('?') ? '&' : '?';
       finalPath += `${separator}v=${this.version}`;
     }

@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { execSync } = require('child_process');
 const { buildBundle, findPageEntryPoints } = require('../../src/bundle');
+const { fingerprintStaticAssets } = require('../../src/bundle/fingerprint');
 const { generateTypes, checkTemplateFormContracts } = require('../../src/dev/typegen');
 
 function registerCommand(program) {
@@ -19,6 +20,7 @@ function registerCommand(program) {
     .option('--no-routes', 'Skip generating AOT route manifest')
     .option('--no-templates', 'Skip precompiling Nunjucks templates')
     .option('--no-hash', 'Disable content hashing in asset filenames')
+    .option('--fingerprint <files...>', 'Additional static files under public/ to fingerprint into manifest.json')
     .action(async (options = {}) => {
       const cwd = process.cwd();
       const pkgPath = path.join(cwd, 'package.json');
@@ -99,6 +101,24 @@ function registerCommand(program) {
               console.error('❌ JS bundle build failed:', err.message);
             }
           }
+        }
+      }
+
+      // 2b. Fingerprint non-esbuild static assets (e.g. css/style.css, theme-init.js) into manifest.json
+      let fingerprintedCount = 0;
+      if (options.hash !== false) {
+        try {
+          const fpRes = fingerprintStaticAssets({
+            cwd,
+            files: Array.isArray(options.fingerprint) ? options.fingerprint : null,
+          });
+          fingerprintedCount = fpRes.count;
+          if (fingerprintedCount > 0) {
+            console.log(`🔑 Fingerprinted ${fingerprintedCount} static asset(s) into ${path.relative(cwd, fpRes.manifestPath)}`);
+          }
+        } catch (err) {
+          hasErrors = true;
+          console.error('❌ Static asset fingerprinting failed:', err.message);
         }
       }
 

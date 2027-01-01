@@ -269,9 +269,15 @@ function createClientRuntime(options = {}) {
     },
   });
 
+  const userApiOpts = options.api && typeof options.api === 'object' ? options.api : {};
   const apiConfig = {
-    fetch: options.fetch,
-    baseUrl: options.baseUrl || '',
+    fetch: userApiOpts.fetch || options.fetch,
+    baseUrl: userApiOpts.baseUrl !== undefined ? userApiOpts.baseUrl : (options.baseUrl || ''),
+    timeoutMs: userApiOpts.timeoutMs !== undefined ? userApiOpts.timeoutMs : userApiOpts.timeout,
+    csrf: userApiOpts.csrf !== undefined ? userApiOpts.csrf : undefined,
+    headers: userApiOpts.headers,
+    beforeRequest: userApiOpts.beforeRequest,
+    onError: userApiOpts.onError,
     getCsrfToken: options.getCsrfToken || (() => discoverCsrfToken(rootOption)),
     getLocale: options.getLocale || (() => i18n.locale),
     onInvalidate: (tags, meta) => fragments.invalidate(tags, meta),
