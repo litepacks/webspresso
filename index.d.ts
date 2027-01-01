@@ -23,11 +23,36 @@ export interface ErrorPageContext {
   [key: string]: unknown;
 }
 
+export interface TemplateEngineAdapter {
+  name: string;
+  extensions: string[];
+  raw?: unknown;
+  render(templateName: string, context?: Record<string, unknown>, cb?: (err: Error | null, res?: string) => void): string | void;
+  renderString(source: string, context?: Record<string, unknown>, opts?: Record<string, unknown>, cb?: (err: Error | null, res?: string) => void): string | void;
+  addFilter(name: string, fn: (...args: any[]) => any): this | void;
+  addGlobal(name: string, value: unknown): this | void;
+  getFilter?(name: string): ((...args: any[]) => any) | undefined;
+  getTemplate?(name: string, eagerCompile?: boolean, parentName?: string | null, ignoreMissing?: boolean, cb?: Function): unknown;
+}
+
+export type TemplateEngineFactory = (context: {
+  templateDirs: string[];
+  isDev: boolean;
+  precompiledLoader: unknown;
+}) => TemplateEngineAdapter;
+
+export function createCustomTemplateAdapter(spec: Partial<TemplateEngineAdapter> & {
+  render: TemplateEngineAdapter['render'];
+}): TemplateEngineAdapter;
+
+export function createNunjucksAdapter(templateDirs: string[], options?: Record<string, unknown>): TemplateEngineAdapter;
+
 export interface CreateAppOptions {
   core?: CoreApp;
   pagesDir: string;
   viewsDir?: string;
   publicDir?: string;
+  templateEngine?: TemplateEngineAdapter | TemplateEngineFactory;
   logging?: boolean;
   logger?: boolean | CloudLogger | LoggerOptions;
   helmet?: boolean | Record<string, unknown>;

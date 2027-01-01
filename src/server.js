@@ -56,6 +56,7 @@ const {
   configureSafeNunjucks,
   registerDefaultNunjucksFilters,
 } = require('./server/nunjucks');
+const { resolveTemplateEngine } = require('../core/ssr/template-engine');
 const { createFastPathRouter } = require('./server/fast-path');
 const {
   getDefaultHelmetConfig,
@@ -1180,21 +1181,24 @@ function createApp(options = {}) {
   }
 
   const nunjucksOpts = options.nunjucks || {};
-  const nunjucksEnv = configureSafeNunjucks(templateDirs, {
-    autoescape: true,
-    express: app,
-    watch: isDev && !isTest,
-    noCache: nunjucksOpts.noCache ?? (isDev || isTest),
+  const { templateEngine, nunjucksEnv } = resolveTemplateEngine(options.templateEngine, {
+    templateDirs,
+    isDev,
     precompiledLoader: precompiledResult ? precompiledResult.loader : null,
-    ...nunjucksOpts,
+    nunjucksConfig: {
+      autoescape: true,
+      express: app,
+      watch: isDev && !isTest,
+      noCache: nunjucksOpts.noCache ?? (isDev || isTest),
+      precompiledLoader: precompiledResult ? precompiledResult.loader : null,
+      ...nunjucksOpts,
+    },
   });
+  app.templateEngine = templateEngine;
 
-  if (devReloadHub && typeof devReloadHub.attachNunjucks === 'function') {
+  if (templateEngine.name === 'nunjucks' && devReloadHub && typeof devReloadHub.attachNunjucks === 'function') {
     devReloadHub.attachNunjucks(nunjucksEnv);
   }
-  
-  // Add custom Nunjucks filters
-  registerDefaultNunjucksFilters(nunjucksEnv);
 
   // Merge module middlewares discovered by core
   if (core.moduleMiddlewares && typeof core.moduleMiddlewares === 'object') {
@@ -1211,6 +1215,7 @@ function createApp(options = {}) {
     core,
     http: httpAdapter,
     nunjucksEnv,
+    templateEngine,
     options,
     middlewares,
     shutdownManager,
@@ -1753,6 +1758,7 @@ function createApp(options = {}) {
     core,
     http: httpAdapter,
     nunjucksEnv,
+    templateEngine,
     pluginManager,
     authMiddleware,
     shutdownManager,

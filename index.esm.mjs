@@ -103,6 +103,8 @@ export const createMetricsRegistry = (...args) => cjs.createMetricsRegistry(...a
 export const createRealtime = (...args) => cjs.createRealtime(...args);
 export const createEventDispatcher = (...args) => cjs.createEventDispatcher(...args);
 export const renderStream = (...args) => cjs.renderStream(...args);
+export const createCustomTemplateAdapter = (...args) => cjs.createCustomTemplateAdapter(...args);
+export const createNunjucksAdapter = (...args) => cjs.createNunjucksAdapter(...args);
 export const streamText = (...args) => cjs.streamText(...args);
 export const streamJson = (...args) => cjs.streamJson(...args);
 

@@ -190,6 +190,8 @@ module.exports = {
   get normalizeError() { return getErrorsMod().normalizeError; },
   get toErrorResponseObject() { return getErrorsMod().toErrorResponseObject; },
   get renderDevErrorHtml() { return getErrorsMod().renderDevErrorHtml; },
+  get createCustomTemplateAdapter() { return require('./core/ssr/template-engine').createCustomTemplateAdapter; },
+  get createNunjucksAdapter() { return require('./core/ssr/template-engine').createNunjucksAdapter; },
 
   // Router utilities (for advanced use)
   get mountPages() { return getFileRouterMod().mountPages; },
