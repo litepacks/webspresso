@@ -895,6 +895,7 @@ export class RouteGenerationError extends RouterError { constructor(message: str
 
 export function normalizeError(err: unknown, isDev?: boolean): HttpError | WebspressoError;
 export function toErrorResponseObject(error: unknown, isDev?: boolean): Record<string, unknown>;
+export function renderDevErrorHtml(err: Error | WebspressoError | Record<string, unknown>, req?: Request | null, options?: { cwd?: string }): string;
 
 export function createCompressionMiddleware(options?: CompressionOptions): RequestHandler;
 
@@ -2687,10 +2688,10 @@ export interface QueryBuilder<T = Record<string, any>> {
   with(...relations: string[]): this;
   include(...relations: string[]): this;
   withCount(...relations: (string | string[])[]): this;
-  whereHas(relation: string, callback?: (qb: QueryBuilder<any>) => void): this;
+  whereHas(relation: string, callback?: (qb: QueryBuilder<Record<string, unknown>>) => void): this;
   withTrashed(): this;
   onlyTrashed(): this;
-  forUser(user: Record<string, any> | null): this;
+  forUser(user: Record<string, unknown> | null): this;
   withoutRls(): this;
   forTenant(tenantId: unknown): this;
   withoutTenant(): this;
@@ -2736,22 +2737,22 @@ export interface BatchUpsertOptions extends BatchOptions {
   updateColumns?: string[] | Record<string, unknown>;
 }
 
-export interface Repository<T = Record<string, any>> {
+export interface Repository<T = Record<string, any>, TCreate = Partial<T>> {
   findById(id: string | number, options?: FindOptions): Promise<T | null>;
   findOne(conditions: Partial<T> | Record<string, unknown>, options?: FindOptions): Promise<T | null>;
   findAll(options?: FindOptions): Promise<T[]>;
   find(conditions?: Partial<T> | Record<string, unknown>, options?: FindOptions): Promise<T[]>;
-  create(data: Partial<T> | Record<string, unknown>): Promise<T>;
-  createMany(data: (Partial<T> | Record<string, unknown>)[], options?: BatchOptions): Promise<T[]>;
-  createBatch(data: (Partial<T> | Record<string, unknown>)[], options?: BatchOptions): Promise<T[]>;
+  create(data: TCreate | Partial<T> | Record<string, unknown>): Promise<T>;
+  createMany(data: (TCreate | Partial<T> | Record<string, unknown>)[], options?: BatchOptions): Promise<T[]>;
+  createBatch(data: (TCreate | Partial<T> | Record<string, unknown>)[], options?: BatchOptions): Promise<T[]>;
   upsert(
-    data: Partial<T> | Record<string, unknown>,
+    data: TCreate | Partial<T> | Record<string, unknown>,
     conflictTarget?: string | string[],
     updateColumns?: string[] | Record<string, unknown>,
     options?: UpsertOptions
   ): Promise<T | null>;
   upsertBatch(
-    data: (Partial<T> | Record<string, unknown>)[],
+    data: (TCreate | Partial<T> | Record<string, unknown>)[],
     conflictTarget?: string | string[],
     options?: BatchUpsertOptions
   ): Promise<T[]>;
@@ -2759,8 +2760,8 @@ export interface Repository<T = Record<string, any>> {
   updateWhere(conditions: Partial<T> | Record<string, unknown>, data: Partial<T> | Record<string, unknown>): Promise<number>;
   increment(id: string | number, column: (keyof T & string) | string, amount?: number): Promise<T | null>;
   decrement(id: string | number, column: (keyof T & string) | string, amount?: number): Promise<T | null>;
-  findOrCreate(conditions: Partial<T> | Record<string, unknown>, defaults?: Partial<T> | Record<string, unknown>): Promise<T>;
-  updateOrCreate(conditions: Partial<T> | Record<string, unknown>, values?: Partial<T> | Record<string, unknown>): Promise<T>;
+  findOrCreate(conditions: Partial<T> | Record<string, unknown>, defaults?: TCreate | Partial<T> | Record<string, unknown>): Promise<T>;
+  updateOrCreate(conditions: Partial<T> | Record<string, unknown>, values?: TCreate | Partial<T> | Record<string, unknown>): Promise<T>;
   delete(id: string | number, options?: { cascade?: boolean; deletedAt?: Date }): Promise<boolean>;
   forceDelete(id: string | number, options?: { cascade?: boolean }): Promise<boolean>;
   restore(id: string | number, options?: { cascade?: boolean; allChildren?: boolean }): Promise<T | null>;
@@ -2771,13 +2772,13 @@ export interface Repository<T = Record<string, any>> {
   with(...relations: string[]): QueryBuilder<T>;
   include(...relations: string[]): QueryBuilder<T>;
   search(term: string, columns?: string | string[], options?: SearchOptions): QueryBuilder<T>;
-  forUser(user: Record<string, any> | null): Repository<T>;
-  withoutRls(): Repository<T>;
-  forTenant(tenantId: unknown): Repository<T>;
-  withoutTenant(): Repository<T>;
-  withContext(customContext: Partial<ScopeContext>): Repository<T>;
+  forUser(user: Record<string, unknown> | null): Repository<T, TCreate>;
+  withoutRls(): Repository<T, TCreate>;
+  forTenant(tenantId: unknown): Repository<T, TCreate>;
+  withoutTenant(): Repository<T, TCreate>;
+  withContext(customContext: Partial<ScopeContext>): Repository<T, TCreate>;
   getScopeContext(): ScopeContext;
-  model: ModelDefinition<T, any>;
+  model: ModelDefinition<T, TCreate>;
 }
 
 // --- ORM: database ---
@@ -2850,6 +2851,13 @@ export interface MigrationUnlockOptions {
   staleLockThresholdMs?: number;
 }
 
+export interface SchemaDiffChange {
+  type: 'create_table' | 'drop_table' | 'add_column' | 'drop_column' | 'alter_column' | string;
+  table: string;
+  column?: string;
+  details?: Record<string, unknown>;
+}
+
 export interface MigrationManager {
   latest(): Promise<MigrationResult>;
   rollback(options?: { all?: boolean }): Promise<MigrationResult>;
@@ -2861,8 +2869,8 @@ export interface MigrationManager {
   getConfig(): MigrationConfig & { directory: string; tableName: string };
   hasTable(): Promise<boolean>;
   unlock(options?: MigrationUnlockOptions): Promise<boolean | void>;
-  diff(options?: { models?: ModelDefinition<any, any>[]; includeDrops?: boolean; detectAlterations?: boolean }): Promise<{ hasChanges: boolean; changes: Array<any> }>;
-  makeMigrations(options?: { modelsDir?: string; dryRun?: boolean; includeDrops?: boolean; detectAlterations?: boolean; name?: string }): Promise<{ hasChanges: boolean; created: Array<any>; skipped: Array<any> }>;
+  diff(options?: { models?: ModelDefinition<Record<string, unknown>, Record<string, unknown>>[]; includeDrops?: boolean; detectAlterations?: boolean }): Promise<{ hasChanges: boolean; changes: SchemaDiffChange[] }>;
+  makeMigrations(options?: { modelsDir?: string; dryRun?: boolean; includeDrops?: boolean; detectAlterations?: boolean; name?: string }): Promise<{ hasChanges: boolean; created: MakeMigrationResult[]; skipped: string[] }>;
 }
 
 export interface WebspressoModels {
@@ -2886,66 +2894,45 @@ export interface WebspressoServiceCaller {
   ): Promise<TOutput>;
 }
 
-export interface TransactionContext {
+export interface ScopedDatabaseView {
+  getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
+  getRepository<T, TCreate = Partial<T>>(model: ModelDefinition<T, TCreate>, scopeContext?: ScopeContext): Repository<T, TCreate>;
+  getRepository<T = Record<string, any>, TCreate = Partial<T>>(modelName: string, scopeContext?: ScopeContext): Repository<T, TCreate>;
+  query<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): QueryBuilder<WebspressoModels[K]>;
+  query<T, TCreate = Partial<T>>(model: ModelDefinition<T, TCreate>, scopeContext?: ScopeContext): QueryBuilder<T>;
+  query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
+}
+
+export interface TransactionContext extends ScopedDatabaseView {
   trx: Knex.Transaction;
   knex: Knex.Transaction;
-  getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
-  getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
-  getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
-  createRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
-  query<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): QueryBuilder<WebspressoModels[K]>;
-  query<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): QueryBuilder<T>;
-  query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
+  createRepository<T, TCreate = Partial<T>>(model: ModelDefinition<T, TCreate>, scopeContext?: ScopeContext): Repository<T, TCreate>;
   transaction<T>(callback: (ctx: TransactionContext) => Promise<T>, scopeContext?: ScopeContext): Promise<T>;
   afterCommit(callback: () => void | Promise<void>): void;
   afterRollback(callback: (error?: unknown) => void | Promise<void>): void;
   forTenant(tenantId: unknown): TransactionContext;
-  forUser(user: Record<string, any> | null): TransactionContext;
+  forUser(user: Record<string, unknown> | null): TransactionContext;
   withoutRls(): TransactionContext;
   withoutTenant(): TransactionContext;
   getScopeContext(): ScopeContext;
 }
 
-export interface DatabaseInstance {
+export interface DatabaseInstance extends ScopedDatabaseView {
   knex: Knex;
   migrate: MigrationManager;
-  getModel<T = Record<string, any>>(name: string): ModelDefinition<T, any>;
+  getModel<T = Record<string, any>, TCreate = Partial<T>>(name: string): ModelDefinition<T, TCreate>;
   hasModel(name: string): boolean;
   getAllModels(): ModelDefinition<any, any>[];
-  registerModel<T = Record<string, any>>(model: ModelDefinition<T, any>): void;
-  getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
-  getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
-  getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
-  createRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
-  query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
-  forUser(user: Record<string, any> | null): {
-    getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
-    getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
-    getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
-    query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
-  };
-  withoutRls(): {
-    getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
-    getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
-    getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
-    query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
-  };
-  forTenant(tenantId: unknown): {
-    getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
-    getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
-    getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
-    query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
-  };
-  withoutTenant(): {
-    getRepository<K extends keyof WebspressoModels>(modelName: K, scopeContext?: ScopeContext): Repository<WebspressoModels[K]>;
-    getRepository<T = Record<string, any>>(model: ModelDefinition<T, any>, scopeContext?: ScopeContext): Repository<T>;
-    getRepository<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): Repository<T>;
-    query<T = Record<string, any>>(modelName: string, scopeContext?: ScopeContext): QueryBuilder<T>;
-  };
+  registerModel<T = Record<string, any>, TCreate = Partial<T>>(model: ModelDefinition<T, TCreate>): void;
+  createRepository<T, TCreate = Partial<T>>(model: ModelDefinition<T, TCreate>, scopeContext?: ScopeContext): Repository<T, TCreate>;
+  forUser(user: Record<string, unknown> | null): ScopedDatabaseView;
+  withoutRls(): ScopedDatabaseView;
+  forTenant(tenantId: unknown): ScopedDatabaseView;
+  withoutTenant(): ScopedDatabaseView;
   transaction<T>(callback: (ctx: TransactionContext) => Promise<T>, scopeContext?: ScopeContext): Promise<T>;
   runInTransaction<T>(callback: (ctx: TransactionContext) => Promise<T>, scopeContext?: ScopeContext): Promise<T>;
-  batch<T = any>(
-    queriesOrCallback: Array<any> | ((batch: { add(q: any): any; raw(sql: string, bindings?: any[]): any }) => Promise<any> | any)
+  batch<T = unknown>(
+    queriesOrCallback: Array<unknown> | ((batch: { add(q: unknown): unknown; raw(sql: string, bindings?: unknown[]): unknown }) => Promise<unknown> | unknown)
   ): Promise<T[]>;
   getAmbientTransaction(): Knex.Transaction | null;
   hasActiveTransaction(): boolean;

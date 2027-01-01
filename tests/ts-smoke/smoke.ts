@@ -20,6 +20,7 @@ import {
   getAllModels,
   onTransactionCommit,
   onTransactionRollback,
+  renderDevErrorHtml,
   type ZdbField,
   type InferModel,
   type InferModelShape,
@@ -670,6 +671,20 @@ async function testOrmContractSync(): Promise<void> {
   // MigrationManager.unlock(options?)
   await db.migrate.unlock();
   await db.migrate.unlock({ force: true, staleLockThresholdMs: 60000 });
+
+  // Zero-augmentation ModelDefinition inference on db.getRepository(), db.query(), and ScopedDatabaseView
+  const inferredUserRepo = db.getRepository(UserModel);
+  const createdUser: User = await inferredUserRepo.create({ email: 'inferred@example.com' });
+  const emails: string[] = await db.query(UserModel).pluck('email');
+  const tenantUser: User | null = await db.forTenant('t1').query(UserModel).first();
+  const scopedRepo = db.forUser({ id: 1 }).getRepository(UserModel);
+  const scopedUser: User | null = await scopedRepo.findById(1);
+  const devHtml: string = renderDevErrorHtml(new Error('boom'));
+  void createdUser;
+  void emails;
+  void tenantUser;
+  void scopedUser;
+  void devHtml;
 }
 void testOrmContractSync;
 
