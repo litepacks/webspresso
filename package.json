@@ -1,16 +1,24 @@
 {
   "name": "webspresso",
   "version": "0.0.120",
-  "description": "Minimal, production-ready SSR framework for Node.js with file-based routing, Nunjucks templating, built-in i18n, and CLI tooling",
+  "description": "AI-native, batteries-included full-stack Node.js framework with file-based SSR & APIs, zdb ORM, dual auth, Admin Panel SPA, HTML-first client behavior, and 1-line MCP.",
+  "homepage": "https://github.com/litepacks/webspresso#readme",
+  "bugs": {
+    "url": "https://github.com/litepacks/webspresso/issues"
+  },
   "main": "index.js",
   "types": "index.d.ts",
   "exports": {
     ".": {
       "types": "./index.d.ts",
+      "import": "./index.esm.mjs",
+      "require": "./index.js",
       "default": "./index.js"
     },
     "./errors": {
       "types": "./index.d.ts",
+      "import": "./core/errors/index.js",
+      "require": "./core/errors/index.js",
       "default": "./core/errors/index.js"
     },
     "./plugins": {
@@ -47,6 +55,8 @@
     },
     "./core/orm": {
       "types": "./index.d.ts",
+      "import": "./core/orm/index.mjs",
+      "require": "./core/orm/index.js",
       "default": "./core/orm/index.js"
     },
     "./core/queue": {
@@ -54,11 +64,15 @@
       "default": "./core/queue/index.js"
     },
     "./core/client": {
-      "types": "./index.d.ts",
+      "types": "./core/client/index.d.ts",
+      "import": "./core/client/index.mjs",
+      "require": "./core/client/index.js",
       "default": "./core/client/index.js"
     },
     "./client": {
-      "types": "./index.d.ts",
+      "types": "./core/client/index.d.ts",
+      "import": "./core/client/index.mjs",
+      "require": "./core/client/index.js",
       "default": "./core/client/index.js"
     },
     "./client/lite": {
@@ -134,14 +148,22 @@
     "release": "release-it"
   },
   "keywords": [
+    "nodejs",
+    "fullstack",
+    "framework",
     "ssr",
+    "file-based-routing",
+    "orm",
+    "knex",
+    "zod",
+    "mcp",
+    "ai",
+    "admin-panel",
+    "monolith",
+    "batteries-included",
     "nunjucks",
     "express",
-    "file-based-routing",
-    "i18n",
-    "framework",
-    "orm",
-    "knex"
+    "i18n"
   ],
   "author": "cond",
   "license": "MIT",
@@ -151,6 +173,7 @@
   },
   "files": [
     "index.js",
+    "index.esm.mjs",
     "index.d.ts",
     "bin/",
     "src/",
