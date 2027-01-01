@@ -6,6 +6,7 @@
 const { normalizeError, toErrorResponseObject } = require('./normalize');
 const { RequestAbortedError } = require('./domain');
 const { escapeHtml } = require('../utils/html');
+const { renderDevErrorHtml } = require('./dev-page');
 
 /**
  * Safely resolve the request pathname from Express req.path or raw http.IncomingMessage req.url
@@ -51,9 +52,18 @@ function preferJsonErrorResponse(req) {
  * Default HTML error renderer fallback
  * @param {import('./http').HttpError|Error} err
  * @param {boolean} isDev
+ * @param {import('express').Request | null} [req=null]
  * @returns {string}
  */
-function renderDefaultErrorHtml(err, isDev) {
+function renderDefaultErrorHtml(err, isDev, req = null) {
+  if (isDev) {
+    try {
+      return renderDevErrorHtml(err, req);
+    } catch (_) {
+      // Fall through to minimal HTML card if dev renderer encounters an unexpected error
+    }
+  }
+
   const status = err.status || 500;
   const shouldExpose = isDev || err.expose === true || (err.expose !== false && status < 500);
   const message = shouldExpose ? (err.message || 'Internal Server Error') : 'Internal Server Error';
@@ -258,7 +268,7 @@ function createCentralErrorHandler(options = {}) {
       return next(err);
     }
 
-    return res.send(renderDefaultErrorHtml(normalized, isDev));
+    return res.send(renderDefaultErrorHtml(normalized, isDev, req));
   };
 }
 

@@ -43,6 +43,9 @@ const {
   createCentralErrorHandler,
   renderDefaultErrorHtml,
 } = require('./middleware');
+const {
+  renderDevErrorHtml,
+} = require('./dev-page');
 
 module.exports = {
   // Base
@@ -84,4 +87,5 @@ module.exports = {
   preferJsonErrorResponse,
   createCentralErrorHandler,
   renderDefaultErrorHtml,
+  renderDevErrorHtml,
 };

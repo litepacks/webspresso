@@ -189,6 +189,7 @@ module.exports = {
   get RouteGenerationError() { return getErrorsMod().RouteGenerationError; },
   get normalizeError() { return getErrorsMod().normalizeError; },
   get toErrorResponseObject() { return getErrorsMod().toErrorResponseObject; },
+  get renderDevErrorHtml() { return getErrorsMod().renderDevErrorHtml; },
 
   // Router utilities (for advanced use)
   get mountPages() { return getFileRouterMod().mountPages; },
