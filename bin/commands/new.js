@@ -11,6 +11,12 @@ const FRAMEWORK_VERSION = require('../../package.json').version;
 const { runInstallation, startDevServer } = require('../utils/project');
 const { getSeedFileTemplate } = require('../utils/seed');
 const { scaffoldAgentsFiles } = require('./agents-init');
+const {
+  VALID_KITS,
+  applyTypeScriptScaffold,
+  applySaasKit,
+  applyInteractiveKit,
+} = require('../utils/starter-kits');
 
 /** `.` / `./` mean scaffold into the current working directory */
 function isCurrentDirAlias(name) {
@@ -29,9 +35,10 @@ function derivePackageNameFromDir(dirPath) {
 function assertNotExistingWebspressoProject(projectPath) {
   if (
     fs.existsSync(path.join(projectPath, 'server.js')) ||
+    fs.existsSync(path.join(projectPath, 'server.ts')) ||
     fs.existsSync(path.join(projectPath, 'pages'))
   ) {
-    console.error('❌ Target directory already contains a Webspresso project (server.js or pages/).');
+    console.error('❌ Target directory already contains a Webspresso project (server.js, server.ts, or pages/).');
     process.exit(1);
   }
 }
@@ -41,17 +48,26 @@ function registerCommand(program) {
     .command('new [project-name]')
     .description('Create a new Webspresso project')
     .option('-t, --template <template>', 'Template to use (minimal, full)', 'minimal')
+    .option('-k, --kit <kit>', 'Starter kit to scaffold (minimal, saas, interactive)', 'minimal')
+    .option('--ts', 'Scaffold a first-class TypeScript + ESM project (tsconfig.json, server.ts, tsx)')
     .option('--no-tailwind', 'Skip Tailwind CSS setup')
     .option('--tailwind-v4', 'Use Tailwind CSS v4 (Oxide engine, zero-config)')
     .option('--tailwind-version <version>', 'Tailwind version (3 or 4)', '3')
     .option('--no-agents', 'Skip AI Agent guidelines setup (.agents/, AGENTS.md, CLAUDE.md, .cursorrules)')
     .option('-i, --install', 'Auto install dependencies and build CSS')
-    .option('-y, --yes', 'Non-interactive: no database, skip install unless -i/--install, skip dev server')
+    .option('-y, --yes', 'Non-interactive: skip prompts (defaults to SQLite for saas/interactive kits)')
     .action(async (projectNameArg, options) => {
       const useTailwind = options.tailwind !== false;
       const autoInstall = options.install === true;
       const skipPrompts = options.yes === true;
+      const useTs = options.ts === true;
+      const kit = String(options.kit || 'minimal').toLowerCase();
       const stdinNotTty = !process.stdin.isTTY;
+
+      if (!VALID_KITS.includes(kit)) {
+        console.error(`❌ Unknown starter kit "${kit}". Valid kits: ${VALID_KITS.join(', ')}`);
+        process.exit(1);
+      }
       
       let projectName;
       let projectPath;
@@ -180,10 +196,11 @@ function registerCommand(program) {
       let useDatabase = false;
       let databaseType = null;
       let useSeed = false;
+      const kitRequiresDb = kit === 'saas' || kit === 'interactive';
       
       if (skipPrompts) {
-        useDatabase = false;
-        databaseType = null;
+        useDatabase = kitRequiresDb;
+        databaseType = kitRequiresDb ? 'better-sqlite3' : null;
         useSeed = false;
       } else {
         const dbAnswers = await inquirer.prompt([
@@ -191,7 +208,7 @@ function registerCommand(program) {
             type: 'confirm',
             name: 'useDatabase',
             message: 'Will you use a database?',
-            default: false
+            default: kitRequiresDb
           },
           {
             type: 'list',
@@ -735,6 +752,21 @@ module.exports = {
         );
         
         console.log(`✅ Tailwind CSS ${isV4 ? 'v4' : 'v3'} setup complete!`);
+      }
+
+      // Apply TypeScript + ESM scaffold if --ts is set
+      if (useTs) {
+        console.log('\n🔷 Configuring TypeScript + ESM (tsconfig.json, server.ts, tsx)...\n');
+        applyTypeScriptScaffold(projectPath, { projectName, kit, useDatabase, databaseType });
+      }
+
+      // Apply opinionated starter kit if --kit saas | interactive is set
+      if (kit === 'saas') {
+        console.log('\n⚡ Scaffolding SaaS starter kit (ORM + Admin SPA + MCP + Polar-ready)...\n');
+        applySaasKit(projectPath, { projectName, useTs, useTailwind });
+      } else if (kit === 'interactive') {
+        console.log('\n⚡ Scaffolding Interactive starter kit (SSR + core/client + Fragments + apiResult)...\n');
+        applyInteractiveKit(projectPath, { projectName, useTs, useTailwind });
       }
 
       // Scaffold AI Agent guidelines unless --no-agents is specified

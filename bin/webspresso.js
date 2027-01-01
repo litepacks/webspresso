@@ -68,6 +68,7 @@ const { registerCommand: registerMakePolicy } = require('./commands/make-policy'
 const { registerCommand: registerMakeFactory } = require('./commands/make-factory');
 const { registerCommand: registerMakeEvent } = require('./commands/make-event');
 const { registerCommand: registerMakeMail } = require('./commands/make-mail');
+const { registerCommand: registerMakePlugin } = require('./commands/make-plugin');
 const { registerCommand: registerClientGen } = require('./commands/client-generate');
 const { registerCommand: registerConsole } = require('./commands/console');
 
@@ -120,6 +121,7 @@ registerMakePolicy(program);
 registerMakeFactory(program);
 registerMakeEvent(program);
 registerMakeMail(program);
+registerMakePlugin(program);
 registerRun(program);
 registerList(program);
 registerOpenapi(program);
