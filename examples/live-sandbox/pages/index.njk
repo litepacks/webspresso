@@ -1,0 +1,26 @@
+{% extends "layout.njk" %}
+
+{% block content %}
+<span class="badge">Webspresso Live Sandbox · Read-Only</span>
+<h1>Webspresso in Action</h1>
+<p class="lead">
+  In-memory SQLite + File-Based SSR + Read-Only Admin Panel SPA + Built-in MCP <code>2026-07-28</code> Server.
+</p>
+
+<nav class="links">
+  <a href="{{ docsUrl }}" target="_blank" rel="noopener">Docs (webspresso.ahmets.dev) ↗</a>
+  <a href="/_admin">Admin Panel SPA (/_admin)</a>
+  <a href="/api/notes">Typed JSON API (/api/notes)</a>
+  <a href="/healthz">Health Probe (/healthz)</a>
+</nav>
+
+<div class="grid">
+  {% for note in notes %}
+  <article class="card">
+    <span class="cat">{{ note.category }}</span>
+    <h3>{{ note.title }}</h3>
+    <p>{{ note.summary }}</p>
+  </article>
+  {% endfor %}
+</div>
+{% endblock %}

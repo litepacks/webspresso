@@ -2,7 +2,7 @@
   "name": "webspresso",
   "version": "0.0.120",
   "description": "AI-native, batteries-included full-stack Node.js framework with file-based SSR & APIs, zdb ORM, dual auth, Admin Panel SPA, HTML-first client behavior, and 1-line MCP.",
-  "homepage": "https://github.com/litepacks/webspresso#readme",
+  "homepage": "https://webspresso.ahmets.dev/",
   "bugs": {
     "url": "https://github.com/litepacks/webspresso/issues"
   },

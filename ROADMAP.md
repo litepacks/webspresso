@@ -22,7 +22,7 @@ Webspresso is an **AI-native, batteries-included full-stack monolith for Node.js
 - [x] **Subpath Type Declarations**: Point `webspresso/client` and `webspresso/core/client` to dedicated `core/client/index.d.ts`.
 - [x] **Docs & Package Hygiene**: Align `package.json` metadata/keywords, `README.md`, `llms.txt`, and `docs/README.md` (remove stale example links, publish CI benchmark baseline snapshot).
 - [x] **Community Governance**: Ship `CONTRIBUTING.md` and `ROADMAP.md`.
-- [ ] **Hosted Documentation & Live Sandbox**: Deploy searchable `webspresso.dev` docs with a read-only live `/_admin` + MCP Inspector demo.
+- [x] **Hosted Documentation & Live Sandbox Prep**: Wired `https://webspresso.ahmets.dev/` across package metadata/docs, verified `docboot` production build (`npm run docs:build`), and created the read-only `examples/live-sandbox` app (`/_admin`, `/_mcp`, `/api/notes`, `/healthz`).
 - [x] **Core vs. Official Plugins Boundary (RFC)**: Formalized the hybrid packaging model (`webspresso/*` subpath exports for core + `@webspressojs/*` scoped packages for heavy/third-party official plugins like `@webspressojs/admin`, `@webspressojs/polar`, `@webspressojs/data-exchange`) in [`docs/concepts/package-boundaries-rfc.md`](docs/concepts/package-boundaries-rfc.md).
 - [x] **SemVer & LTS Policy**: Published explicit `v1.0.0` SemVer 2.0, deprecation window (1 minor + 90 days), and 24-month LTS security policy in `SECURITY.md`.
 

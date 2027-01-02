@@ -1,6 +1,7 @@
 # Webspresso
 
 [![npm version](https://img.shields.io/npm/v/webspresso.svg?style=flat-square)](https://www.npmjs.com/package/webspresso)
+[![docs](https://img.shields.io/badge/docs-webspresso.ahmets.dev-0ea5e9?style=flat-square)](https://webspresso.ahmets.dev/)
 [![vulnerabilities](https://npmx.dev/api/registry/badge/vulnerabilities/webspresso?style=shieldsio)](https://npmx.dev/package/webspresso)
 [![Node.js >= 20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg?style=flat-square)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square)](LICENSE)
@@ -254,7 +255,7 @@ Run locally with `npm run bench` or `npm run bench:ci:local`.
 
 ## 📚 Documentation
 
-Start from the **[Documentation Hub](docs/README.md)** or jump directly to a guide:
+Start from the hosted **[Documentation Site (webspresso.ahmets.dev)](https://webspresso.ahmets.dev/)** or the local **[Documentation Hub](docs/README.md)**, or jump directly to a guide:
 
 - **[Installation & First App](docs/getting-started/installation.md)** — Node.js requirements, setup, and first steps.
 - **[File-Based Routing & API Routes](docs/guides/routing.md)** — Routing conventions, parameters, and cascading layouts.

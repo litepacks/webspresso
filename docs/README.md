@@ -5,7 +5,21 @@ description: Official documentation for Webspresso — the AI-native, batteries-
 
 # Webspresso Documentation
 
-Welcome to the official Webspresso documentation. Webspresso is an AI-native, batteries-included full-stack Node.js framework combining file-based routing, streaming Nunjucks SSR, a Knex-based `zdb` ORM with ambient transactions, dual authentication, HTML-first client behavior (`core/client`), a customizable Mithril.js SPA Admin Panel, and a built-in MCP `2026-07-28` server (`defineApi({ mcp: true })`).
+Welcome to the official Webspresso documentation (**[webspresso.ahmets.dev](https://webspresso.ahmets.dev/)**). Webspresso is an **AI-native, batteries-included full-stack Node.js framework** combining file-based routing, streaming Nunjucks SSR, a Knex-based `zdb` ORM with ambient transactions, dual authentication, HTML-first client behavior (`core/client`), a customizable Mithril.js SPA Admin Panel, and a built-in MCP `2026-07-28` server (`defineApi({ mcp: true })`).
+
+```bash
+# Scaffold a TypeScript + ESM SaaS starter (ORM + Admin SPA + 1-line MCP)
+npx webspresso new my-saas --kit saas --ts --install
+cd my-saas && npm run dev
+```
+
+| Core Pillar | What You Get Out of the Box |
+| :--- | :--- |
+| **File-Based SSR & Typed APIs** | `pages/*.njk` + `load()` + `pages/api/*.post.js` with Zod schemas and chunked streaming |
+| **`zdb` ORM & Ambient Transactions** | `defineModel`, repositories, eager loading, soft deletes, `AsyncLocalStorage` ACID transactions |
+| **Dual Auth & Instant Admin SPA** | Session cookies + HS256 JWT rotation + customizable `/_admin` dashboard |
+| **HTML-First Client Behavior** | `defineController`, `defineFragment`, `bootClient({ api })`, `data-w-active`, `apiResult` invalidation |
+| **1-Line MCP (`2026-07-28`)** | Add `mcp: true` to any `defineApi()` route to expose typed tools at `/_mcp` or `webspresso mcp` |
 
 ---
 
@@ -98,6 +112,7 @@ Runnable, tested example projects in `examples/` demonstrating real-world patter
 - **`examples/basic-ssr`** — Minimal file-based Nunjucks SSR + SQLite setup.
 - **`examples/client-behavior`** — HTML-first interactive client controllers (`defineController`), SSR fragments (`defineFragment`), forms, and automatic invalidation.
 - **`examples/fullstack-app`** — Feature-complete blog (SSR loaders, JSON API, services, ORM relations, dual auth/JWT, background jobs, events, caching, metrics). All framework benchmarks run against it.
+- **`examples/live-sandbox`** — Zero-setup, read-only in-memory SQLite live demo showcasing SSR, `/api/notes`, `/_mcp` (MCP `2026-07-28`), `/_admin` (read-only), and `/healthz`.
 
 ---
 

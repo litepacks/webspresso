@@ -1,6 +1,7 @@
 # Webspresso
 
 > AI-Native, Batteries-Included Full-Stack Monolith for Node.js.
+> Official Documentation: https://webspresso.ahmets.dev/
 
 Webspresso combines file-based routing, streaming server-side Nunjucks rendering, a Knex-based `zdb` ORM with ambient `AsyncLocalStorage` transaction propagation, dual authentication (Session + JWT), HTML-first client behavior (`core/client`), a customizable Mithril.js SPA Admin Panel, and a built-in zero-dependency MCP `2026-07-28` server (`defineApi({ mcp: true })`).
 
